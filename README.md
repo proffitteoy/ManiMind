@@ -20,6 +20,9 @@ ManiMind/
 ├─ AGENTS.md
 ├─ README.md
 ├─ docs/
+├─ inputs/
+│  ├─ papers/
+│  └─ notes/
 ├─ frontend/
 ├─ configs/
 ├─ scripts/
@@ -35,6 +38,14 @@ ManiMind/
 ├─ outputs/
 └─ logs/
 ```
+
+## 输入素材放置
+
+- 论文主文档放 `inputs/papers/`（支持 `.md/.txt/.pdf`）。
+- 辅助笔记放 `inputs/notes/`。
+- 在 manifest 里使用相对路径引用，例如：
+  - `source_bundle.paper_path = "inputs/papers/my-paper.pdf"`
+  - `source_bundle.note_paths = ["inputs/notes/outline.md"]`
 
 ## 初始化步骤
 
