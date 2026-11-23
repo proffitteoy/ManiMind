@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
 import sys
 from typing import Any
 
-from .artifact_store import has_output_key, output_path_for_key, write_output_key
+from .artifact_store import has_output_key, output_path_for_key, review_input_bindings, write_output_key
 from .models import ProjectPlan, TaskStatus
 from .runtime_store import load_execution_task_snapshot, persist_task_update
 from .task_board import update_execution_task_status
@@ -226,33 +228,88 @@ def _render_html_segment_video(
         return None
 
 
-def _format_srt_time(seconds: int) -> str:
-    hours = seconds // 3600
-    minutes = (seconds % 3600) // 60
-    secs = seconds % 60
-    return f"{hours:02d}:{minutes:02d}:{secs:02d},000"
+def _format_srt_time(seconds: float) -> str:
+    milliseconds = max(0, round(seconds * 1000))
+    total_seconds, ms = divmod(milliseconds, 1000)
+    minutes, secs = divmod(total_seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{ms:03d}"
+
+
+def _subtitle_chunks(text: str, max_chars: int = 34) -> list[str]:
+    """按标点和软边界分句，保留小数点及全部字幕内容。"""
+    text = " ".join(text.split())
+    sentences: list[str] = []
+    start = 0
+    for index, char in enumerate(text):
+        if char not in "。！？；.!?;":
+            continue
+        if char == "." and index > 0 and index + 1 < len(text) and text[index - 1].isdigit() and text[index + 1].isdigit():
+            continue
+        sentences.append(text[start:index + 1])
+        start = index + 1
+    sentences.append(text[start:])
+    chunks: list[str] = []
+    for sentence in sentences:
+        sentence = sentence.strip()
+        while sentence:
+            end = min(max_chars, len(sentence))
+            if end < len(sentence):
+                soft = max(sentence.rfind(mark, 0, end) for mark in "，、, ")
+                if soft > max_chars // 2:
+                    end = soft + 1
+            chunks.append(sentence[:end].strip())
+            sentence = sentence[end:].strip()
+    return chunks
+
+
+def _probe_video_duration(video_path: str) -> float:
+    ffmpeg = _resolve_ffmpeg_path()
+    if not ffmpeg:
+        raise RuntimeError("subtitle_duration_probe_failed:ffmpeg_not_found")
+    ffprobe = str(Path(ffmpeg).with_name(Path(ffmpeg).name.replace("ffmpeg", "ffprobe", 1)))
+    try:
+        result = subprocess.run(
+            [ffprobe, "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=nw=1:nk=1", video_path],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        duration = float(result.stdout.strip()) if result.returncode == 0 else 0.0
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        raise RuntimeError(f"subtitle_duration_probe_failed:{video_path}") from exc
+    if not math.isfinite(duration) or duration <= 0:
+        raise RuntimeError(f"subtitle_duration_probe_failed:{video_path}")
+    return duration
 
 
 def _write_subtitle_file(
     *,
     output_dir: Path,
     outline: list[dict[str, Any]],
+    segment_durations: dict[str, float] | None = None,
 ) -> str | None:
     entries: list[str] = []
-    cursor = 0
+    cursor = 0.0
     index = 1
     for item in outline:
-        narration = item.get("narration")
-        if not isinstance(narration, str) or not narration.strip():
-            continue
-        duration = item.get("estimated_seconds")
-        if not isinstance(duration, int) or duration <= 0:
+        duration = (segment_durations.get(item.get("segment_id"))
+                    if segment_durations is not None else item.get("estimated_seconds"))
+        if (isinstance(duration, bool) or not isinstance(duration, (int, float))
+                or not math.isfinite(duration) or duration <= 0):
+            if segment_durations is not None:
+                raise RuntimeError(f"subtitle_duration_missing:{item.get('segment_id')}")
             duration = 20
-        start = _format_srt_time(cursor)
+        narration = item.get("narration")
+        chunks = _subtitle_chunks(narration) if isinstance(narration, str) else []
+        total = sum(len(chunk) for chunk in chunks)
+        local_cursor = cursor
+        for chunk_index, chunk in enumerate(chunks):
+            end = (cursor + duration if chunk_index == len(chunks) - 1
+                   else local_cursor + duration * len(chunk) / total)
+            entries.append(f"{index}\n{_format_srt_time(local_cursor)} --> {_format_srt_time(end)}\n{chunk}\n")
+            local_cursor = end
+            index += 1
         cursor += duration
-        end = _format_srt_time(cursor)
-        entries.append(f"{index}\n{start} --> {end}\n{narration.strip()}\n")
-        index += 1
 
     if not entries:
         return None
@@ -456,6 +513,17 @@ def finalize_delivery(
         _log_finalize(session_id, "start", "blocked: review_not_completed")
         raise RuntimeError("review_not_completed")
 
+    report_path = output_path_for_key(plan, session_id, f"{plan.project_id}.review.report")
+    if not report_path.is_file():
+        raise RuntimeError("review_report_required:rerun_review")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    review_session = report.get("review_session_id")
+    if (report.get("decision") != "approved" or report.get("check_result") != "pass"
+            or not isinstance(review_session, str) or not report.get("input_bindings")):
+        raise RuntimeError("review_binding_required:rerun_review")
+    if report["input_bindings"] != review_input_bindings(plan, review_session):
+        raise RuntimeError("review_inputs_changed:rerun_review")
+
     post_task = _task_by_id(plan, "post_produce.outputs")
     if post_task.status != TaskStatus.COMPLETED:
         _log_finalize(session_id, "post", "mark post_produce.outputs in_progress")
@@ -481,15 +549,7 @@ def finalize_delivery(
             f"narration_chars={len(narration_text)}"
         ),
     )
-    subtitle_path = _write_subtitle_file(
-        output_dir=Path(plan.runtime_layout.output_dir),
-        outline=script_outline,
-    )
-    _log_finalize(
-        session_id,
-        "subtitle",
-        f"subtitle_file={subtitle_path or 'none'}",
-    )
+    subtitle_path = None
     tts_output: str | None = None
     tts_error: str | None = None
 
@@ -564,6 +624,21 @@ def finalize_delivery(
         approved_records=approved_records,
         tts_output=tts_output,
     )
+    segment_durations: dict[str, float] = {}
+    if final_video and not final_video_error:
+        for segment in plan.segments:
+            keys = {f"{plan.project_id}.{kind}.{segment.id}.approved"
+                    for kind in ("html", "manim", "svg")}
+            records = [record for record in approved_records if record.get("output_key") in keys]
+            clips = _collect_segment_videos(replace(plan, segments=[segment]), records)
+            if not clips:
+                raise RuntimeError(f"subtitle_segment_video_missing:{segment.id}")
+            segment_durations[segment.id] = sum(_probe_video_duration(clip) for clip in clips)
+        subtitle_path = _write_subtitle_file(
+            output_dir=Path(plan.runtime_layout.output_dir),
+            outline=script_outline,
+            segment_durations=segment_durations,
+        )
     _log_finalize(
         session_id,
         "video",
@@ -584,6 +659,8 @@ def finalize_delivery(
             "tts_output": tts_output,
             "tts_error": tts_error,
             "subtitle_file": subtitle_path,
+            "subtitle_timing": {"source": "rendered_segment_durations",
+                                "segments": segment_durations},
             "final_video": final_video,
             "final_video_error": final_video_error,
             "summary": {
@@ -595,6 +672,9 @@ def finalize_delivery(
         },
     )
     _log_finalize(session_id, "manifest", f"asset_manifest={manifest_path}")
+
+    if final_video_error or not final_video:
+        raise RuntimeError(f"final_video_failed:{final_video_error or 'output_missing'}")
 
     post_complete = update_execution_task_status(
         plan=plan,

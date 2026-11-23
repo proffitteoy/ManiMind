@@ -369,6 +369,8 @@ def test_finalize_delivery_builds_asset_manifest_and_done_stage(
         return str(target), None
 
     monkeypatch.setattr("manimind.post_produce._build_final_video", _fake_build_final_video)
+    monkeypatch.setattr("manimind.post_produce._probe_video_duration", lambda _path: 12.5)
+    monkeypatch.setattr("manimind.post_produce._render_html_segment_video", lambda *_args, **_kwargs: None)
 
     result = finalize_delivery(
         plan=plan,
@@ -380,3 +382,167 @@ def test_finalize_delivery_builds_asset_manifest_and_done_stage(
     assert Path(result["subtitle_file"]).exists()
     runtime = load_project_runtime(plan)
     assert runtime.state["current_stage"] == "done"
+    assert "00:00:12,500" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def prepared_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    source = tmp_path / "source.md"
+    source.write_text("proof $$x^2$$", encoding="utf-8")
+    plan = _build_demo_plan(tmp_path, source)
+    _install_executor_stubs(monkeypatch)
+    run_to_review(plan=plan, session_id="session-1", source_manifest="demo.json")
+    return plan
+
+
+@pytest.mark.parametrize("after_approval", [False, True])
+@pytest.mark.parametrize("changed", ["paper", "media", "script", "plan"])
+def test_review_rejects_changed_inputs(prepared_review, changed: str, after_approval: bool) -> None:
+    from manimind.artifact_store import output_path_for_key
+
+    plan = prepared_review
+    if after_approval:
+        apply_human_review_decision(plan, "session-1", decision="approve")
+    if changed == "plan":
+        plan.segments[0].goal = "a different proof"
+    else:
+        target = {
+            "paper": Path(plan.source_bundle.paper_path),
+            "media": Path(plan.runtime_layout.output_dir) / "manim" / "seg-1" / "scene.mp4",
+            "script": output_path_for_key(plan, "session-1", f"{plan.project_id}.narration.script"),
+        }[changed]
+        target.write_bytes(target.read_bytes() + b"\n")
+    with pytest.raises(RuntimeError, match="review_inputs_changed"):
+        if after_approval:
+            finalize_delivery(plan, "session-1", tts_provider="noop")
+        else:
+            apply_human_review_decision(plan, "session-1", decision="approve")
+    assert not (Path(plan.runtime_layout.output_dir) / "video").exists()
+
+
+def test_human_approval_requires_successful_ai_review(prepared_review) -> None:
+    plan = prepared_review
+    events = Path(plan.runtime_layout.session_context_root) / "session-1" / "events.jsonl"
+    records = [json.loads(line) for line in events.read_text(encoding="utf-8").splitlines()]
+    for record in records:
+        if record.get("event") == "review.draft":
+            record["payload"]["llm_generation"]["error"] = "model unavailable"
+    events.write_text("\n".join(json.dumps(record) for record in records), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="review_generation_failed"):
+        apply_human_review_decision(plan, "session-1", decision="approve")
+
+
+def test_return_requires_new_review_before_approval(prepared_review) -> None:
+    plan = prepared_review
+    apply_human_review_decision(plan, "session-1", decision="return")
+    with pytest.raises(RuntimeError, match="review_not_ready"):
+        apply_human_review_decision(plan, "session-1", decision="approve")
+
+
+def test_finalize_rejects_legacy_unbound_approval(prepared_review) -> None:
+    from manimind.artifact_store import output_path_for_key
+
+    plan = prepared_review
+    result = apply_human_review_decision(plan, "session-1", decision="approve")
+    report_path = Path(result["review_report"])
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report.pop("input_bindings")
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="review_binding_required"):
+        finalize_delivery(plan, "session-1", tts_provider="noop")
+    assert not output_path_for_key(plan, "session-1", f"{plan.project_id}.asset.manifest").exists()
+
+
+def test_finalize_does_not_finish_when_video_build_fails(prepared_review, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = prepared_review
+    apply_human_review_decision(plan, "session-1", decision="approve")
+    monkeypatch.setattr("manimind.post_produce._build_final_video", lambda **_: (None, "missing_segment_videos:seg-1"))
+    with pytest.raises(RuntimeError, match="final_video_failed:missing_segment_videos"):
+        finalize_delivery(plan, "session-1", tts_provider="noop")
+    assert load_project_runtime(plan).state["current_stage"] != "done"
+
+
+def test_finalize_counts_all_clips_in_a_hybrid_segment(prepared_review, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = prepared_review
+    apply_human_review_decision(plan, "session-1", decision="approve")
+    video = Path(plan.runtime_layout.output_dir) / "preview.mp4"
+    video.write_bytes(b"preview")
+    monkeypatch.setattr("manimind.post_produce._build_final_video", lambda **_: (str(video), None))
+    monkeypatch.setattr("manimind.post_produce._collect_segment_videos", lambda *_: ["part-a", "part-b"])
+    monkeypatch.setattr("manimind.post_produce._probe_video_duration", lambda clip: {"part-a": 1.25, "part-b": 2.75}[clip])
+    result = finalize_delivery(plan, "session-1", tts_provider="noop")
+    assert "00:00:04,000" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
+    manifest = json.loads(Path(result["asset_manifest"]).read_text(encoding="utf-8"))
+    assert manifest["subtitle_timing"]["segments"] == {"seg-1": 4.0}
+
+
+def test_review_rejects_missing_render_evidence(prepared_review) -> None:
+    from manimind.artifact_store import output_path_for_key, review_input_bindings
+
+    plan = prepared_review
+    path = output_path_for_key(plan, "session-1", f"{plan.project_id}.review.evidence")
+    evidence = json.loads(path.read_text(encoding="utf-8"))
+    evidence["render_evidence"].pop()
+    path.write_text(json.dumps(evidence), encoding="utf-8")
+    with pytest.raises(ValueError, match="review_evidence_coverage_mismatch"):
+        review_input_bindings(plan, "session-1")
+
+
+def test_selective_dispatch_preserves_other_segment_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from manimind.artifact_store import review_input_bindings
+    from manimind.executor import run_dispatch_stage
+
+    source = tmp_path / "source.md"
+    source.write_text("proof $$x^2$$", encoding="utf-8")
+    plan = _build_demo_plan(tmp_path, source)
+    segments = [plan.segments[0], SegmentSpec(id="seg-2", title="second", goal="goal",
+                                             narration="second narration", modality=SegmentModality.MANIM)]
+    expanded = build_project_plan(project_id=plan.project_id, title=plan.title,
+                                  source_bundle=plan.source_bundle, segments=segments)
+    expanded.runtime_layout = plan.runtime_layout
+    _install_executor_stubs(monkeypatch)
+    run_to_review(plan=expanded, session_id="session-1", source_manifest="demo.json")
+    result = run_dispatch_stage(plan=expanded, session_id="session-1", segment_id="seg-1")
+    assert {item["segment_id"] for item in result["render_evidence"]} == {"seg-1", "seg-2"}
+    assert review_input_bindings(expanded, "session-1")["files"]
+
+
+def test_review_rejects_false_planner_skip(prepared_review) -> None:
+    from manimind.artifact_store import output_path_for_key, review_input_bindings
+
+    plan = prepared_review
+    path = output_path_for_key(plan, "session-1", f"{plan.project_id}.review.evidence")
+    evidence = json.loads(path.read_text(encoding="utf-8"))
+    evidence["render_evidence"][0]["metadata"]["dispatch_decision"] = "skipped_by_plan"
+    path.write_text(json.dumps(evidence), encoding="utf-8")
+    with pytest.raises(ValueError, match="review_render_evidence_missing"):
+        review_input_bindings(plan, "session-1")
+
+
+def test_subtitles_use_actual_milliseconds_and_keep_silent_segments(tmp_path: Path) -> None:
+    from manimind.post_produce import _write_subtitle_file
+
+    path = _write_subtitle_file(
+        output_dir=tmp_path,
+        outline=[{"segment_id": "silent", "narration": "", "estimated_seconds": 20},
+                 {"segment_id": "proof", "narration": "先取 3.14。再看变化！", "estimated_seconds": 20}],
+        segment_durations={"silent": 1.25, "proof": 2.5},
+    )
+    text = Path(path).read_text(encoding="utf-8")
+    assert "00:00:01,250 -->" in text
+    assert "00:00:03,750" in text
+    assert "3.14。" in text
+    assert "再看变化！" in text
+    assert "00:00:20" not in text
+
+
+@pytest.mark.parametrize("duration", [float("nan"), float("inf"), 0, -1, True])
+def test_subtitles_reject_invalid_measured_duration(tmp_path: Path, duration: float) -> None:
+    from manimind.post_produce import _write_subtitle_file
+
+    with pytest.raises(RuntimeError, match="subtitle_duration_missing"):
+        _write_subtitle_file(output_dir=tmp_path,
+                             outline=[{"segment_id": "seg", "narration": "proof"}],
+                             segment_durations={"seg": duration})

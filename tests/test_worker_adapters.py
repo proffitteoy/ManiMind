@@ -18,7 +18,29 @@ from manimind.worker_adapters import (
     ManimWorkerAdapter,
     SvgWorkerAdapter,
     WorkerExecutionError,
+    _validate_scene_code,
 )
+
+
+@pytest.mark.parametrize("expression", [
+    'always_redraw(lambda: MathTex("x"))',
+    'always_redraw(lambda: VGroup(Tex("x"), Dot()))',
+])
+def test_manim_preflight_rejects_per_frame_latex(expression: str) -> None:
+    code = f"from manim import *\nclass Demo(Scene):\n    def construct(self):\n        formula = {expression}\n"
+    with pytest.raises(WorkerExecutionError, match="dynamic_tex_redraw"):
+        _validate_scene_code(code, "Demo")
+
+
+def test_manim_preflight_allows_numeric_updaters_and_comments() -> None:
+    code = '''from manim import *
+class Demo(Scene):
+    def construct(self):
+        # always_redraw(lambda: Tex("x")) is intentionally avoided.
+        label = "always_redraw(lambda: MathTex('x'))"
+        number = always_redraw(lambda: DecimalNumber(1.5))
+'''
+    _validate_scene_code(code, "Demo")
 from manimind.workflow import build_project_plan
 
 

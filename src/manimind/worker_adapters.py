@@ -97,6 +97,23 @@ def _ensure_svg_document(text: str) -> str:
 
 
 def _validate_scene_code(code: str, scene_class: str) -> None:
+    import ast
+
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        raise WorkerExecutionError(f"scene_syntax_error:{exc.msg}") from exc
+    # 下游的动态 TeX 预检：用 AST 检查，避免注释、字符串和空格造成误判。
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "always_redraw" and node.args
+                and isinstance(node.args[0], ast.Lambda)):
+            for child in ast.walk(node.args[0].body):
+                if (isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+                        and child.func.id in {"Tex", "MathTex"}):
+                    raise WorkerExecutionError(
+                        "dynamic_tex_redraw:use_DecimalNumber_or_update_existing_objects"
+                    )
     class_defs = re.findall(
         r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(",
         code,

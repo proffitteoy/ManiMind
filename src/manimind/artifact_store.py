@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
 from typing import Any
 
 from .bootstrap import sanitize_identifier
-from .models import ProjectPlan
+from .models import PipelineStage, ProjectPlan
 
 
 def _safe_key_name(key: str) -> str:
@@ -18,12 +19,11 @@ def _safe_key_name(key: str) -> str:
 def output_path_for_key(plan: ProjectPlan, session_id: str, key: str) -> Path:
     """根据输出键推导实际文件路径。"""
     safe_key = _safe_key_name(key)
-    safe_session = sanitize_identifier(session_id)
     output_dir = Path(plan.runtime_layout.output_dir)
     project_dir = Path(plan.runtime_layout.project_context_dir)
-    session_dir = Path(plan.runtime_layout.session_context_root) / safe_session
 
     if ".session." in key:
+        session_dir = Path(plan.runtime_layout.session_context_root) / sanitize_identifier(session_id)
         return session_dir / "artifacts" / f"{safe_key}.json"
     if key.endswith(".approved") or key.endswith(".asset.manifest"):
         return output_dir / "artifacts" / f"{safe_key}.json"
@@ -49,3 +49,73 @@ def write_output_key(
 def has_output_key(plan: ProjectPlan, session_id: str, key: str) -> bool:
     """检查产物键对应文件是否存在。"""
     return output_path_for_key(plan, session_id, key).exists()
+
+
+def review_input_bindings(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
+    """绑定本次审核的计划、输入、结构化产物和媒体字节；缺失证据即失败。"""
+    evidence_path = output_path_for_key(plan, session_id, f"{plan.project_id}.review.evidence")
+    script_path = output_path_for_key(plan, session_id, f"{plan.project_id}.narration.script")
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    script = json.loads(script_path.read_text(encoding="utf-8"))
+    entries = evidence.get("render_evidence", [])
+    if not isinstance(entries, list) or any(not isinstance(item, dict) for item in entries):
+        raise ValueError("review_evidence_invalid")
+    by_task = {item.get("task_id"): item for item in entries}
+    dispatch = [task for task in plan.execution_tasks if task.stage == PipelineStage.DISPATCH]
+    if len(by_task) != len(entries) or set(by_task) != {task.id for task in dispatch}:
+        raise ValueError("review_evidence_coverage_mismatch")
+    routes = {
+        item["segment_id"]: item.get("primary_worker_path")
+        for item in script.get("planner_brief", {}).get("segment_priorities", [])
+        if isinstance(item, dict) and isinstance(item.get("segment_id"), str)
+    }
+    files = {evidence_path, script_path, Path(plan.source_bundle.paper_path)}
+    files.update(Path(path) for path in plan.source_bundle.note_paths)
+    files.update(Path(doc.path) for doc in plan.source_bundle.documents)
+    timing = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
+    if timing.exists():
+        files.add(timing)
+        timing_payload = json.loads(timing.read_text(encoding="utf-8"))
+        for item in timing_payload.get("segments", {}).values():
+            audio = item.get("audio_path") if isinstance(item, dict) else None
+            if isinstance(audio, str) and Path(audio).is_file():
+                files.add(Path(audio))
+    for task in plan.execution_tasks:
+        if task.stage in {PipelineStage.REVIEW, PipelineStage.POST_PRODUCE,
+                          PipelineStage.PACKAGE, PipelineStage.DONE, PipelineStage.BLOCKED}:
+            continue
+        entry = by_task.get(task.id)
+        if entry is not None:
+            segment_id = task.id.removeprefix("render.").rsplit(".", 1)[0]
+            route = routes.get(segment_id)
+            skipped = route in {"html", "manim", "svg"} and task.owner_role != f"{route}_worker"
+            decision = entry.get("metadata", {}).get("dispatch_decision")
+            if skipped:
+                if decision != "skipped_by_plan":
+                    raise ValueError(f"review_skip_mismatch:{task.id}")
+                continue
+            if decision in {"skipped_by_plan", "failed"} or not entry.get("artifact_files"):
+                raise ValueError(f"review_render_evidence_missing:{task.id}")
+            files.update(Path(path) for path in entry["artifact_files"])
+        for key in task.required_outputs:
+            path = output_path_for_key(plan, session_id, key)
+            # 会话交接可跨轮失效，不把它提升为项目长期事实。
+            if ".session." in key and not path.exists():
+                continue
+            files.add(path)
+            if key.endswith(".approved"):
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if record.get("artifact_files") != entry.get("artifact_files"):
+                    raise ValueError(f"review_render_record_mismatch:{task.id}")
+    definition = {"project_id": plan.project_id, "title": plan.title,
+                  "source_bundle": plan.source_bundle.to_dict(),
+                  "segments": [segment.to_dict() for segment in plan.segments],
+                  "checkpoints": [item.to_dict() for item in plan.review_checkpoints]}
+    hashes = {}
+    for path in sorted(files, key=lambda item: str(item.resolve())):
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f"review_input_missing:{path}")
+        with path.open("rb") as handle:
+            hashes[str(path.resolve())] = hashlib.file_digest(handle, "sha256").hexdigest()
+    return {"plan_sha256": hashlib.sha256(json.dumps(definition, sort_keys=True,
+            ensure_ascii=False).encode("utf-8")).hexdigest(), "files": hashes}

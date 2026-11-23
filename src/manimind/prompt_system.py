@@ -272,6 +272,7 @@ def reviewer_recipe() -> PromptRecipe:
         ),
         extra_rules=[
             "不能输出 approve/approved。",
+            "evidence_checks 的每项必须含 name 和 status；通过用 ok，缺证据用 missing，发现阻断问题用 block。不得用通过项覆盖已有的 schema 检查。",
             "必须指出人工还需要看的具体风险，而不是只写’整体良好’。",
             "必须检查配音语速与时长对齐：每段视觉产物时长与 timing_manifest 偏差是否 < 10%。",
             "必须检查叙事质量：hook、桥接、动机铺垫是否齐全。",
@@ -324,6 +325,7 @@ def manim_generate_recipe() -> PromptRecipe:
         ),
         extra_rules=[
             "优先使用稳定 Manim API，避免插件、外部资产、额外依赖和脆弱 LaTeX。",
+            "不要在 always_redraw 的 lambda 中创建 Tex/MathTex；动态数值使用 DecimalNumber 或更新已有对象，避免逐帧重新编译 LaTeX。",
             "画面要适合最终视频，禁止只打印一页静态文本后结束。",
         ],
     )
@@ -341,5 +343,6 @@ def manim_repair_recipe() -> PromptRecipe:
         extra_rules=[
             "不要大改故事，只修复导致渲染失败或明显不稳定的问题。",
             "如果 LaTeX 风险高，优先简化为稳定的 MathTex 或 Text。",
+            "dynamic_tex_redraw 预检错误必须移除 always_redraw 中的 Tex/MathTex 创建，改用 DecimalNumber 或更新已有对象。",
         ],
     )

@@ -99,7 +99,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\check-prerequisites.ps1
 - `rerun <manifest.json> <runner_name> [--segment <segment_id>]`：重跑指定 runner（例如 `rerun plan`、`rerun dispatch --segment seg-1`）。
 - `trace <manifest.json> --session-id <session_id> [--stage] [--role] [--failed-only]`：查询会话级 LLM trace。
 - `human-review <manifest.json> approve|return`：人工审核放行或打回。
+- 人工批准必须基于当前会话成功生成的 AI 审核草案；输入论文、计划、脚本、渲染记录或媒体变化后，需重新执行审核，旧批准不能用于新版本。
 - `finalize <manifest.json> --tts-provider powershell_sapi|command|f5_tts|noop`：审核通过后执行后处理并完成打包。
+- 字幕以实际分段视频时长累计到毫秒，并按标点和长度拆成短句；句内时间按文字长度分配，不代表语音强制对齐。时长探测或成片合成失败时不会完成交付。
 - `finalize` 会尝试调用 `ffmpeg` 合并 `manim` 片段，生成 `outputs/<project_id>/video/segments-merged.mp4`；若有真实 wav 配音会继续生成 `final-with-audio.mp4`。
 - `context-pack` 默认会阻断角色非法阶段请求；需要显式放行时使用 `--allow-disallowed-stage`。
 - 三个命令支持 `--session-id`，并会把状态与事件日志落盘到 `runtime/projects/<project_id>/` 与 `runtime/sessions/<session_id>/`。
@@ -208,6 +210,8 @@ npm run dev
 ```
 
 ## 文档入口
+
+本项目继续以论文与笔记到可审核科普动画的编排为目标。组织仓库的通用审核、渲染预检和字幕能力按需回迁，来源与排除范围见 [第三方整合](./docs/第三方整合.md#组织仓库按需回迁2026-11-23)。
 
 - [docs/README.md](./docs/README.md)
 - [docs/角色职责与能力分发说明.md](./docs/角色职责与能力分发说明.md)

@@ -10,9 +10,10 @@ import sys
 from typing import Any
 
 from .bootstrap import sanitize_identifier
-from .artifact_store import has_output_key, output_path_for_key, write_output_key
+from .artifact_store import has_output_key, output_path_for_key, review_input_bindings, write_output_key
 from .models import EventType, PipelineStage, ProjectPlan, TaskStatus
 from .runtime_store import (
+    load_execution_task_snapshot,
     persist_agent_message,
     persist_human_review_return,
     persist_task_update,
@@ -50,6 +51,33 @@ def apply_human_review_decision(
         raise ValueError(f"unsupported_review_decision:{decision}")
 
     if normalized in {"approve", "approved"}:
+        load_execution_task_snapshot(plan)
+        review_task = _task_by_id(plan, "review.outputs")
+        if (review_task.status not in {TaskStatus.IN_PROGRESS, TaskStatus.COMPLETED}
+                or any(_task_by_id(plan, blocker).status != TaskStatus.COMPLETED
+                       for blocker in review_task.blocked_by)):
+            raise RuntimeError("review_not_ready:rerun_review")
+        events_path = (Path(plan.runtime_layout.session_context_root)
+                       / sanitize_identifier(session_id) / "events.jsonl")
+        draft = None
+        if events_path.exists():
+            for line in events_path.read_text(encoding="utf-8").splitlines():
+                event = json.loads(line)
+                if (event.get("event") == EventType.REVIEW_DRAFT.value
+                        and event.get("project_id") == plan.project_id
+                        and event.get("role_id") == "reviewer"
+                        and event.get("task_id") == "review.outputs"):
+                    draft = event.get("payload")
+        if not isinstance(draft, dict) or not draft.get("input_bindings"):
+            raise RuntimeError("review_draft_required:rerun_review")
+        if draft.get("llm_generation", {}).get("error"):
+            raise RuntimeError("review_generation_failed:rerun_review")
+        checks = draft.get("evidence_checks", [])
+        if not checks or any(not isinstance(check, dict) or check.get("status") != "ok" for check in checks):
+            raise RuntimeError("review_evidence_checks_failed")
+        bindings = review_input_bindings(plan, session_id)
+        if bindings != draft["input_bindings"]:
+            raise RuntimeError("review_inputs_changed:rerun_review")
         _log_review(session_id, "approve", "writing review report")
         report_path = write_output_key(
             plan=plan,
@@ -60,6 +88,8 @@ def apply_human_review_decision(
                 "decision": "approved",
                 "reason": reason or "approved by human reviewer",
                 "check_result": "pass",
+                "review_session_id": sanitize_identifier(session_id),
+                "input_bindings": bindings,
             },
         )
         persist_agent_message(

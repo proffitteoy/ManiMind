@@ -159,7 +159,7 @@
                       "y":  200,
                       "width":  340,
                       "height":  190,
-                      "text":  "# task_board.py\n\n- `owner check`\n- `blocker check`\n- `review gate`\n- `verification nudge`",
+                      "text":  "# task_board.py + review_workflow.py\n\n- owner / blocker check\n- AI draft -> human approval\n- artifact_store SHA256 bindings\n- recheck current inputs before finalize",
                       "color":  "3"
                   },
                   {
@@ -207,7 +207,7 @@
                       "y":  20,
                       "width":  360,
                       "height":  150,
-                      "text":  "# Outputs\n\noutputs/\u003cproject_id\u003e/\n\n- approved artifacts\n- subtitles / audio / final video\n- timing manifest (next round)\n- asset manifest",
+                      "text":  "# Outputs\n\noutputs/\u003cproject_id\u003e/\n\n- approved artifacts\n- subtitles / audio / final video\n- measured segment subtitle timing\n- asset manifest (success required)",
                       "color":  "4"
                   },
                   {

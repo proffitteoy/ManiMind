@@ -1582,6 +1582,11 @@ def run_dispatch_stage(
             if task.id in failure_by_task_id:
                 raise RuntimeError(f"render_failed:{task.id}:{failure_by_task_id[task.id]}")
 
+    if segment_id:
+        previous = _read_output_payload(plan, session_id, f"{plan.project_id}.review.evidence") or {}
+        replaced = {task.id for task in render_tasks}
+        render_evidence = [item for item in previous.get("render_evidence", [])
+                           if isinstance(item, dict) and item.get("task_id") not in replaced] + render_evidence
     review_evidence_path = _write_role_output(
         plan=plan,
         session_id=session_id,
@@ -1618,6 +1623,9 @@ def run_review_stage(
     if not isinstance(render_evidence, list):
         render_evidence = []
     render_evidence = [item for item in render_evidence if isinstance(item, dict)]
+    from .artifact_store import review_input_bindings
+
+    bindings = review_input_bindings(plan, session_id)
     schema_evidence_checks = _build_schema_evidence_checks(plan_context, render_evidence)
     reviewer_payload = {
         "project_id": plan.project_id,
@@ -1689,6 +1697,7 @@ def run_review_stage(
         "checkpoints": [item.to_dict() for item in plan.review_checkpoints],
         "evidence_path": str(output_path_for_key(plan, session_id, f"{plan.project_id}.review.evidence")),
         "llm_generation": {"meta": review_meta, "error": review_error},
+        "input_bindings": bindings,
     }
     persist_agent_message(
         plan=plan,
