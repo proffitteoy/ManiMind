@@ -68,6 +68,9 @@ function Get-ToolStatus {
 
 $userProfile = [Environment]::GetFolderPath("UserProfile")
 $localAppData = [Environment]::GetFolderPath("LocalApplicationData")
+$manimBackend = $env:MANIMIND_MANIM_BACKEND
+if ([string]::IsNullOrWhiteSpace($manimBackend)) { $manimBackend = 'manimce' }
+if ($manimBackend -notin @('manimce', 'manimgl')) { throw "Unsupported Manim backend: $manimBackend" }
 
 function Join-IfPresent {
     param([string]$Base, [string]$Relative)
@@ -88,16 +91,22 @@ $tools = @(
         "D:\ffmpeg\bin\ffmpeg.exe",
         (Join-IfPresent $userProfile "scoop\apps\ffmpeg\current\bin\ffmpeg.exe")
     )),
-    (Get-ToolStatus -Name "manim" -Required $true -EnvVar "MANIMIND_MANIM_PATH" -CandidatePaths @(
+    (Get-ToolStatus -Name "manim" -Required ($manimBackend -eq 'manimce') -EnvVar "MANIMIND_MANIM_PATH" -CandidatePaths @(
         (Join-IfPresent $localAppData "Programs\Python\Python312\Scripts\manim.exe"),
         (Join-IfPresent $userProfile "AppData\Local\Programs\Python\Python312\Scripts\manim.exe")
-    ))
+    )),
+    (Get-ToolStatus -Name "manimgl" -Required ($manimBackend -eq 'manimgl') -EnvVar "MANIMIND_MANIMGL_PATH" -CandidatePaths @(
+        (Join-Path $Root 'manimgl_env\Scripts\manimgl.exe')
+    )),
+    (Get-ToolStatus -Name "xelatex" -Required ($manimBackend -eq 'manimgl')),
+    (Get-ToolStatus -Name "dvisvgm" -Required ($manimBackend -eq 'manimgl'))
 )
 
 $missingRequired = @($tools | Where-Object { -not $_.available -and $_.required } | ForEach-Object { $_.name })
 
 $report = [ordered]@{
     root = $Root
+    manim_backend = $manimBackend
     tools = $tools
     missing_required = $missingRequired
     timestamp = (Get-Date).ToString("s")

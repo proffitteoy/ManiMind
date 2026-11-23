@@ -899,6 +899,8 @@ def _synthesize_and_build_timing(
             result_path = adapter.synthesize(job)
             duration = _get_audio_duration(Path(result_path))
         except Exception as exc:
+            if tts_provider.strip().lower() == "remote_speech":
+                raise RuntimeError(f"remote_tts_failed:{type(exc).__name__}") from exc
             _log_progress(session_id, "tts", f"segment={seg_id} failed: {exc}")
             duration = entry.get("estimated_seconds", 20)
             result_path = str(audio_path)

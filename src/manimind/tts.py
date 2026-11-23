@@ -1,13 +1,19 @@
-"""TTS 适配层：支持 noop / powershell_sapi / command。"""
+"""TTS 适配层：本地、命令、F5 与远程声音服务。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import shlex
 import subprocess
 import sys
+import urllib.parse
+import urllib.request
+import wave
 from typing import Protocol
 
 
@@ -150,6 +156,116 @@ class CommandTTSAdapter:
             )
         if not target.exists():
             raise RuntimeError(f"tts_output_not_found:{target}")
+        return str(target)
+
+
+class _NoSpeechRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class RemoteSpeechTTSAdapter:
+    """通过 HTTPS 或已有私有隧道取回 WAV，按请求指纹保存不可变回执。"""
+
+    def synthesize(self, job: TTSJob) -> str:
+        base_url = os.environ.get("MANIMIND_SPEECH_BASE_URL", "http://127.0.0.1:17666").rstrip("/")
+        url = urllib.parse.urlsplit(base_url)
+        if (not url.hostname or url.username or url.password or url.query or url.fragment
+                or not (url.scheme == "https" or (url.scheme == "http"
+                    and url.hostname in {"127.0.0.1", "localhost", "::1"}))):
+            raise ValueError("speech_requires_https_or_loopback_tunnel")
+        token_path = os.environ.get("MANIMIND_SPEECH_TOKEN_FILE", "").strip()
+        if not token_path:
+            raise ValueError("missing_MANIMIND_SPEECH_TOKEN_FILE")
+        token = Path(token_path).read_text(encoding="utf-8").strip()
+        if len(token) < 32 or any(char.isspace() for char in token):
+            raise ValueError("invalid_speech_token")
+        voice = job.voice
+        if voice in {"default", "neutral"}:
+            voice = os.environ.get("MANIMIND_SPEECH_VOICE", "Uncle_Fu")
+        language = ("Chinese" if job.language.lower().startswith("zh") else
+                    "English" if job.language.lower().startswith("en") else "Auto")
+        text = job.script_text.strip()
+        if not text:
+            raise ValueError("speech_text_empty")
+        requests = []
+        while text:
+            end = min(len(text), 600)
+            if end < len(text):
+                boundary = max(text.rfind(mark, 0, end) for mark in "。！？；\n.!?; ")
+                if boundary > 300:
+                    end = boundary + 1
+            requests.append({"model": os.environ.get("MANIMIND_SPEECH_MODEL", "qwen3-tts-1.7b-customvoice"),
+                             "input": text[:end], "voice": voice, "language": language,
+                             "instructions": os.environ.get("MANIMIND_SPEECH_INSTRUCTIONS", ""),
+                             "response_format": "wav"})
+            text = text[end:]
+        cache_version = os.environ.get("MANIMIND_SPEECH_CACHE_VERSION", "1")
+        request_sha = hashlib.sha256(json.dumps({"endpoint": base_url, "cache_version": cache_version, "requests": requests},
+                                    sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        target = Path(job.output_path).parent / "remote-speech" / f"{request_sha}.wav"
+        receipt_path = target.with_suffix(".receipt.json")
+        if target.exists() or receipt_path.exists():
+            if not target.is_file() or not receipt_path.is_file():
+                raise RuntimeError("speech_cache_incomplete")
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            with target.open("rb") as handle:
+                actual_sha = hashlib.file_digest(handle, "sha256").hexdigest()
+            if (receipt.get("request_sha256") != request_sha or receipt.get("requests") != requests
+                    or receipt.get("wav_sha256") != actual_sha):
+                raise RuntimeError("speech_cache_changed")
+            return str(target)
+        timeout = float(os.environ.get("MANIMIND_SPEECH_TIMEOUT", "600"))
+        if not 0 < timeout <= 3600:
+            raise ValueError("invalid_speech_timeout")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoSpeechRedirects())
+        frames, server_receipts, audio_format = [], [], None
+        for payload in requests:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            request = urllib.request.Request(base_url + "/v1/audio/speech", body,
+                {"Content-Type": "application/json", "Authorization": "Bearer " + token})
+            with opener.open(request, timeout=timeout) as response:
+                if response.headers.get_content_type() != "audio/wav":
+                    raise RuntimeError("speech_response_not_wav")
+                data = response.read(32 * 1024 * 1024 + 1)
+                if len(data) > 32 * 1024 * 1024:
+                    raise RuntimeError("speech_response_too_large")
+                sha = hashlib.sha256(data).hexdigest()
+                if response.headers.get("X-Audio-SHA256") != sha:
+                    raise RuntimeError("speech_response_hash_mismatch")
+                server_receipts.append({key: response.headers.get(key)
+                    for key in ("X-Request-ID", "X-Audio-SHA256", "X-Synthesis-Seconds", "X-Cache-Hit")})
+            with wave.open(io.BytesIO(data)) as audio:
+                current = (audio.getnchannels(), audio.getsampwidth(), audio.getframerate())
+                if current[:2] != (1, 2) or audio.getnframes() <= 0:
+                    raise RuntimeError("speech_requires_nonempty_mono_pcm16")
+                if audio_format is not None and audio_format != current:
+                    raise RuntimeError("speech_audio_format_changed")
+                audio_format = current
+                chunk = audio.readframes(audio.getnframes())
+                if len(chunk) != audio.getnframes() * 2:
+                    raise RuntimeError("speech_audio_truncated")
+                frames.append(chunk)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as stream:
+            with wave.open(stream, "wb") as audio:
+                audio.setnchannels(audio_format[0])
+                audio.setsampwidth(audio_format[1])
+                audio.setframerate(audio_format[2])
+                for chunk in frames:
+                    audio.writeframes(chunk)
+        with target.open("rb") as handle:
+            wav_sha = hashlib.file_digest(handle, "sha256").hexdigest()
+        receipt = {"schema_version": 1, "request_sha256": request_sha, "requests": requests,
+                   "cache_version": cache_version,
+                   "wav_sha256": wav_sha, "sample_rate": audio_format[2],
+                   "duration_seconds": sum(map(len, frames)) / (2 * audio_format[2]),
+                   "server": server_receipts, "acceptance": "generated_not_listening_approved",
+                   "writer": "remote speech adapter", "consumers": ["reviewer", "timing", "finalize"],
+                   "lifecycle": "This exact request and received WAV",
+                   "invalidation": "Text, voice, model, parameters, audio or receipt changes"}
+        with receipt_path.open("x", encoding="utf-8") as stream:
+            json.dump(receipt, stream, ensure_ascii=False, indent=2)
         return str(target)
 
 
@@ -325,6 +441,8 @@ def build_tts_adapter(provider: str = "noop") -> TTSAdapter:
         if not template:
             raise ValueError("missing_MANIMIND_TTS_COMMAND")
         return CommandTTSAdapter(template)
+    if normalized == "remote_speech":
+        return RemoteSpeechTTSAdapter()
     if normalized in {"f5_tts", "f5-tts", "f5"}:
         return F5TTSAdapter(
             model=os.environ.get("MANIMIND_F5_MODEL", "F5TTS_v1_Base").strip()

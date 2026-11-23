@@ -611,6 +611,8 @@ def finalize_delivery(
             )
         except Exception as exc:
             tts_error = str(exc)
+            if tts_provider.strip().lower() == "remote_speech":
+                raise RuntimeError(f"remote_tts_failed:{type(exc).__name__}") from exc
             _log_finalize(
                 session_id,
                 "tts",

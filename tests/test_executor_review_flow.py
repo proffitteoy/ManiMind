@@ -521,6 +521,45 @@ def test_review_rejects_false_planner_skip(prepared_review) -> None:
         review_input_bindings(plan, "session-1")
 
 
+def test_review_binds_remote_audio_receipt(prepared_review) -> None:
+    from manimind.artifact_store import review_input_bindings
+
+    plan = prepared_review
+    audio = Path(plan.runtime_layout.output_dir) / "remote.wav"
+    audio.write_bytes(b"audio")
+    receipt = audio.with_suffix(".receipt.json")
+    receipt.write_text('{"request_id": "original"}', encoding="utf-8")
+    timing = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
+    timing.write_text(json.dumps({"segments": {"seg-1": {"audio_path": str(audio)}}}), encoding="utf-8")
+    before = review_input_bindings(plan, "session-1")
+    receipt.write_text('{"request_id": "changed"}', encoding="utf-8")
+    assert before != review_input_bindings(plan, "session-1")
+
+
+@pytest.mark.parametrize("stage", ["plan", "finalize"])
+def test_remote_speech_failure_does_not_fall_back_to_silent_success(
+    prepared_review, monkeypatch: pytest.MonkeyPatch, stage: str,
+) -> None:
+    from types import SimpleNamespace
+    from manimind.executor import _synthesize_and_build_timing
+
+    plan = prepared_review
+
+    def fail(_job):
+        raise RuntimeError("speech unavailable")
+
+    monkeypatch.setenv("MANIMIND_TTS_PROVIDER", "remote_speech")
+    monkeypatch.setattr("manimind.tts.build_tts_adapter", lambda *_: SimpleNamespace(synthesize=fail))
+    monkeypatch.setattr("manimind.post_produce.build_tts_adapter", lambda *_: SimpleNamespace(synthesize=fail))
+    with pytest.raises(RuntimeError, match="remote_tts_failed"):
+        if stage == "plan":
+            _synthesize_and_build_timing(plan=plan, session_id="session-1", cfg=object(),
+                storyboard_outline=[{"segment_id": "seg-1", "narration_text": "hello"}], handoff_notes={})
+        else:
+            apply_human_review_decision(plan, "session-1", decision="approve")
+            finalize_delivery(plan, "session-1", tts_provider="remote_speech")
+
+
 def test_subtitles_use_actual_milliseconds_and_keep_silent_segments(tmp_path: Path) -> None:
     from manimind.post_produce import _write_subtitle_file
 

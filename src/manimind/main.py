@@ -250,7 +250,7 @@ def _configure_parser() -> argparse.ArgumentParser:
         "--tts-provider",
         type=str,
         default="powershell_sapi",
-        help="TTS provider: powershell_sapi | command | f5_tts | noop",
+        help="TTS provider: powershell_sapi | command | f5_tts | remote_speech | noop",
     )
 
     role_exec_parser = subparsers.add_parser(

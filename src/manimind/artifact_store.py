@@ -80,6 +80,9 @@ def review_input_bindings(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
             audio = item.get("audio_path") if isinstance(item, dict) else None
             if isinstance(audio, str) and Path(audio).is_file():
                 files.add(Path(audio))
+                receipt = Path(audio).with_suffix(".receipt.json")
+                if receipt.is_file():
+                    files.add(receipt)
     for task in plan.execution_tasks:
         if task.stage in {PipelineStage.REVIEW, PipelineStage.POST_PRODUCE,
                           PipelineStage.PACKAGE, PipelineStage.DONE, PipelineStage.BLOCKED}:

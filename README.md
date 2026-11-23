@@ -137,6 +137,42 @@ powershell -ExecutionPolicy Bypass -File .\scripts\finalize-with-f5-tts.ps1 `
 - `-HfCacheRoot`：指定已有 HuggingFace 缓存根目录（可复用本地已下载权重）
 - `-PythonExe` / `-FfmpegExe`：覆盖本机工具路径
 
+### 可选 ManimGL 环境
+
+默认后端仍为 Manim CE。Windows 可创建独立环境后，在当前 PowerShell 会话显式选择：
+
+```powershell
+.\scripts\setup-manimgl.ps1 -Python python
+$env:MANIMIND_MANIM_BACKEND = 'manimgl'
+python -m manimind.main doctor
+```
+
+脚本只安装项目内 `manimgl_env/`，不改全局 Python；已有 GL 可执行文件也可通过 `MANIMIND_MANIMGL_PATH` 指定。配置默认读取根目录 `manimgl.yml`，可用 `MANIMIND_MANIMGL_CONFIG` 覆盖。仍需准备 FFmpeg、XeLaTeX、dvisvgm 和配置中的中文字体。非 Windows 可用 `python3 -m venv manimgl_env` 后在该环境安装 `-e '.[render-gl]'`。
+
+GL 模式生成及修复 `manimlib` 代码，CE 模式使用 `manim`；中间媒体分别落在 `media/manimgl/` 与 `media/manimce/`。切回 CE 使用 `$env:MANIMIND_MANIM_BACKEND = 'manimce'`，切换不会自动转译既有源码，需重跑对应分镜及审核。
+
+### 可选远程声音服务
+
+本地只需标准库客户端；在已有 HTTPS 服务或私有 SSH 隧道可用后配置：
+
+```powershell
+$env:MANIMIND_TTS_PROVIDER = 'remote_speech'
+$env:MANIMIND_SPEECH_BASE_URL = 'http://127.0.0.1:17666'
+$env:MANIMIND_SPEECH_TOKEN_FILE = '<本机私有 token 文件路径>'
+$env:MANIMIND_SPEECH_VOICE = 'Uncle_Fu'
+python -m manimind.main run-to-review configs/pipeline.example.json --session-id remote-voice
+```
+
+客户端按不超过 600 字的片段请求 `/v1/audio/speech`，校验 SHA256 和非空单声道 PCM16 WAV；长讲稿拼回完整音频。`finalize` 也接受 `--tts-provider remote_speech`；显式选择远程声音后，服务失败会阻断流程，不以估时或无声成片冒充成功。可选配置有 `MANIMIND_SPEECH_MODEL`、`MANIMIND_SPEECH_INSTRUCTIONS`、`MANIMIND_SPEECH_TIMEOUT`（秒，默认 600）。
+
+GPU 机器可在独立环境安装 `-e '.[speech-server]'`，准备兼容 CUDA 的 PyTorch、Qwen3-TTS 1.7B CustomVoice 本地权重，以及至少 32 字符且无空白的私有 token 文件，再启动：
+
+```bash
+python -m manimind.speech_service --model-path '<本地模型目录>' --cache '<项目语音缓存目录>' --token-file '<私有 token 文件>' --port 8766
+```
+
+服务只监听 GPU 机器的 `127.0.0.1`；隧道由维护者按已有连接建立，本仓库不保存账号、主机或 token。客户端拒绝重定向及非回环明文 HTTP。音频与回执按请求指纹缓存在 `outputs/<project_id>/audio/remote-speech/`，有效的同请求缓存会复用；回执和音频都纳入审核绑定。更换远端权重后应更新 `MANIMIND_SPEECH_CACHE_VERSION`（默认 `1`）以生成新音频；缓存命中不证明远端模型仍未变化，也不等于人工听审通过。
+
 ### LLM 配置（Responses / Chat Completions）
 
 如需启用真实模型推理，至少配置：

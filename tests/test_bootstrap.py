@@ -61,3 +61,13 @@ def test_ensure_workspace_returns_required_and_optional_checks(tmp_path) -> None
     workspace = ensure_workspace(tmp_path)
     assert "external_paths" in workspace
     assert "reference_archives" in workspace
+
+
+def test_doctor_checks_selected_manimgl_backend(monkeypatch) -> None:
+    from manimind.bootstrap import check_tools, manim_backend
+
+    monkeypatch.setenv("MANIMIND_MANIM_BACKEND", "manimgl")
+    monkeypatch.setattr("manimind.bootstrap.which", lambda name: "manimgl" if name == "manimgl" else None)
+    tools = check_tools()
+    assert manim_backend() == "manimgl"
+    assert tools["manim"] is True and tools["manimgl"] is True

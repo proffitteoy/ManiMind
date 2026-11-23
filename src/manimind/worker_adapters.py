@@ -96,7 +96,7 @@ def _ensure_svg_document(text: str) -> str:
     return candidate + ("\n" if not candidate.endswith("\n") else "")
 
 
-def _validate_scene_code(code: str, scene_class: str) -> None:
+def _validate_scene_code(code: str, scene_class: str, backend: str = "manimce") -> None:
     import ast
 
     try:
@@ -127,7 +127,8 @@ def _validate_scene_code(code: str, scene_class: str) -> None:
         raise WorkerExecutionError(
             f"scene_class_mismatch:expected_{scene_class}:got_{class_defs[0]}"
         )
-    if "from manim import *" not in code:
+    expected_import = "from manimlib import *" if backend == "manimgl" else "from manim import *"
+    if expected_import not in code:
         raise WorkerExecutionError("missing_manim_star_import")
 
 
@@ -188,6 +189,7 @@ def _render_scene(
     quality: str,
     timeout: int,
     media_dir: Path,
+    backend: str = "manimce",
 ) -> tuple[bool, str]:
     cmd = [
         manim_bin,
@@ -197,6 +199,21 @@ def _render_scene(
         "--media_dir",
         str(media_dir),
     ]
+    environment = os.environ.copy()
+    if backend == "manimgl":
+        flags = {"ql": "-l", "qm": "-m", "qh": "--hd", "qk": "--uhd",
+                 "l": "-l", "m": "-m", "h": "--hd", "k": "--uhd"}
+        if quality not in flags:
+            raise WorkerExecutionError(f"unsupported_manimgl_quality:{quality}")
+        cmd = [manim_bin, str(scene_file), scene_class, "-w", flags[quality],
+               "--video_dir", str(media_dir), "--file_name", scene_class]
+        from .bootstrap import repo_root
+
+        config = Path(os.environ.get("MANIMIND_MANIMGL_CONFIG", str(repo_root() / "manimgl.yml")))
+        if not config.is_file():
+            raise WorkerExecutionError(f"manimgl_config_missing:{config}")
+        cmd.extend(["--config_file", str(config)])
+        environment["PATH"] = str(Path(manim_bin).resolve().parent) + os.pathsep + environment.get("PATH", "")
     proc = subprocess.run(
         cmd,
         capture_output=True,
@@ -204,6 +221,7 @@ def _render_scene(
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
+        env=environment,
     )
     combined_log = f"{proc.stdout}\n{proc.stderr}"
     return proc.returncode == 0, combined_log
@@ -482,6 +500,9 @@ class ManimWorkerAdapter:
         self.quality = quality
         self.timeout = timeout
         self.max_repair_rounds = max_repair_rounds
+        from .bootstrap import manim_backend
+
+        self.backend = manim_backend()
 
     def _scene_class_name(self, segment: SegmentSpec) -> str:
         seg = _safe_id(segment.id)
@@ -509,6 +530,7 @@ class ManimWorkerAdapter:
             "task": task.to_dict(),
             "scene_class": scene_class,
             "render_quality": self.quality,
+            "render_backend": self.backend,
             "research_summary": shared_context.get("research_summary"),
             "glossary_terms": shared_context.get("glossary_terms"),
             "formula_catalog": _formula_catalog(shared_context),
@@ -527,6 +549,14 @@ class ManimWorkerAdapter:
         prompt_cache: Any | None = None,
     ) -> WorkerRunResult:
         manim_bin = _find_tool("manim", "MANIMIND_MANIM_PATH")
+        if self.backend == "manimgl":
+            from .bootstrap import repo_root
+
+            local_bin = repo_root() / "manimgl_env" / ("Scripts" if os.name == "nt" else "bin")
+            local_tool = local_bin / ("manimgl.exe" if os.name == "nt" else "manimgl")
+            configured = os.environ.get("MANIMIND_MANIMGL_PATH", "").strip()
+            manim_bin = (configured if configured else str(local_tool) if local_tool.is_file()
+                         else _find_tool("manimgl", "MANIMIND_MANIMGL_PATH"))
         if not manim_bin:
             raise WorkerExecutionError("missing_manim_executable")
 
@@ -534,7 +564,7 @@ class ManimWorkerAdapter:
         seg = _safe_id(segment.id)
         out_dir = Path(plan.runtime_layout.output_dir) / "manim" / seg
         out_dir.mkdir(parents=True, exist_ok=True)
-        media_dir = out_dir / "media"
+        media_dir = out_dir / "media" / self.backend
         media_dir.mkdir(parents=True, exist_ok=True)
 
         scene_payload = self._scene_payload(
@@ -549,7 +579,7 @@ class ManimWorkerAdapter:
             session_id=session_id,
             role_id=task.owner_role,
             stage=PipelineStage.DISPATCH,
-            recipe=manim_generate_recipe(),
+            recipe=manim_generate_recipe(backend=self.backend),
             payload=scene_payload,
             cache=prompt_cache,
         )
@@ -631,7 +661,7 @@ class ManimWorkerAdapter:
             attempt_scene.write_text(current_code, encoding="utf-8")
 
             try:
-                _validate_scene_code(current_code, scene_class)
+                _validate_scene_code(current_code, scene_class, backend=self.backend)
                 success, render_log = _render_scene(
                     manim_bin=manim_bin,
                     scene_file=attempt_scene,
@@ -639,6 +669,7 @@ class ManimWorkerAdapter:
                     quality=self.quality,
                     timeout=self.timeout,
                     media_dir=media_dir,
+                    backend=self.backend,
                 )
             except WorkerExecutionError as exc:
                 success = False
@@ -668,6 +699,7 @@ class ManimWorkerAdapter:
                     ],
                     metadata={
                         "worker": "manim",
+                        "backend": self.backend,
                         "segment_id": segment.id,
                         "title": segment.title,
                         "scene_class": scene_class,
@@ -693,7 +725,7 @@ class ManimWorkerAdapter:
                 session_id=session_id,
                 role_id=task.owner_role,
                 stage=PipelineStage.DISPATCH,
-                recipe=manim_repair_recipe(),
+                recipe=manim_repair_recipe(backend=self.backend),
                 payload=repair_payload,
                 cache=prompt_cache,
             )

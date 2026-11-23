@@ -149,7 +149,7 @@
                       "y":  -60,
                       "width":  340,
                       "height":  190,
-                      "text":  "# context_assembly.py + prompt_system.py\n\n- context packet\n- prompt sections + role recipes\n- static / dynamic context assembly\n- capability refs / timing refs\n- section cache",
+                      "text":  "# context_assembly.py + prompt_system.py\n\n- context packet / role recipes\n- CE or GL generation + repair\n- static / dynamic context assembly\n- timing + remote speech receipts\n- section cache",
                       "color":  "5"
                   },
                   {
@@ -207,7 +207,7 @@
                       "y":  20,
                       "width":  360,
                       "height":  150,
-                      "text":  "# Outputs\n\noutputs/\u003cproject_id\u003e/\n\n- approved artifacts\n- subtitles / audio / final video\n- measured segment subtitle timing\n- asset manifest (success required)",
+                      "text":  "# Outputs\n\noutputs/\u003cproject_id\u003e/\n\n- approved artifacts / CE-GL media\n- remote audio + immutable receipts\n- measured segment subtitle timing\n- asset manifest (success required)",
                       "color":  "4"
                   },
                   {
@@ -226,8 +226,8 @@
                       "x":  1830,
                       "y":  -300,
                       "width":  320,
-                      "height":  340,
-                      "text":  "# 外部能力目录\n\n- `pdf/` -> ingest 增强\n- `resources/skills/html-animation/`\n- `resources/references/hyperframes/`\n- `resources/skills/manim/SKILL.md`\n\n按 ingest / workers 分发，只引用，不在仓库内重写",
+                      "height":  540,
+                      "text":  "# 外部与可选执行能力\n\n- `pdf/` -> ingest 增强\n- `resources/skills/html-animation/`\n- `resources/references/hyperframes/`\n- `resources/skills/manim/SKILL.md`\n- 隔离 ManimGL -> worker_adapters\n- 独立 GPU speech_service -> tts\n- HTTPS 或维护者已有私有隧道\n\n只调用外部引擎；凭据、主机与权重不入仓库",
                       "color":  "5"
                   }
               ],

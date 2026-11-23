@@ -25,6 +25,17 @@ render = [
   "manim>=0.19.0",
   "manim-voiceover[gtts]>=0.3.7",
 ]
+render-gl = [
+  "manimgl>=1.7.2,<1.8",
+  "setuptools<81",
+]
+speech-server = [
+  "fastapi>=0.111.0",
+  "pydantic>=2.0",
+  "uvicorn>=0.30.0",
+  "qwen-tts",
+  "soundfile>=0.12",
+]
 dev = [
   "pytest>=8.0.0",
 ]

@@ -313,25 +313,28 @@ def svg_worker_recipe() -> PromptRecipe:
     )
 
 
-def manim_generate_recipe() -> PromptRecipe:
+def manim_generate_recipe(backend: str = "manimce") -> PromptRecipe:
+    renderer = "ManimGL" if backend == "manimgl" else "Manim Community"
+    import_line = "from manimlib import *" if backend == "manimgl" else "from manim import *"
     return PromptRecipe(
         name="manim-generate",
         focus="生成可渲染的 Manim 场景代码，用于进入最终成片。",
         deliverable="完整 Manim Python 文件",
-        task_brief="输出一个可直接渲染的 Manim Community Scene，突出数学证明、结构关系和视觉节奏。",
+        task_brief=f"输出一个可直接渲染的 {renderer} Scene，突出数学证明、结构关系和视觉节奏。",
         response_contract=(
-            "只输出完整 Python 代码，不要 Markdown。必须使用 `from manim import *`，"
+            f"只输出完整 Python 代码，不要 Markdown。必须使用 `{import_line}`，"
             "只定义一个 Scene 类，类名必须与输入提供的 `scene_class` 一致。"
         ),
         extra_rules=[
             "优先使用稳定 Manim API，避免插件、外部资产、额外依赖和脆弱 LaTeX。",
+            f"本次后端为 {renderer}，不得混用另一套后端的导入和 API；ManimGL 使用 Tex/ShowCreation 等原生对象。",
             "不要在 always_redraw 的 lambda 中创建 Tex/MathTex；动态数值使用 DecimalNumber 或更新已有对象，避免逐帧重新编译 LaTeX。",
             "画面要适合最终视频，禁止只打印一页静态文本后结束。",
         ],
     )
 
 
-def manim_repair_recipe() -> PromptRecipe:
+def manim_repair_recipe(backend: str = "manimce") -> PromptRecipe:
     return PromptRecipe(
         name="manim-repair",
         focus="基于渲染日志做最小修复，直到场景真正渲染成功。",
@@ -341,6 +344,7 @@ def manim_repair_recipe() -> PromptRecipe:
             "只输出完整 Python 代码，不要 Markdown。必须保留同一个 Scene 类名。"
         ),
         extra_rules=[
+            f"保持 render_backend={backend} 的导入和 API，不得通过切换渲染引擎绕过错误。",
             "不要大改故事，只修复导致渲染失败或明显不稳定的问题。",
             "如果 LaTeX 风险高，优先简化为稳定的 MathTex 或 Text。",
             "dynamic_tex_redraw 预检错误必须移除 always_redraw 中的 Tex/MathTex 创建，改用 DecimalNumber 或更新已有对象。",

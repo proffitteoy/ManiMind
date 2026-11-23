@@ -1,0 +1,7 @@
+# Adapted from gduf-community/ManiMind at 52b6033.
+camera:
+  background_color: "#0F111A"
+tex:
+  template: "basic_ctex"
+text:
+  font: "Microsoft YaHei"

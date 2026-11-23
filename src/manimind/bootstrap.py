@@ -46,6 +46,14 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def manim_backend() -> str:
+    """显式选择渲染后端；默认保留 Manim CE。"""
+    backend = os.environ.get("MANIMIND_MANIM_BACKEND", "manimce").strip().lower()
+    if backend not in {"manimce", "manimgl"}:
+        raise ValueError(f"unsupported_manim_backend:{backend}")
+    return backend
+
+
 def sanitize_identifier(value: str) -> str:
     """将项目或会话标识转换为稳定目录名。"""
     normalized = re.sub(r"[^0-9A-Za-z_-]+", "-", value).strip("-").lower()
@@ -127,6 +135,12 @@ def check_tools() -> dict[str, bool]:
     python_path = python_root / "python.exe"
     windows_apps_python = Path(local_app_data) / "Microsoft" / "WindowsApps" / "python.exe"
     user_python_scripts = Path(user_profile) / "AppData" / "Local" / "Programs" / "Python" / "Python312" / "Scripts" / "manim.exe"
+    gl_bin = repo_root() / "manimgl_env" / ("Scripts" if os.name == "nt" else "bin")
+    gl_executable = gl_bin / ("manimgl.exe" if os.name == "nt" else "manimgl")
+    ce_ok = _tool_available("manim", env_var="MANIMIND_MANIM_PATH",
+                            extra_candidates=[str(manim_path), str(user_python_scripts)])
+    gl_ok = _tool_available("manimgl", env_var="MANIMIND_MANIMGL_PATH",
+                            extra_candidates=[str(gl_executable)])
 
     python_ok = _tool_available(
         "python",
@@ -157,14 +171,11 @@ def check_tools() -> dict[str, bool]:
                 str(Path(user_profile) / "scoop" / "apps" / "ffmpeg" / "current" / "bin" / "ffmpeg.exe"),
             ],
         ),
-        "manim": _tool_available(
-            "manim",
-            env_var="MANIMIND_MANIM_PATH",
-            extra_candidates=[
-                str(manim_path),
-                str(user_python_scripts),
-            ],
-        ),
+        "manim": gl_ok if manim_backend() == "manimgl" else ce_ok,
+        "manimce": ce_ok,
+        "manimgl": gl_ok,
+        "xelatex": which("xelatex") is not None,
+        "dvisvgm": which("dvisvgm") is not None,
         "hyperframes": _tool_available(
             "npx",
             env_var="MANIMIND_NPX_PATH",
