@@ -13,6 +13,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
+const crypto = require('crypto');
 
 const CHROME_PATH = process.env.MANIMIND_CHROME_PATH
   || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -40,6 +41,7 @@ function startServer(dir) {
     '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml',
   };
   const server = http.createServer((req, res) => {
+    if (req.url === '/favicon.ico') { res.writeHead(204); res.end(); return; }
     let filePath = path.join(dir, req.url === '/' ? 'index.html' : req.url);
     const ext = path.extname(filePath).toLowerCase();
     const contentType = mimeTypes[ext] || 'application/octet-stream';
@@ -79,7 +81,7 @@ function spawnFfmpeg(opts, totalFrames) {
   return proc;
 }
 
-async function captureFrames(page, opts) {
+async function captureFrames(page, opts, errors) {
   const timelineInfo = await page.evaluate(() => {
     const keys = Object.keys(window.__timelines || {});
     if (keys.length === 0) return null;
@@ -96,9 +98,16 @@ async function captureFrames(page, opts) {
   console.error(`Timeline "${timelineInfo.id}": ${duration.toFixed(2)}s, ${totalFrames} frames @ ${opts.fps}fps`);
 
   const ffmpeg = spawnFfmpeg(opts, totalFrames);
+  const completed = new Promise((resolve, reject) => {
+    ffmpeg.on('error', reject);
+    ffmpeg.on('close', code => code === 0 ? resolve() : reject(new Error(`ffmpeg exited with code ${code}`)));
+  });
+  // Keep a rejection handler attached while screenshots are still being made.
+  completed.catch(() => {});
   const cdp = await page.createCDPSession();
-
+  try {
   for (let i = 0; i < totalFrames; i++) {
+    if (errors.length) throw new Error(`Browser QA failed: ${errors.join('; ')}`);
     const time = i / opts.fps;
     await page.evaluate((t) => {
       const keys = Object.keys(window.__timelines);
@@ -123,12 +132,13 @@ async function captureFrames(page, opts) {
   }
 
   ffmpeg.stdin.end();
-  await new Promise((resolve, reject) => {
-    ffmpeg.on('close', code => {
-      if (code === 0) resolve();
-      else reject(new Error(`ffmpeg exited with code ${code}`));
-    });
-  });
+  await completed;
+  if (errors.length) throw new Error(`Browser QA failed: ${errors.join('; ')}`);
+  } catch (error) {
+    ffmpeg.stdin.destroy();
+    ffmpeg.kill();
+    throw error;
+  }
 
   console.error(`Output: ${opts.output}`);
 }
@@ -156,6 +166,8 @@ async function main() {
   const url = `http://127.0.0.1:${port}/`;
 
   let browser;
+  const report = { errors: [], source_sha256: crypto.createHash('sha256').update(
+    fs.readFileSync(path.join(opts.htmlDir, 'index.html'))).digest('hex') };
   try {
     browser = await puppeteer.launch({
       executablePath: CHROME_PATH,
@@ -169,6 +181,9 @@ async function main() {
     });
 
     const page = await browser.newPage();
+    page.on('pageerror', error => report.errors.push(`pageerror: ${error.message}`));
+    page.on('console', message => { if (message.type() === 'error') report.errors.push(`console: ${message.text()}`); });
+    page.on('requestfailed', request => report.errors.push(`request: ${request.url()}`));
     await page.setViewport({ width: opts.width, height: opts.height });
     await page.goto(url, { waitUntil: 'networkidle0', timeout: 30000 });
 
@@ -178,15 +193,25 @@ async function main() {
       { timeout: 10000 }
     );
 
-    await captureFrames(page, opts);
+    report.chart_area_fraction = await page.evaluate(() => {
+      const chart = document.querySelector('#chart'), stage = document.querySelector('#stage');
+      if (!chart || !stage) return 0;
+      const a = chart.getBoundingClientRect(), b = stage.getBoundingClientRect();
+      const width = Math.max(0, Math.min(a.right,b.right)-Math.max(a.left,b.left));
+      const height = Math.max(0, Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top));
+      return width*height/(b.width*b.height);
+    });
+    await captureFrames(page, opts, report.errors);
     console.log(JSON.stringify({ success: true, output: opts.output }));
   } catch (err) {
     console.error(`Capture failed: ${err.message}`);
+    report.errors.push(err.message);
     console.log(JSON.stringify({ success: false, error: err.message }));
-    process.exit(1);
+    process.exitCode = 1;
   } finally {
     if (browser) await browser.close();
     server.close();
+    fs.writeFileSync(opts.output.replace(/\.mp4$/i, '.render.json'), JSON.stringify(report, null, 2));
   }
 }
 

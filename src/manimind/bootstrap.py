@@ -28,6 +28,8 @@ WORKSPACE_DIRECTORIES = [
 ]
 
 EXTERNAL_PATHS = {
+    "swiss_skill": "resources/skills/swiss-shot-demos/SKILL.md",
+    "swiss_template": "resources/skills/swiss-shot-demos/assets/template.html",
     "html_skill_root": "resources/skills/html-animation",
     "hyperframes_root": "resources/references/hyperframes",
     "manim_skill_file": "resources/skills/manim/SKILL.md",

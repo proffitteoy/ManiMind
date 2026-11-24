@@ -1734,6 +1734,34 @@ def run_dispatch_stage(
         "visual_master": plan_context.get('storyboard_master'),
     }
 
+    # 实测声音之后的第0步，仍由协调角色规划；不回写或编辑已认可稿件。
+    from .swiss_production import validate_shot_plan, write_index
+    from .prompt_system import swiss_shot_plan_recipe, visual_reference_context
+    html_entries = [row for row in storyboard_outline
+                    if (not segment_id or row['segment_id'] == segment_id)
+                    and _planned_primary_worker_path(planner_brief, row['segment_id']) != 'manim'
+                    and _planned_primary_worker_path(planner_brief, row['segment_id']) != 'svg'
+                    and any(t.owner_role == 'html_worker' and _segment_id_from_task(t) == row['segment_id']
+                            for t in plan.execution_tasks if t.stage == PipelineStage.DISPATCH)]
+    if html_entries:
+        shot_payload = {'entries':html_entries, 'visual_references':visual_reference_context(),
+                        'narrative_contract':script_payload['narrative_contract']}
+        for attempt in range(2):
+            shot_reply, _ = _call_json_role(cfg=load_llm_runtime_config(), plan=plan, session_id=session_id,
+                role_id='coordinator', stage=PipelineStage.PLAN, task_id='plan.storyboard',
+                recipe=swiss_shot_plan_recipe(), payload=shot_payload, prompt_cache=PromptSectionCache())
+            diagnostic = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'artifacts'/'swiss-shot-plan.json'
+            diagnostic.parent.mkdir(parents=True, exist_ok=True)
+            diagnostic.write_text(json.dumps(shot_reply, ensure_ascii=False, indent=2), encoding='utf-8')
+            try:
+                validate_shot_plan(shot_reply.get('swiss_shots'), html_entries)
+                break
+            except ValueError as exc:
+                if attempt:
+                    raise
+                shot_payload.update(previous_candidate=shot_reply, failure=str(exc))
+        shared_context['swiss_shots'] = shot_reply['swiss_shots']
+
     render_tasks = [
         task
         for task in plan.execution_tasks
@@ -1918,6 +1946,16 @@ def run_dispatch_stage(
         replaced = {task.id for task in render_tasks}
         render_evidence = [item for item in previous.get("render_evidence", [])
                            if isinstance(item, dict) and item.get("task_id") not in replaced] + render_evidence
+    index = write_index(Path(plan.runtime_layout.output_dir), render_evidence)
+    if index:
+        for entry in render_evidence:
+            if entry.get('metadata', {}).get('swiss_production'):
+                entry['artifact_files'] = list(dict.fromkeys([*entry['artifact_files'], str(index)]))
+                for record_path in entry['output_records']:
+                    record = json.loads(Path(record_path).read_text(encoding='utf-8'))
+                    record['artifact_files'] = entry['artifact_files']
+                    write_output_key(plan, session_id, record['output_key'], record)
+                break
     review_evidence_path = _write_role_output(
         plan=plan,
         session_id=session_id,
@@ -1940,8 +1978,64 @@ def run_dispatch_stage(
     }
 
 
+def _review_render_evidence(evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep every OCR text state without duplicating per-word boxes per second."""
+    import hashlib
+    result = []
+    for entry in evidence:
+        metadata = dict(entry.get('metadata', {}))
+        quality = dict(metadata.get('visual_quality', {}))
+        samples = quality.pop('samples', [])
+        if samples:
+            timeline = []
+            for sample in samples:
+                value = '\n'.join(line['text'] for line in sample.get('lines', []))
+                if timeline and timeline[-1]['text'] == value:
+                    timeline[-1]['end_seconds'] = sample.get('time_seconds')
+                    timeline[-1]['sample_count'] += 1
+                else:
+                    timeline.append({'start_seconds':sample.get('time_seconds'),
+                        'end_seconds':sample.get('time_seconds'),'sample_count':1,'text':value})
+            worst = max(range(len(samples)), key=lambda i:samples[i].get('text_units', 0))
+            representatives = sorted({0, len(samples)//2, len(samples)-1, worst})
+            quality.update(sample_count=len(samples), ocr_text_timeline=timeline,
+                missing_timestamp_count=sum(s.get('time_seconds') is None for s in samples),
+                maximum_text_units=max(s.get('text_units', 0) for s in samples),
+                maximum_small_word_count=max(s.get('small_word_count', 0) for s in samples),
+                samples=[samples[i] for i in representatives],
+                review_representation='All sampled OCR text states; full boxes for opening, midpoint, ending and worst text load. Complete report remains locally bound.')
+            report = Path(quality.get('report_path', ''))
+            if report.is_file():
+                quality['report_sha256'] = hashlib.sha256(report.read_bytes()).hexdigest()
+            metadata['visual_quality'] = quality
+        files = entry.get('artifact_files', [])
+        result.append({**entry, 'metadata':metadata, 'artifact_file_count':len(files),
+            'artifact_files':[p for p in files if Path(p).suffix.lower() not in {'.png','.jpg','.jpeg'}]})
+    return result
 
 
+def _render_source_evidence(plan: ProjectPlan, evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Read current generated source for semantic review, bounded to outputs."""
+    import hashlib
+    root = Path(plan.runtime_layout.output_dir).resolve()
+    sources, seen = [], set()
+    for entry in evidence:
+        for name in entry.get('artifact_files', []):
+            path = Path(name).resolve()
+            if path.suffix.lower() not in {'.html', '.svg', '.py'}:
+                continue
+            if not path.is_relative_to(root):
+                raise ValueError('render_source_outside_output_dir')
+            identity = (entry.get('segment_id'), str(path))
+            if identity in seen:
+                continue
+            seen.add(identity)
+            raw = path.read_bytes()
+            source = raw.decode('utf-8-sig')
+            sources.append({'segment_id':entry.get('segment_id'), 'path':str(path),
+                'sha256':hashlib.sha256(raw).hexdigest(), 'character_count':len(source),
+                'text':source[:30000], 'truncated':len(source)>30000})
+    return sources
 
 
 def run_review_stage(
@@ -1951,6 +2045,9 @@ def run_review_stage(
     cfg: LLMRuntimeConfig,
     prompt_cache: PromptSectionCache,
 ) -> dict[str, Any]:
+    from .production_quality import require_current_production
+    from .swiss_production import skill_context, shot_review_evidence
+    require_current_production(plan, session_id)
     summarize_context = _load_summarize_context(plan, session_id)
     plan_context = _load_plan_context(plan, session_id)
     review_evidence_payload = _require_output_payload(
@@ -1964,6 +2061,9 @@ def run_review_stage(
 
     bindings = review_input_bindings(plan, session_id)
     schema_evidence_checks = _build_schema_evidence_checks(plan_context, render_evidence)
+    timing_path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
+    script_version = _require_output_payload(plan, session_id, f'{plan.project_id}.narration.script')
+    preparation = script_version.get('production_quality', {})
     reviewer_payload = {
         "project_id": plan.project_id,
         "title": plan.title,
@@ -1973,8 +2073,22 @@ def run_review_stage(
         "planner_brief": plan_context["planner_brief"],
         "storyboard_outline": plan_context["storyboard_outline"],
         "review_checkpoints": [item.to_dict() for item in plan.review_checkpoints],
-        "render_evidence": render_evidence,
+        "render_evidence": _review_render_evidence(render_evidence),
+        "render_source_evidence": _render_source_evidence(plan, render_evidence),
+        "visual_skill": skill_context(),
+        "swiss_shot_evidence": shot_review_evidence(render_evidence),
         "schema_evidence_checks": schema_evidence_checks,
+        "delivery_purpose": "AI-gated review cut for subsequent human viewing; human approval remains pending",
+        "master_script": {
+            "canonical_source": "narration.script.script_outline[*].narration; these are the exact versioned master narration",
+            "full_narration": ''.join(row.get('narration','') for row in script_version.get('script_outline', [])),
+            "script_sha256": preparation.get('script_sha256'),
+            "fingerprint_scope": "narrative_contract plus complete script_outline, identical to timing_manifest.script_sha256",
+            "production_quality": {key:value for key,value in preparation.items() if key not in {'mathematical_audit','final_audit'}},
+            "preparation_audits": {name:{k:v for k,v in preparation.get(name,{}).items() if k!='audit'}
+                                   for name in ('mathematical_audit','final_audit')},
+        },
+        "timing_manifest": json.loads(timing_path.read_text(encoding="utf-8")) if timing_path.exists() else None,
         "documents": _document_payloads(_load_sources(plan)["docs"]),
     }
     review_error: str | None = None
@@ -2021,6 +2135,14 @@ def run_review_stage(
             }
     if not isinstance(review_draft, dict):
         review_draft = {}
+    from .swiss_production import require_swiss_review
+    try:
+        require_swiss_review(review_draft.get('swiss_shot_checks'), render_evidence)
+        swiss_status, swiss_reason = 'ok', 'per-shot Swiss evidence present'
+    except ValueError as exc:
+        swiss_status, swiss_reason = 'block', str(exc)
+    schema_evidence_checks.append({'name':'swiss.shot_review', 'status':swiss_status,
+                                   'source':'swiss_shot_checks', 'reason':swiss_reason})
     evidence_checks = _merge_evidence_checks(
         schema_checks=schema_evidence_checks,
         reviewer_checks=review_draft.get("evidence_checks"),
@@ -2033,6 +2155,9 @@ def run_review_stage(
         "must_check": _coerce_str_list(review_draft.get("must_check"), limit=12),
         "evidence_checks": evidence_checks,
         "script_quality": review_draft.get("script_quality"),
+        "overall_quality": review_draft.get("overall_quality"),
+        "dimension_checks": review_draft.get("dimension_checks"),
+        "swiss_shot_checks": review_draft.get("swiss_shot_checks"),
         "return_recommendation_if_needed": review_draft.get("return_recommendation_if_needed"),
         "checkpoints": [item.to_dict() for item in plan.review_checkpoints],
         "evidence_path": str(output_path_for_key(plan, session_id, f"{plan.project_id}.review.evidence")),
@@ -2070,7 +2195,6 @@ def run_review_stage(
         "review_status": review_task.to_status,
         "review_evidence": str(output_path_for_key(plan, session_id, f"{plan.project_id}.review.evidence")),
     }
-
 
 
 def run_to_review(

@@ -16,10 +16,10 @@ MAX_LABEL_UNITS = 26
 def policy_files() -> list[Path]:
     root = Path(__file__).resolve().parents[2]
     files = [Path(__file__),Path(__file__).with_name('audio_quality.py'),Path(__file__).with_name('pocket_worker.py'),
-             Path(__file__).with_name('prompt_system.py'),
+             Path(__file__).with_name('prompt_system.py'),Path(__file__).with_name('visual_quality.py'),
              Path(__file__).with_name('context_assembly.py'),
-             Path(__file__).with_name('worker_adapters.py'),
-             root/'scripts/html_to_video.js',root/'configs/visual-style.json']
+             Path(__file__).with_name('swiss_production.py'), Path(__file__).with_name('worker_adapters.py'),
+             root/'scripts/html_to_video.js',root/'scripts/frame-ocr.ps1',root/'configs/visual-style.json']
     files += list((root/'resources/prompts').rglob('*.md'))
     files += list((root/'resources/skills/mathematician-humanizer').rglob('*.*'))
     files += [p for p in (root/'resources/references/ai-animation-swiss').rglob('*') if p.is_file()]
@@ -158,8 +158,32 @@ def require_preproduction(script: dict, plan=None) -> None:
     require_script_audit(final.get("audit", {}), content, phase="final_audit")
 
 
+def require_media_quality(evidence: list[dict]) -> None:
+    from .swiss_production import require_swiss_evidence
+    for entry in evidence:
+        meta = entry.get("metadata", {})
+        if meta.get("dispatch_decision") == "skipped_by_plan":
+            continue
+        require_swiss_evidence(entry)
+        visual = meta.get("visual_quality", {})
+        if visual.get("status") != "pass" or not visual.get("samples"):
+            raise ValueError(f"visual_quality_required:{entry.get('segment_id')}")
+        video = next((Path(p) for p in entry.get("artifact_files", []) if p.endswith(".mp4")), None)
+        if video is None or visual.get("video_sha256") != hashlib.sha256(video.read_bytes()).hexdigest():
+            raise ValueError("visual_quality_version_mismatch")
+        for sample in visual["samples"]:
+            if hashlib.sha256(Path(sample["path"]).read_bytes()).hexdigest() != sample.get("frame_sha256"):
+                raise ValueError("visual_quality_frame_changed")
 
 
+def require_current_production(plan, session_id: str) -> None:
+    """Shared approval/finalize guard; old trial files cannot satisfy v2."""
+    from .artifact_store import output_path_for_key
+    script = json.loads(output_path_for_key(plan, session_id, f"{plan.project_id}.narration.script").read_text(encoding="utf-8"))
+    require_preproduction(script,plan)
+    require_audio_timing(plan,script)
+    evidence = json.loads(output_path_for_key(plan,session_id,f"{plan.project_id}.review.evidence").read_text(encoding="utf-8"))
+    require_media_quality(evidence["render_evidence"])
 
 
 def require_audio_timing(plan, script: dict) -> None:

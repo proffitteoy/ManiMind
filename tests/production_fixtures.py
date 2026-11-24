@@ -147,9 +147,34 @@ def wrap_render(call):
         result=call(**kwargs)
         video=next((Path(p) for p in result.artifact_files if p.endswith('.mp4')),None)
         if video is None:
-            return result
+            video=Path(result.artifact_files[0]).with_name('scene.mp4')
+            video.write_bytes(b'external renderer fixture')
+            result.artifact_files.append(str(video))
         quality=visual_report(video)
         result.metadata['visual_quality']=quality
         result.artifact_files += [quality['report_path'],quality['samples'][0]['path']]
+        if kwargs['task'].owner_role == 'html_worker':
+            from manimind.swiss_production import SKILL, sha, compose_shot, KEY_FRACTIONS
+            entry=next(r for r in kwargs['shared_context']['storyboard_outline'] if r['segment_id']==kwargs['segment'].id)
+            shots=[s for s in kwargs['shared_context']['swiss_shots'] if s['segment_id']==entry['segment_id']]
+            plan_path=video.parent/'shot-plan.json'
+            plan_path.write_text(json.dumps({'entries':[entry],'shots':shots}),encoding='utf-8')
+            records=[]
+            for shot in shots:
+                folder=video.parent/shot['shot_id'];folder.mkdir(exist_ok=True)
+                slots=folder/'slots.json';slots.write_text(json.dumps(swiss_slots()),encoding='utf-8')
+                page=folder/'index.html';page.write_text(compose_shot(swiss_slots(),shot),encoding='utf-8')
+                clip=folder/'scene.mp4';clip.write_bytes(b'external renderer fixture')
+                browser=clip.with_suffix('.render.json')
+                browser.write_text(json.dumps({'errors':[],'chart_area_fraction':.6,'source_sha256':sha(page)}),encoding='utf-8')
+                report=visual_report(clip,key_times=[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS])
+                paths=[slots,page,clip,browser,Path(report['report_path']),Path(report['samples'][0]['path'])]
+                records.append({'shot_id':shot['shot_id'],'html_path':str(page),'slots_path':str(slots),
+                    'video_path':str(clip),'browser_report':str(browser),'visual_report':report['report_path'],
+                    'bindings':{str(p):sha(p) for p in paths}})
+                result.artifact_files.extend(map(str,paths))
+            result.artifact_files.append(str(plan_path))
+            result.metadata['swiss_production']={'version':1,'template_sha256':sha(SKILL/'assets/template.html'),
+                'plan_path':str(plan_path),'plan_sha256':sha(plan_path),'shots':records}
         return result
     return wrapped

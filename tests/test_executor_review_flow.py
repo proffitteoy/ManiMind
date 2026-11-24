@@ -22,10 +22,48 @@ from manimind.worker_adapters import WorkerRunResult
 from manimind.workflow import build_project_plan
 
 
+def test_render_review_reads_current_source_with_hash_and_truncation(tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+    from manimind.executor import _render_source_evidence
+    output=tmp_path/'outputs'
+    output.mkdir()
+    source=output/'scene.html'
+    source.write_text('x'*30005,encoding='utf-8')
+    plan=SimpleNamespace(runtime_layout=SimpleNamespace(output_dir=str(output)))
+    rows=_render_source_evidence(plan,[{'segment_id':'s','artifact_files':[str(source),str(source)]}])
+    assert len(rows)==1 and rows[0]['truncated'] is True
+    assert rows[0]['character_count']==30005 and len(rows[0]['text'])==30000
+    assert rows[0]['sha256']==hashlib.sha256(source.read_bytes()).hexdigest()
 
 
+def test_render_review_refuses_source_outside_outputs(tmp_path):
+    from types import SimpleNamespace
+    from manimind.executor import _render_source_evidence
+    source=tmp_path/'private.py'
+    source.write_text('private',encoding='utf-8')
+    plan=SimpleNamespace(runtime_layout=SimpleNamespace(output_dir=str(tmp_path/'outputs')))
+    with pytest.raises(ValueError,match='render_source_outside_output_dir'):
+        _render_source_evidence(plan,[{'artifact_files':[str(source)]}])
 
 
+def test_review_compaction_preserves_every_ocr_text_and_full_local_evidence():
+    import copy
+    from manimind.executor import _review_render_evidence
+    samples=[{'time_seconds':i+.25,'text_units':i,'small_word_count':0,
+        'lines':[{'text':f'画面{i//3}', 'words':[{'text':'细节','x':j} for j in range(50)]}]} for i in range(100)]
+    original=[{'artifact_files':['scene.html','frame.png'],
+        'metadata':{'visual_quality':{'status':'pass','issues':[],'samples':samples}}}]
+    before=copy.deepcopy(original)
+    compact=_review_render_evidence(original)[0]
+    quality=compact['metadata']['visual_quality']
+    assert original==before
+    assert quality['sample_count']==100 and quality['maximum_text_units']==99
+    assert len(quality['samples'])<=4
+    assert sum(s['sample_count'] for s in quality['ocr_text_timeline'])==100
+    assert {s['text'] for s in quality['ocr_text_timeline']}=={f'画面{i//3}' for i in range(100)}
+    assert compact['artifact_file_count']==2 and compact['artifact_files']==['scene.html']
+    assert len(json.dumps(compact))<len(json.dumps(original))//4
 
 
 def _build_demo_plan(root: Path, source_file: Path):
@@ -448,10 +486,36 @@ def test_human_approval_requires_successful_ai_review(prepared_review) -> None:
         apply_human_review_decision(plan, "session-1", decision="approve")
 
 
+@pytest.mark.parametrize('delivery',['approve'])
+def test_swiss_per_shot_review_is_required_before_delivery(prepared_review,delivery):
+    plan=prepared_review
+    events=Path(plan.runtime_layout.session_context_root)/'session-1'/'events.jsonl'
+    records=[json.loads(line) for line in events.read_text(encoding='utf-8').splitlines()]
+    for record in records:
+        if record.get('event')=='review.draft':
+            assert record['payload']['swiss_shot_checks']
+            record['payload'].pop('swiss_shot_checks')
+    events.write_text('\n'.join(json.dumps(record) for record in records),encoding='utf-8')
+    with pytest.raises(ValueError,match='swiss_per_shot_review_required'):
+        if delivery=='approve':
+            apply_human_review_decision(plan,'session-1',decision='approve')
+        else:
+            export_review_video(plan,'session-1')
 
 
 
 
+def test_return_recommendation_blocks_even_when_evidence_is_ok(prepared_review):
+    plan = prepared_review
+    events = Path(plan.runtime_layout.session_context_root) / "session-1" / "events.jsonl"
+    records = [json.loads(line) for line in events.read_text(encoding="utf-8").splitlines()]
+    for record in records:
+        if record.get("event") == "review.draft":
+            assert all(check['status'] == 'ok' for check in record['payload']['evidence_checks'])
+            record['payload']['return_recommendation_if_needed']['should_return'] = True
+    events.write_text('\n'.join(json.dumps(record) for record in records), encoding='utf-8')
+    with pytest.raises(RuntimeError, match='review_quality_blocked'):
+        apply_human_review_decision(plan, 'session-1', decision='approve')
 
 
 def test_script_only_stops_before_audio_and_resets_downstream(prepared_review, monkeypatch):

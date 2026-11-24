@@ -33,6 +33,53 @@ def _log_review(session_id: str, step: str, message: str) -> None:
     )
 
 
+def require_current_review_draft(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
+    """Validate AI evidence without recording human approval or advancing tasks."""
+    load_execution_task_snapshot(plan)
+    review_task = _task_by_id(plan, "review.outputs")
+    if (review_task.status not in {TaskStatus.IN_PROGRESS, TaskStatus.COMPLETED}
+            or any(_task_by_id(plan, blocker).status != TaskStatus.COMPLETED
+                   for blocker in review_task.blocked_by)):
+        raise RuntimeError("review_not_ready:rerun_review")
+    events_path = (Path(plan.runtime_layout.session_context_root)
+                   / sanitize_identifier(session_id) / "events.jsonl")
+    draft = None
+    if events_path.exists():
+        for line in events_path.read_text(encoding="utf-8").splitlines():
+            event = json.loads(line)
+            if (event.get("event") == EventType.REVIEW_DRAFT.value
+                    and event.get("project_id") == plan.project_id
+                    and event.get("role_id") == "reviewer"
+                    and event.get("task_id") == "review.outputs"):
+                draft = event.get("payload")
+    if not isinstance(draft, dict) or not draft.get("input_bindings"):
+        raise RuntimeError("review_draft_required:rerun_review")
+    if (draft.get("overall_quality") == "fail"
+            or (draft.get("return_recommendation_if_needed") or {}).get("should_return") is True
+            or any(c.get("verdict") == "fail" for c in draft.get("dimension_checks") or [])):
+        raise RuntimeError("review_quality_blocked:rerun_plan_or_dispatch")
+    quality=draft.get('script_quality') or {}
+    if (draft.get('overall_quality') not in {'pass','warn'}
+            or (draft.get('return_recommendation_if_needed') or {}).get('should_return') is not False
+            or any(quality.get(key) is not True for key in ['has_hooks','has_motivation_before_formulas',
+                'has_bridges','sounds_like_speech','no_consecutive_high_density'])):
+        raise RuntimeError('review_quality_unknown_or_failed:rerun_review')
+    if draft.get("llm_generation", {}).get("error"):
+        raise RuntimeError("review_generation_failed:rerun_review")
+    checks = draft.get("evidence_checks", [])
+    if not checks or any(not isinstance(check, dict) or check.get("status") != "ok" for check in checks):
+        raise RuntimeError("review_evidence_checks_failed")
+    bindings = review_input_bindings(plan, session_id)
+    if bindings != draft["input_bindings"]:
+        raise RuntimeError("review_inputs_changed:rerun_review")
+    from .production_quality import require_current_production
+    require_current_production(plan,session_id)
+    from .swiss_production import require_swiss_review
+    evidence = json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.review.evidence').read_text(encoding='utf-8'))
+    require_swiss_review(draft.get('swiss_shot_checks'), evidence['render_evidence'])
+    return draft
+
+
 def apply_human_review_decision(
     plan: ProjectPlan,
     session_id: str,
@@ -51,33 +98,8 @@ def apply_human_review_decision(
         raise ValueError(f"unsupported_review_decision:{decision}")
 
     if normalized in {"approve", "approved"}:
-        load_execution_task_snapshot(plan)
-        review_task = _task_by_id(plan, "review.outputs")
-        if (review_task.status not in {TaskStatus.IN_PROGRESS, TaskStatus.COMPLETED}
-                or any(_task_by_id(plan, blocker).status != TaskStatus.COMPLETED
-                       for blocker in review_task.blocked_by)):
-            raise RuntimeError("review_not_ready:rerun_review")
-        events_path = (Path(plan.runtime_layout.session_context_root)
-                       / sanitize_identifier(session_id) / "events.jsonl")
-        draft = None
-        if events_path.exists():
-            for line in events_path.read_text(encoding="utf-8").splitlines():
-                event = json.loads(line)
-                if (event.get("event") == EventType.REVIEW_DRAFT.value
-                        and event.get("project_id") == plan.project_id
-                        and event.get("role_id") == "reviewer"
-                        and event.get("task_id") == "review.outputs"):
-                    draft = event.get("payload")
-        if not isinstance(draft, dict) or not draft.get("input_bindings"):
-            raise RuntimeError("review_draft_required:rerun_review")
-        if draft.get("llm_generation", {}).get("error"):
-            raise RuntimeError("review_generation_failed:rerun_review")
-        checks = draft.get("evidence_checks", [])
-        if not checks or any(not isinstance(check, dict) or check.get("status") != "ok" for check in checks):
-            raise RuntimeError("review_evidence_checks_failed")
-        bindings = review_input_bindings(plan, session_id)
-        if bindings != draft["input_bindings"]:
-            raise RuntimeError("review_inputs_changed:rerun_review")
+        draft = require_current_review_draft(plan, session_id)
+        bindings = draft["input_bindings"]
         _log_review(session_id, "approve", "writing review report")
         report_path = write_output_key(
             plan=plan,

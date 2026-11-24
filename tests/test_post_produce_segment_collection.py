@@ -1,10 +1,12 @@
 """post_produce 分段视频收集回归测试。"""
 
 from pathlib import Path
+import pytest
 
+from manimind.artifact_store import write_output_key
 from manimind.bootstrap import build_runtime_layout
 from manimind.models import RuntimeLayout, SegmentModality, SegmentSpec, SourceBundle
-from manimind.post_produce import _collect_segment_videos
+from manimind.post_produce import _collect_segment_video_tracks, _collect_segment_videos
 from manimind.workflow import build_project_plan
 
 
@@ -35,7 +37,7 @@ def _build_hybrid_plan(tmp_path: Path):
     return plan
 
 
-def test_collect_segment_videos_keeps_manim_and_html_outputs(tmp_path: Path) -> None:
+def test_collect_segment_videos_selects_single_video_per_segment(tmp_path: Path) -> None:
     plan = _build_hybrid_plan(tmp_path)
     output_root = Path(plan.runtime_layout.output_dir)
     manim_mp4 = output_root / "manim" / "seg-1" / "scene.mp4"
@@ -57,4 +59,80 @@ def test_collect_segment_videos_keeps_manim_and_html_outputs(tmp_path: Path) -> 
     ]
 
     videos = _collect_segment_videos(plan, approved_records)
-    assert videos == [str(manim_mp4), str(html_mp4)]
+    assert videos == [str(manim_mp4)]
+
+
+def test_collect_segment_videos_respects_planner_worker_route(tmp_path: Path) -> None:
+    plan = _build_hybrid_plan(tmp_path)
+    output_root = Path(plan.runtime_layout.output_dir)
+    manim_mp4 = output_root / "manim" / "seg-1" / "scene.mp4"
+    html_mp4 = output_root / "html" / "seg-1" / "scene.mp4"
+    manim_mp4.parent.mkdir(parents=True, exist_ok=True)
+    html_mp4.parent.mkdir(parents=True, exist_ok=True)
+    manim_mp4.write_bytes(b"manim")
+    html_mp4.write_bytes(b"html")
+
+    write_output_key(
+        plan=plan,
+        session_id="session-1",
+        key=f"{plan.project_id}.narration.script",
+        payload={
+            "planner_brief": {
+                "segment_priorities": [
+                    {
+                        "segment_id": "seg-1",
+                        "primary_worker_path": "html",
+                    }
+                ]
+            }
+        },
+    )
+
+    approved_records = [
+        {
+            "output_key": f"{plan.project_id}.manim.seg-1.approved",
+            "artifact_files": [str(manim_mp4)],
+        },
+        {
+            "output_key": f"{plan.project_id}.html.seg-1.approved",
+            "artifact_files": [str(html_mp4)],
+        },
+    ]
+
+    videos = _collect_segment_videos(
+        plan,
+        approved_records,
+        session_id="session-1",
+    )
+    assert videos == [str(html_mp4)]
+
+
+def test_collect_segment_video_tracks_marks_missing_segment_when_planned_route_absent(
+    tmp_path: Path,
+) -> None:
+    plan = _build_hybrid_plan(tmp_path)
+    write_output_key(
+        plan=plan,
+        session_id="session-1",
+        key=f"{plan.project_id}.narration.script",
+        payload={
+            "planner_brief": {
+                "segment_priorities": [
+                    {
+                        "segment_id": "seg-1",
+                        "primary_worker_path": "html",
+                    }
+                ]
+            }
+        },
+    )
+
+    tracks = _collect_segment_video_tracks(
+        plan,
+        approved_records=[],
+        session_id="session-1",
+    )
+    assert tracks["ordered"] == []
+    assert tracks["missing_segments"] == ["seg-1:html"]
+
+

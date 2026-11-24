@@ -7,6 +7,8 @@ from datetime import datetime
 import json
 import math
 import os
+import re
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -135,85 +137,26 @@ def _resolve_ffmpeg_path() -> str | None:
 def _collect_segment_videos(
     plan: ProjectPlan,
     approved_records: list[dict[str, Any]],
+    *,
+    session_id: str = "",
 ) -> list[str]:
-    ordered_videos: list[str] = []
-    record_by_key: dict[str, dict[str, Any]] = {}
-    for record in approved_records:
-        output_key = record.get("output_key")
-        if isinstance(output_key, str):
-            record_by_key[output_key] = record
+    tracks = _collect_segment_video_tracks(
+        plan,
+        approved_records,
+        session_id=session_id,
+    )
+    return tracks.get("ordered", [])
 
-    for segment in plan.segments:
-        segment_videos: list[str] = []
-
-        # Manim 产物
-        manim_key = f"{plan.project_id}.manim.{segment.id}.approved"
-        record = record_by_key.get(manim_key)
-        if isinstance(record, dict):
-            files = record.get("artifact_files")
-            if isinstance(files, list):
-                for item in files:
-                    if isinstance(item, str) and item.lower().endswith(".mp4") and Path(item).exists():
-                        segment_videos.append(item)
-                        break
-
-        # HTML 产物：先查 approved record 中的 mp4，没有则现场渲染
-        html_key = f"{plan.project_id}.html.{segment.id}.approved"
-        record = record_by_key.get(html_key)
-        if isinstance(record, dict):
-            files = record.get("artifact_files")
-            if isinstance(files, list):
-                html_mp4: str | None = None
-                for item in files:
-                    if isinstance(item, str) and item.lower().endswith(".mp4") and Path(item).exists():
-                        html_mp4 = item
-                        break
-                if html_mp4:
-                    segment_videos.append(html_mp4)
-                else:
-                    # 没有现成 mp4，尝试从 HTML 渲染
-                    html_video = _render_html_segment_video(plan, segment.id, files)
-                    if html_video:
-                        segment_videos.append(html_video)
-
-        # SVG 产物（如存在可用 mp4，同样参与拼接）
-        svg_key = f"{plan.project_id}.svg.{segment.id}.approved"
-        record = record_by_key.get(svg_key)
-        if isinstance(record, dict):
-            files = record.get("artifact_files")
-            if isinstance(files, list):
-                for item in files:
-                    if isinstance(item, str) and item.lower().endswith(".mp4") and Path(item).exists():
-                        segment_videos.append(item)
-                        break
-
-        ordered_videos.extend(segment_videos)
-
-    if ordered_videos:
-        return ordered_videos
-
-    fallback_videos: list[str] = []
-    for record in approved_records:
-        files = record.get("artifact_files")
-        if not isinstance(files, list):
-            continue
-        for item in files:
-            if isinstance(item, str) and item.lower().endswith(".mp4") and Path(item).exists():
-                fallback_videos.append(item)
-    return fallback_videos
 
 
 def _render_html_segment_video(
-    plan: ProjectPlan,
+    session_id: str,
     segment_id: str,
     artifact_files: list[str],
 ) -> str | None:
     """从 HTML artifact 渲染 mp4，返回路径或 None。"""
-    html_dir: Path | None = None
-    for item in artifact_files:
-        if isinstance(item, str) and item.lower().endswith(".html") and Path(item).exists():
-            html_dir = Path(item).parent
-            break
+    html_file = _first_existing_file(artifact_files, (".html",))
+    html_dir = html_file.parent if html_file else None
     if not html_dir:
         return None
 
@@ -224,8 +167,9 @@ def _render_html_segment_video(
         render_html_to_video(html_dir, output_path)
         return str(output_path)
     except (WorkerExecutionError, Exception) as exc:
-        _log_finalize("", "html-render", f"segment={segment_id} failed: {exc}")
+        _log_finalize(session_id, "html-render", f"segment={segment_id} failed: {exc}")
         return None
+
 
 
 def _format_srt_time(seconds: float) -> str:
@@ -724,3 +668,274 @@ def finalize_delivery(
         "final_video_error": final_video_error,
         "current_stage": plan.current_stage.value,
     }
+
+
+def _collect_segment_video_tracks(
+    plan: ProjectPlan,
+    approved_records: list[dict[str, Any]],
+    *,
+    session_id: str,
+) -> dict[str, list[str]]:
+    planner_routes = _load_planner_routes(plan, session_id)
+    record_by_key: dict[str, dict[str, Any]] = {}
+    for record in approved_records:
+        output_key = record.get("output_key")
+        if isinstance(output_key, str):
+            record_by_key[output_key] = record
+
+    tracks: dict[str, list[str]] = {
+        "html": [],
+        "manim": [],
+        "svg": [],
+        "ordered": [],
+        "missing_segments": [],
+    }
+
+    for segment in plan.segments:
+        planned_medium = planner_routes.get(segment.id)
+        segment_videos: list[str] = []
+
+        ordered_media = ["manim", "html", "svg"]
+        if planned_medium in {"html", "manim", "svg"}:
+            ordered_media = [planned_medium]
+
+        for medium in ordered_media:
+            if medium == "manim":
+                manim_key = f"{plan.project_id}.manim.{segment.id}.approved"
+                manim_files = _extract_artifact_files(record_by_key.get(manim_key))
+                video = _latest_existing_video(manim_files)
+                if not video and manim_files:
+                    rerendered = _render_manim_segment_video(session_id, segment.id, manim_files)
+                    if rerendered:
+                        video = Path(rerendered)
+            elif medium == "html":
+                html_key = f"{plan.project_id}.html.{segment.id}.approved"
+                html_files = _extract_artifact_files(record_by_key.get(html_key))
+                video = _latest_existing_video(html_files)
+                if not video and html_files:
+                    rerendered = _render_html_segment_video(session_id, segment.id, html_files)
+                    if rerendered:
+                        video = Path(rerendered)
+            else:
+                svg_key = f"{plan.project_id}.svg.{segment.id}.approved"
+                svg_files = _extract_artifact_files(record_by_key.get(svg_key))
+                video = _latest_existing_video(svg_files)
+
+            if video:
+                path = str(video)
+                tracks[medium].append(path)
+                segment_videos.append(path)
+                break
+
+        if not segment_videos:
+            if planned_medium in {"html", "manim", "svg"}:
+                tracks["missing_segments"].append(f"{segment.id}:{planned_medium}")
+            else:
+                tracks["missing_segments"].append(segment.id)
+        tracks["ordered"].extend(segment_videos)
+
+    if tracks["ordered"]:
+        return tracks
+
+    fallback: list[str] = []
+    for record in approved_records:
+        files = _extract_artifact_files(record)
+        video = _latest_existing_video(files)
+        if video:
+            fallback.append(str(video))
+    tracks["ordered"] = fallback
+    return tracks
+
+
+
+def _extract_artifact_files(record: dict[str, Any] | None) -> list[str]:
+    if not isinstance(record, dict):
+        return []
+    files = record.get("artifact_files")
+    if not isinstance(files, list):
+        return []
+    return [item for item in files if isinstance(item, str) and item.strip()]
+
+
+
+def _extract_scene_class_name(scene_file: Path) -> str | None:
+    try:
+        code = scene_file.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    class_defs = re.findall(
+        r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(",
+        code,
+        flags=re.MULTILINE,
+    )
+    if not class_defs:
+        return None
+    return class_defs[0]
+
+
+
+def _first_existing_file(
+    paths: list[str],
+    suffixes: tuple[str, ...],
+) -> Path | None:
+    lowered = tuple(item.lower() for item in suffixes)
+    for item in paths:
+        path = Path(item)
+        if path.exists() and path.suffix.lower() in lowered:
+            return path
+    return None
+
+
+
+def _latest_existing_video(paths: list[str]) -> Path | None:
+    videos: list[Path] = []
+    for item in paths:
+        path = Path(item)
+        if path.exists() and path.suffix.lower() == ".mp4":
+            videos.append(path)
+    if not videos:
+        return None
+    return sorted(videos, key=lambda candidate: candidate.stat().st_mtime, reverse=True)[0]
+
+
+
+def _load_planner_routes(plan: ProjectPlan, session_id: str) -> dict[str, str]:
+    script_key = f"{plan.project_id}.narration.script"
+    script_path = output_path_for_key(plan, session_id, script_key)
+    if not script_path.exists():
+        return {}
+    try:
+        payload = json.loads(script_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    planner_brief = payload.get("planner_brief")
+    if not isinstance(planner_brief, dict):
+        return {}
+    priorities = planner_brief.get("segment_priorities")
+    if not isinstance(priorities, list):
+        return {}
+
+    routes: dict[str, str] = {}
+    for item in priorities:
+        if not isinstance(item, dict):
+            continue
+        segment_id = item.get("segment_id")
+        worker_path = item.get("primary_worker_path")
+        if not isinstance(segment_id, str) or not segment_id.strip():
+            continue
+        if not isinstance(worker_path, str):
+            continue
+        normalized = worker_path.strip().lower()
+        if normalized in {"html", "manim", "svg"}:
+            routes[segment_id.strip()] = normalized
+    return routes
+
+
+
+def _locate_manim_rendered_video(media_dir: Path, scene_class: str) -> Path | None:
+    exact_matches = sorted(
+        media_dir.rglob(f"{scene_class}.mp4"),
+        key=lambda item: item.stat().st_mtime,
+        reverse=True,
+    )
+    if exact_matches:
+        return exact_matches[0]
+    any_matches = sorted(
+        media_dir.rglob("*.mp4"),
+        key=lambda item: item.stat().st_mtime,
+        reverse=True,
+    )
+    if any_matches:
+        return any_matches[0]
+    return None
+
+
+
+def _render_manim_segment_video(
+    session_id: str,
+    segment_id: str,
+    artifact_files: list[str],
+) -> str | None:
+    scene_candidates = [
+        Path(item)
+        for item in artifact_files
+        if isinstance(item, str) and item.lower().endswith(".py") and Path(item).exists()
+    ]
+    if not scene_candidates:
+        return None
+
+    scene_file = next(
+        (path for path in scene_candidates if path.name == "scene.py"),
+        scene_candidates[0],
+    )
+    output_path = scene_file.parent / "scene.mp4"
+    if output_path.exists():
+        return str(output_path)
+
+    scene_class = _extract_scene_class_name(scene_file)
+    if not scene_class:
+        _log_finalize(session_id, "manim-render", f"segment={segment_id} missing_scene_class")
+        return None
+
+    manim_bin = _resolve_manim_path()
+    if not manim_bin:
+        _log_finalize(session_id, "manim-render", f"segment={segment_id} missing_manim_executable")
+        return None
+
+    quality = os.environ.get("MANIMIND_MANIM_FINALIZE_QUALITY", "ql").strip() or "ql"
+    if not quality.startswith("-"):
+        quality = f"-{quality}"
+    media_dir = scene_file.parent / "media_finalize"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        manim_bin,
+        quality,
+        str(scene_file),
+        scene_class,
+        "--media_dir",
+        str(media_dir),
+    ]
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        _log_finalize(session_id, "manim-render", f"segment={segment_id} failed: {exc}")
+        return None
+
+    if result.returncode != 0:
+        stderr = result.stderr.strip() or result.stdout.strip() or "unknown"
+        _log_finalize(
+            session_id,
+            "manim-render",
+            f"segment={segment_id} failed: {stderr[:500]}",
+        )
+        return None
+
+    rendered_mp4 = _locate_manim_rendered_video(media_dir, scene_class)
+    if not rendered_mp4:
+        _log_finalize(session_id, "manim-render", f"segment={segment_id} no_output")
+        return None
+    shutil.copyfile(rendered_mp4, output_path)
+    return str(output_path)
+
+
+
+def _resolve_manim_path() -> str | None:
+    from shutil import which
+
+    direct = which("manim")
+    if direct:
+        return direct
+    configured = os.environ.get("MANIMIND_MANIM_PATH")
+    if configured and Path(configured).exists():
+        return configured
+    return None
+

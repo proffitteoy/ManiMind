@@ -7,6 +7,7 @@
 1. continuous-script：读研究摘要和原文，输出 full_narration 与 narrative_contract（central_question、throughline、ending_answer）。不预排逐段 hook 或固定秒数模板。
 2. coordinator-storyboard：逐字保留通稿，仅分配旁白到现有 segment_id，补齐 purpose、input_state、output_state、visual_beats。下一段 input_state 引用上一段 output_state；实际正文必须有因果或操作承接。
 3. 数学审核通过后才做 humanizer-editorial。按完整 Mathematician Humanizer 规则通读整片，修改后重新审核。
+4. swiss-shot-plan：已获用户授权的统一风格，实测配音之后输出镜头/起止秒数/图型/A-B分类/选型依据/来源/原文引句；一段可拆多镜，15至45秒，整段不足15秒用单镜。不改文字，不重新配音。只返回该配方要求的镜头表，程序校验后交给worker。
 
 旁白统一使用 narration，读取历史 narration_text 仅用于兼容。保留公式、量词、限定范围和来源；不得把猜测或重建说成作者结论。
 

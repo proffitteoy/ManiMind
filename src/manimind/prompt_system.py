@@ -340,10 +340,19 @@ def approved_visual_recipe() -> PromptRecipe:
 
 
 def visual_reference_context() -> dict:
-    root = _REPO_ROOT/'resources/references/ai-animation-swiss'
-    return {'source':json.loads((root/'SOURCE.json').read_text(encoding='utf-8')),
-            'chart_vocabulary':(root/'chart-vocabulary.md').read_text(encoding='utf-8-sig'),
-            'master_css':(root/'master.css').read_text(encoding='utf-8')}
+    from .swiss_production import skill_context
+    return skill_context()
+
+
+def swiss_shot_plan_recipe() -> PromptRecipe:
+    return PromptRecipe(
+        name='swiss-shot-plan', focus='执行 swiss-shot-demos 第0步，锁定声音，仅做镜头选型',
+        deliverable='swiss_shots 分配表',
+        task_brief='逐段通读已认可稿件及实测秒数，选择图型并拆成15至45秒的连续镜头；整段短于15秒时只用一镜。不得改动文字、声音或事实。',
+        response_contract='JSON: swiss_shots=[{segment_id,shot_id,title,start_seconds,end_seconds,chart_type,page_class,selection_reason,source,narration_quote,visual_action}]；另返回script_outline:[]、storyboard_master:{}、handoff_notes:{}满足协调角色载体。',
+        extra_rules=['每段从0开始，按顺序连续覆盖duration_seconds；shot_id全局唯一且只含字母数字下划线短横线。',
+                     'chart_type只能来自available_chart_types；page_class为A信息动效/B拟真仿真。source写真实短来源或明确示意，narration_quote逐字摘本段原文。',
+                     '选型理由解释图形如何承载这句内容；相邻镜头继承对象，不能只切换说明卡。遵守完整skill与ADAPTATION，不另改风格。'])
 
 
 def reviewer_recipe() -> PromptRecipe:
@@ -370,6 +379,7 @@ def reviewer_recipe() -> PromptRecipe:
             "evidence_checks 核验现有结构化产物、数学依据与技术检查；人工听审和完整播放的待办写入 must_check，由 human_reviewer 最终确认。decision=pending_human_confirmation 已表示尚未人工批准。",
             "必须检查配音语速与时长对齐：每段视觉产物时长与 timing_manifest 偏差是否 < 10%。",
             "必须检查叙事质量：hook、桥接、动机铺垫是否齐全。",
+            "执行 Swiss 第2步：根据 swiss_production 逐镜计划、源码和实测帧证据，返回 swiss_shot_checks 数组，每镜shot_id及system/flatness/hierarchy/chart_match四项，每项{status:ok|block|missing,evidence:具体依据}。不可仅填布尔自评；无法从证据判断时填missing，不声称看过未提供的图像。",
         ],
     )
 
@@ -377,19 +387,22 @@ def reviewer_recipe() -> PromptRecipe:
 def html_worker_recipe() -> PromptRecipe:
     return PromptRecipe(
         name="html-worker",
-        focus="生成可直接预览的单文件 HTML 科普动画片段。",
-        deliverable="完整 HTML 文档",
-        task_brief="输出一个带样式和轻量动效的单文件 HTML 片段，用于科普讲解预览。",
+        focus="执行 Swiss 第1步，只生成固定母版的可改插槽。",
+        deliverable="JSON 插槽 css / markup / cue_code",
+        task_brief="按swiss_shot分配表与完整skill实现一镜，保留统一底盘、图表优先和口播对齐。程序复制母版，不能输出或重写整份HTML。",
         response_contract=(
-            "只输出完整 HTML 文本，不要 Markdown，不要解释。"
-            "必须包含 `<!doctype html>`、`<html>`、`<head>`、`<body>`。"
+            "只输出JSON对象，字段css、markup、cue_code均为字符串；无Markdown。"
+            "markup只含画面层，必须有id=head（eyebrow+h1）和id=chart（图形主视觉）；每条CSS选择器必须以 '#shot-content ' 开始。"
         ),
         extra_rules=[
             "版式要适合 16:9 画面预览。",
+            "storyboard_entry 含 duration_seconds 时，以该实测配音时长作为完整动画长度，按该时长安排所有节拍。",
             "避免依赖外部字体、外链脚本和网络资源。",
+            "cue_code用on(ms,callback)、tws.push({t,d,e:eo,f:p=>{...}})、cnt、after，时长为本镜end-start，不是整段时长；注释逐字引用口播及相对时间。不能重写DUR/tick/时钟，不能setTimeout或CSS自播放。底盘已提供$、eo、cnt及瑞士组件。所有绘制从本镜零时刻起播。",
+            "用$与$$在本镜画面层中选择元素；不直接用document/window，不接触底盘元素。所有节点与图形放在markup中，由cue/tws改变其状态。",
+            "使用 narrative_contract 和 storyboard_entry 的 input_state/output_state 保持对象连续；严格按 visual_beats 展示少量标注，长解释由旁白承担。",
         ],
     )
-
 
 
 def svg_worker_recipe() -> PromptRecipe:
@@ -402,11 +415,11 @@ def svg_worker_recipe() -> PromptRecipe:
             "只输出完整 SVG 文本，不要 Markdown，不要解释。输出必须以 `<svg` 开头。"
         ),
         extra_rules=[
-            "尺寸按 1280x720 设计。",
+            "尺寸按共享visual-style.json的画布设计，viewBox与该配置一致。",
+            "storyboard_entry 含 duration_seconds 时，以该实测配音时长安排动效。",
             "优先使用稳定 SVG 元素和 SMIL/CSS 动画，不引用外部资源。",
         ],
     )
-
 
 
 def manim_generate_recipe(backend: str = "manimce") -> PromptRecipe:
@@ -423,12 +436,13 @@ def manim_generate_recipe(backend: str = "manimce") -> PromptRecipe:
         ),
         extra_rules=[
             "优先使用稳定 Manim API，避免插件、外部资产、额外依赖和脆弱 LaTeX。",
+            "storyboard_entry 含 duration_seconds 时，所有 play 与 wait 的总时长须覆盖该实测配音时长，按此重排节拍。",
             f"本次后端为 {renderer}，不得混用另一套后端的导入和 API；ManimGL 使用 Tex/ShowCreation 等原生对象。",
             "不要在 always_redraw 的 lambda 中创建 Tex/MathTex；动态数值使用 DecimalNumber 或更新已有对象，避免逐帧重新编译 LaTeX。",
             "画面要适合最终视频，禁止只打印一页静态文本后结束。",
+            "严格按 visual_beats 分步呈现，保持 narrative_contract 中对象与术语连续；禁止把完整旁白或成段结论同时铺满画面。",
         ],
     )
-
 
 
 def manim_repair_recipe(backend: str = "manimce") -> PromptRecipe:

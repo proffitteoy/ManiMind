@@ -136,3 +136,13 @@ def test_local_rate_jump_is_not_hidden_by_a_correct_total_duration(tmp_path):
     assert result['status']=='block'
 
 
+@pytest.mark.parametrize('color,expected', [('F0EFEB', 'pass'), ('111133', 'block')])
+def test_real_pixel_palette_check_rejects_an_unrelated_dark_theme(monkeypatch, color, expected):
+    from types import SimpleNamespace
+    from manimind.visual_quality import inspect_frame_palette
+    profile = json.loads((Path(__file__).resolve().parents[1]/'configs/visual-style.json').read_text(encoding='utf-8'))
+    pixels = bytes.fromhex(color) * (160 * 90)
+    monkeypatch.setattr('manimind.visual_quality.subprocess.run', lambda *args, **kwargs: SimpleNamespace(stdout=pixels))
+    report = inspect_frame_palette(Path('actual-frame.png'), 'ffmpeg', profile)
+    assert report['status'] == expected
+    assert report['profile_id'] == profile['id']

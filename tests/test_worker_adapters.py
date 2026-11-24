@@ -44,6 +44,17 @@ class Demo(Scene):
 from manimind.workflow import build_project_plan
 
 
+def test_configured_renderer_takes_precedence_over_global_path(monkeypatch, tmp_path):
+    from manimind.worker_adapters import _find_tool
+    configured = tmp_path/'isolated-manim.exe'
+    configured.write_bytes(b'isolated renderer')
+    monkeypatch.setenv('MANIMIND_MANIM_PATH', str(configured))
+    monkeypatch.setattr('shutil.which', lambda name: 'C:/global/manim.exe')
+    assert _find_tool('manim', 'MANIMIND_MANIM_PATH') == str(configured)
+    monkeypatch.delenv('MANIMIND_MANIM_PATH')
+    assert _find_tool('manim', 'MANIMIND_MANIM_PATH') == 'C:/global/manim.exe'
+
+
 def _plan(tmp_path: Path):
     plan = build_project_plan(
         project_id="adapter-demo",
@@ -83,7 +94,7 @@ def _task(task_id: str, role: str) -> ExecutionTask:
 
 
 def _shared_context() -> dict:
-    return {
+    context = {
         "research_summary": "summary",
         "glossary_terms": ["term"],
         "formula_catalog": [{"formula": "x^2", "explanation": "demo", "usage": "demo"}],
@@ -94,19 +105,35 @@ def _shared_context() -> dict:
                 "segment_id": "seg-1",
                 "narration": "narration",
                 "estimated_seconds": 12,
+                "duration_seconds": 12,
             }
         ],
     }
+    from production_fixtures import shot_plan_reply
+    context['swiss_shots']=shot_plan_reply(context['storyboard_outline'])['swiss_shots']
+    return context
 
 
 def _install_text_stub(monkeypatch: pytest.MonkeyPatch) -> None:
+    from production_fixtures import visual_report
+    def fake_render(folder,path,**_):
+        path.write_bytes(b'external renderer fixture')
+        from manimind.swiss_production import sha
+        import json
+        path.with_suffix('.render.json').write_text(json.dumps({'errors':[], 'source_sha256':sha(folder/'index.html'),
+            'chart_area_fraction':.6}),encoding='utf-8')
+        return path
+    monkeypatch.setattr('manimind.worker_adapters.render_html_to_video',fake_render)
+    monkeypatch.setattr('manimind.worker_adapters.inspect_video',visual_report)
     monkeypatch.setattr("manimind.worker_adapters.load_llm_runtime_config", lambda: object())
 
     def _fake_generate_text_for_role(**kwargs):
         role_id = kwargs["role_id"]
         if role_id == "html_worker":
+            import json
+            from production_fixtures import swiss_slots
             return (
-                "<!doctype html><html><head><title>demo</title></head><body><main>demo</main></body></html>",
+                json.dumps(swiss_slots()),
                 {"model": "stub-html"},
             )
         if role_id == "svg_worker":
@@ -207,10 +234,30 @@ def test_manimgl_command_uses_gl_flags(tmp_path: Path, monkeypatch: pytest.Monke
     assert "--hd" in captured["command"] and "-w" in captured["command"]
     assert "--video_dir" in captured["command"] and "--media_dir" not in captured["command"]
     assert "--config_file" in captured["command"]
+    assert captured['command'][captured['command'].index('--resolution')+1] == '1920x1080'
     assert captured["env"]["PATH"].startswith(str(tmp_path))
 
 
+def test_html_renderer_uses_the_shared_canvas_instead_of_old_default(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from manimind.worker_adapters import render_html_to_video
+    target = tmp_path/'scene.mp4'
+    captured = []
+
+    def render(command, **kwargs):
+        captured.extend(command)
+        target.write_bytes(b'fixture video')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    monkeypatch.setattr('manimind.worker_adapters.subprocess.run', render)
+    render_html_to_video(tmp_path, target)
+    assert captured[captured.index('--width')+1] == '1920'
+    assert captured[captured.index('--height')+1] == '1080'
+
+
 def test_manimgl_worker_preserves_backend_through_render(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from production_fixtures import visual_report
+    monkeypatch.setattr('manimind.worker_adapters.inspect_video',visual_report)
     monkeypatch.setenv("MANIMIND_MANIM_BACKEND", "manimgl")
     monkeypatch.setenv("MANIMIND_MANIMGL_PATH", str(tmp_path / "manimgl"))
     monkeypatch.setattr("manimind.worker_adapters.load_llm_runtime_config", lambda: object())
@@ -228,3 +275,49 @@ def test_manimgl_worker_preserves_backend_through_render(tmp_path: Path, monkeyp
         task=_task("render.seg-1.manim", "manim_worker"), session_id="session-1", shared_context=_shared_context())
     assert result.metadata["backend"] == "manimgl"
     assert (Path(plan.runtime_layout.output_dir) / "manim" / "seg-1" / "media" / "manimgl").is_dir()
+
+
+@pytest.mark.parametrize('repair_passes',[True,False])
+def test_html_visual_feedback_is_retried_once_and_never_bypassed(tmp_path,monkeypatch,repair_passes):
+    from production_fixtures import visual_report
+    from manimind.worker_adapters import WorkerExecutionError
+    _install_text_stub(monkeypatch)
+    inspected=[]
+
+    def inspect(path, **kwargs):
+        inspected.append(path)
+        if len(inspected)==1 or not repair_passes:
+            raise RuntimeError('too_much_screen_text')
+        return visual_report(path, **kwargs)
+
+    monkeypatch.setattr('manimind.worker_adapters.inspect_video',inspect)
+    plan=_plan(tmp_path)
+    kwargs={'plan':plan,'segment':plan.segments[0],'task':_task('render.seg-1.html','html_worker'),
+            'session_id':'session-1','shared_context':_shared_context()}
+    if repair_passes:
+        result=HtmlWorkerAdapter().render(**kwargs)
+        assert result.metadata['attempts']==2
+    else:
+        with pytest.raises(WorkerExecutionError,match='html_render_or_visual_quality_failed'):
+            HtmlWorkerAdapter().render(**kwargs)
+    assert len(inspected)==2
+
+
+def test_swiss_browser_errors_return_to_worker_with_failure_evidence(tmp_path,monkeypatch):
+    import json
+    _install_text_stub(monkeypatch)
+    original_render=__import__('manimind.worker_adapters',fromlist=['render_html_to_video']).render_html_to_video
+    attempts=[]
+    def render(folder,path,**kwargs):
+        original_render(folder,path,**kwargs)
+        attempts.append(path)
+        if len(attempts)==1:
+            report=path.with_suffix('.render.json')
+            browser=json.loads(report.read_text(encoding='utf-8'));browser['errors']=['console: broken chart']
+            report.write_text(json.dumps(browser),encoding='utf-8')
+    monkeypatch.setattr('manimind.worker_adapters.render_html_to_video',render)
+    plan=_plan(tmp_path)
+    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
+        session_id='session-1',shared_context=_shared_context())
+    assert len(attempts)==2 and result.metadata['attempts']==2
+    assert (attempts[0].parent/'attempt-1.failure.json').is_file()
