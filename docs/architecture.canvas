@@ -229,6 +229,16 @@
                       "height":  540,
                       "text":  "# 外部与可选执行能力\n\n- `pdf/` -> ingest 增强\n- `resources/skills/html-animation/`\n- `resources/references/hyperframes/`\n- `resources/skills/manim/SKILL.md`\n- 隔离 ManimGL -> worker_adapters\n- 独立 GPU speech_service -> tts\n- HTTPS 或维护者已有私有隧道\n\n只调用外部引擎；凭据、主机与权重不入仓库",
                       "color":  "5"
+                  },
+                  {
+                      "id":  "node-shared-design",
+                      "type":  "text",
+                      "x":  1830,
+                      "y":  340,
+                      "width":  320,
+                      "height":  300,
+                      "color":  "5",
+                      "text":  "# 固定技能与统一设计规范\n\nHumanizer与Swiss按SOURCE固定版本保存，保留许可与本地适配说明。\nconfigs/visual-style.json为共享正本；后续编排接线单独审查。"
                   }
               ],
     "edges":  [
@@ -418,6 +428,14 @@
                       "fromSide":  "right",
                       "toSide":  "left",
                       "label":  "检查引用"
+                  },
+                  {
+                      "id":  "edge-quality-context",
+                      "fromNode":  "node-shared-design",
+                      "fromSide":  "left",
+                      "toNode":  "node-context",
+                      "toSide":  "right",
+                      "label":  "共享规则/风格"
                   }
               ]
 }

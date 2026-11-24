@@ -1,0 +1,20 @@
+{
+  "id": "swiss-paper-orange-v1",
+  "name": "瑞士排版 · 纸灰与橙",
+  "source": "resources/skills/swiss-shot-demos/SOURCE.json",
+  "canvas": {"width": 1920, "height": 1080, "margin": 88, "columns": 12, "gutter": 32},
+  "colors": {"paper": "#F0EFEB", "card": "#FFFFFF", "ink": "#1C1C1A", "secondary": "#4A4944", "muted": "#8F8E88", "grid": "#DEDDD6", "accent": "#F5572F"},
+  "fonts": {"latin": "Inter", "chinese": "Noto Sans SC", "mono": "IBM Plex Mono", "local_fallback": "Microsoft YaHei"},
+  "sizes_px": {"title": 72, "label": 34, "body": 38, "source": 24},
+  "rules": [
+    "全片共用纸灰底、炭黑主字、1至2px细线与橙色焦点；橙每屏最多3处且只标同一个对象。",
+    "12列网格，88px边距；固定标题和来源位置；图形区至少55%；标签短，旁白不整段上屏。",
+    "中文先用本地Noto Sans SC，缺失则全片统一Microsoft YaHei；西文Inter缺失时统一同一本地无衬线字体。禁止在线字体依赖。",
+    "标题72px、标签34px、来源24px（1920x1080基准）；禁止为塞下文字缩字；改为分步显示。",
+    "保留同一对象的位置、符号和形状跨段变换；波形、延迟坐标、点云、距离连接、拓扑特征连续推进。",
+    "draw/平移采用cubicOut，350至700ms；透明度淡入淡出也可采用smoothstep，数学参数的匀速演示可linear。无弹跳、霓虹、渐变、光斑、阴影或装饰性闪烁；段间只用同一种淡入淡出。",
+    "Manim背景config.background_color=#F0EFEB；Text与MathTex显式炭黑；曲线炭黑，当前点和关键结构用橙；不得使用默认黑底和彩虹配色。",
+    "示意采样值必须标为示意，论文数据需来源；不复制上游吉祥物、片头UI或音效。"
+  ],
+  "frame_checks": {"minimum_paper_fraction": 0.6, "maximum_off_palette_fraction": 0.02, "rgb_tolerance": 32}
+}

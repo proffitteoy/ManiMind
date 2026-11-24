@@ -1,0 +1,2 @@
+# The upstream template has a byte-level source fingerprint; preserve its bytes.
+resources/skills/swiss-shot-demos/assets/template.html -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

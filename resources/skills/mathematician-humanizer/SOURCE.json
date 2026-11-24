@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/proffitteoy/Mathematician-Humanizer",
+  "revision": "0f5d7399f7bb8c136bed573b851e47f352dec6fa",
+  "version": "2.0.2",
+  "files": ["SKILL.md", "references/mathematical-understanding.md", "references/upstream-LICENSE.txt"],
+  "selection_reason": "Preserve the complete writing skill, mathematical evidence protocol and upstream copyright; do not copy server, deployment or linguistic parser implementations.",
+  "adaptation": "Video uses one continuous argument before scene segmentation. Formula layout budget is per visual beat; the document-wide default is not a whole-video formula cap. Visual identity is outside this integration."
+}
