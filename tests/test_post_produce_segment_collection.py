@@ -136,3 +136,42 @@ def test_collect_segment_video_tracks_marks_missing_segment_when_planned_route_a
     assert tracks["missing_segments"] == ["seg-1:html"]
 
 
+@pytest.mark.parametrize('with_audio_timing', [False, True])
+def test_mixed_frame_rate_clips_keep_their_combined_real_duration(tmp_path,monkeypatch,with_audio_timing):
+    import json
+    import shutil
+    import subprocess
+    import pytest
+    from manimind import post_produce
+    ffmpeg=shutil.which('ffmpeg')
+    if not ffmpeg and Path('D:/ffmpeg/bin/ffmpeg.exe').is_file():
+        ffmpeg='D:/ffmpeg/bin/ffmpeg.exe'
+    if not ffmpeg:
+        pytest.skip('ffmpeg integration dependency unavailable')
+    probe=str(Path(ffmpeg).with_name('ffprobe.exe' if ffmpeg.endswith('.exe') else 'ffprobe'))
+    plan=_build_hybrid_plan(tmp_path)
+    plan.segments.append(SegmentSpec(id='seg-2',title='second',goal='second',narration='second',modality=SegmentModality.HTML))
+    records=[]
+    for index,fps in enumerate([12,15],1):
+        video=tmp_path/f'scene-{index}.mp4'
+        duration = (1.4 if index==1 else .8) if with_audio_timing else 1
+        subprocess.run([ffmpeg,'-y','-v','error','-f','lavfi','-i',f'color=c=0xF0EFEB:s=160x90:r={fps}:d={duration}',
+                        '-c:v','libx264','-pix_fmt','yuv420p',str(video)],check=True,capture_output=True)
+        medium='manim' if index==1 else 'html'
+        records.append({'output_key':f'{plan.project_id}.{medium}.seg-{index}.approved','artifact_files':[str(video)]})
+    if with_audio_timing:
+        timing_path=Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
+        timing_path.parent.mkdir(parents=True,exist_ok=True)
+        timing_path.write_text(json.dumps({'segments':{s.id:{'duration_seconds':1} for s in plan.segments}}),encoding='utf-8')
+    monkeypatch.setattr(post_produce,'_resolve_ffmpeg_path',lambda:ffmpeg)
+    target,error=post_produce._build_final_video(plan=plan,session_id='session-1',output_dir=tmp_path/'delivery',
+                                               approved_records=records,tts_output=None)
+    assert error is None
+    result=subprocess.run([probe,'-v','error','-show_entries','format=duration','-of','json',target],
+                          capture_output=True,text=True,check=True)
+    assert float(json.loads(result.stdout)['format']['duration'])==pytest.approx(2,abs=.08)
+    if with_audio_timing:
+        for clip in (tmp_path/'delivery/video').glob('normalized-*.mp4'):
+            checked=subprocess.run([probe,'-v','error','-show_entries','format=duration','-of','json',str(clip)],
+                                   capture_output=True,text=True,check=True)
+            assert float(json.loads(checked.stdout)['format']['duration'])==pytest.approx(1,abs=.04)

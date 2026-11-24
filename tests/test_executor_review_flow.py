@@ -435,8 +435,7 @@ def test_finalize_delivery_builds_asset_manifest_and_done_stage(
     assert Path(result["subtitle_file"]).exists()
     runtime = load_project_runtime(plan)
     assert runtime.state["current_stage"] == "done"
-    assert "00:00:12,500" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
-
+    assert "00:00:03,000" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
 
 
 @pytest.fixture
@@ -486,8 +485,9 @@ def test_human_approval_requires_successful_ai_review(prepared_review) -> None:
         apply_human_review_decision(plan, "session-1", decision="approve")
 
 
-@pytest.mark.parametrize('delivery',['approve'])
+@pytest.mark.parametrize('delivery',['approve','review-video'])
 def test_swiss_per_shot_review_is_required_before_delivery(prepared_review,delivery):
+    from manimind.post_produce import export_review_video
     plan=prepared_review
     events=Path(plan.runtime_layout.session_context_root)/'session-1'/'events.jsonl'
     records=[json.loads(line) for line in events.read_text(encoding='utf-8').splitlines()]
@@ -503,6 +503,19 @@ def test_swiss_per_shot_review_is_required_before_delivery(prepared_review,deliv
             export_review_video(plan,'session-1')
 
 
+def test_review_video_export_keeps_human_review_pending(prepared_review, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from manimind import post_produce
+    from manimind.models import TaskStatus
+    target = tmp_path/'review.mp4'
+    target.write_bytes(b'encoded review fixture')
+    monkeypatch.setattr(post_produce, '_resolve_ffmpeg_path', lambda:'ffmpeg')
+    monkeypatch.setattr(post_produce.subprocess, 'run', lambda *args, **kwargs:SimpleNamespace(returncode=0,stderr=''))
+    monkeypatch.setattr(post_produce, '_build_final_video', lambda **kwargs:(str(target),None))
+    result=post_produce.export_review_video(prepared_review,'session-1')
+    assert result['status']=='review_video' and result['human_review']=='pending'
+    assert next(t.status for t in prepared_review.execution_tasks if t.id=='review.outputs')==TaskStatus.IN_PROGRESS
+    assert next(t.status for t in prepared_review.execution_tasks if t.id=='package.delivery')==TaskStatus.PENDING
 
 
 def test_return_recommendation_blocks_even_when_evidence_is_ok(prepared_review):
@@ -673,6 +686,19 @@ def test_finalize_does_not_finish_when_video_build_fails(prepared_review, monkey
     assert load_project_runtime(plan).state["current_stage"] != "done"
 
 
+def test_finalize_prefers_audio_timing_over_raw_hybrid_duration(prepared_review, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = prepared_review
+    apply_human_review_decision(plan, "session-1", decision="approve")
+    video = Path(plan.runtime_layout.output_dir) / "preview.mp4"
+    video.write_bytes(b"preview")
+    monkeypatch.setattr("manimind.post_produce._build_final_video", lambda **_: (str(video), None))
+    monkeypatch.setattr("manimind.post_produce._collect_segment_videos", lambda *_: ["part-a", "part-b"])
+    monkeypatch.setattr("manimind.post_produce._probe_video_duration", lambda clip: {"part-a": 1.25, "part-b": 2.75}[clip])
+    result = finalize_delivery(plan, "session-1", tts_provider="noop")
+    assert "00:00:03,000" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
+    manifest = json.loads(Path(result["asset_manifest"]).read_text(encoding="utf-8"))
+    assert manifest["subtitle_timing"]["segments"] == {"seg-1": 3.0}
+    assert manifest["subtitle_timing"]["source"] == 'measured_audio_with_video_fallback'
 
 
 def test_review_rejects_missing_render_evidence(prepared_review) -> None:

@@ -22,7 +22,7 @@ from .models import (
     SourceBundle,
     TaskStatus,
 )
-from .post_produce import finalize_delivery
+from .post_produce import finalize_delivery, export_review_video
 from .review_workflow import apply_human_review_decision
 from .stage_orchestrator import rerun as rerun_stage
 from .trace_store import query_traces
@@ -182,6 +182,9 @@ def _configure_parser() -> argparse.ArgumentParser:
         "rerun",
         help="按 runner 名称重跑单阶段（可选指定 segment）",
     )
+    preview_parser = subparsers.add_parser('review-video', help='AI审核通过后导出可播放视频，不记录人工批准')
+    preview_parser.add_argument('manifest',type=Path)
+    preview_parser.add_argument('--session-id',type=str,default=DEFAULT_SESSION_ID)
     rerun_parser.add_argument("manifest", type=Path)
     rerun_parser.add_argument("runner_name", type=str)
     rerun_parser.add_argument("--script-only", action="store_true",help="仅 plan：完成通稿、数学审核、Humanizer 与复核，停在配音之前")
@@ -493,6 +496,11 @@ def main() -> None:
                 indent=2,
             )
         )
+        return
+
+    if args.command == 'review-video':
+        plan = _build_plan_model_from_manifest(args.manifest)
+        print(json.dumps(export_review_video(plan,args.session_id),ensure_ascii=False,indent=2))
         return
 
     if args.command == "human-review":

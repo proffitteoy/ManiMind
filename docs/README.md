@@ -8,6 +8,7 @@
 - [强前置条件约束.md](./强前置条件约束.md)
 - [通用项目架构模板.md](./通用项目架构模板.md)
 - [代码组织.md](./代码组织.md)
+- [制作质量流程.md](./制作质量流程.md)
 - [角色职责与能力分发说明.md](./角色职责与能力分发说明.md)
 - [阶段1计划.md](./阶段1计划.md)
 - [上下文与状态设计.md](./上下文与状态设计.md)
@@ -37,5 +38,6 @@
 
 - PDF ingest 增强：`pdf/`
 - HTML skill：`resources/skills/html-animation/`
+- Swiss 制作 skill：`resources/skills/swiss-shot-demos/SKILL.md`（执行适配见同目录 ADAPTATION.md）
 - HyperFrames 参考：`resources/references/hyperframes/`
 - Manim skill：`resources/skills/manim/SKILL.md`
