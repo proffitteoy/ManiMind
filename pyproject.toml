@@ -36,6 +36,13 @@ speech-server = [
   "qwen-tts",
   "soundfile>=0.12",
 ]
+speech-local = [
+  "pocket-tts==3.0.2",
+  "wetext==0.2.1",
+  "soundfile>=0.12",
+  "numpy>=1.26",
+]
+quality = ["numpy>=1.26"]
 dev = [
   "pytest>=8.0.0",
 ]

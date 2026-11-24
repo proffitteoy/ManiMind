@@ -899,8 +899,9 @@ def _synthesize_and_build_timing(
             result_path = adapter.synthesize(job)
             duration = _get_audio_duration(Path(result_path))
         except Exception as exc:
-            if tts_provider.strip().lower() == "remote_speech":
-                raise RuntimeError(f"remote_tts_failed:{type(exc).__name__}") from exc
+            if tts_provider.strip().lower() in {"remote_speech", "elevenlabs", "pocket_tts"}:
+                label = "pocket_tts_failed" if tts_provider.strip().lower() == "pocket_tts" else "remote_tts_failed"
+                raise RuntimeError(f"{label}:{type(exc).__name__}") from exc
             _log_progress(session_id, "tts", f"segment={seg_id} failed: {exc}")
             duration = entry.get("estimated_seconds", 20)
             result_path = str(audio_path)
@@ -928,9 +929,16 @@ def _synthesize_and_build_timing(
 
 
 def _get_audio_duration(audio_path: Path) -> float:
-    """获取音频文件时长（秒）。优先用 ffprobe，降级用文件大小估算。"""
+    """获取音频时长；WAV 读取实际采样数，其他格式优先使用 ffprobe。"""
     if not audio_path.exists():
         return 20.0
+    import wave
+
+    try:
+        with wave.open(str(audio_path), "rb") as audio:
+            return audio.getnframes() / audio.getframerate()
+    except (wave.Error, EOFError):
+        pass
     try:
         import subprocess
 
@@ -951,6 +959,7 @@ def _get_audio_duration(audio_path: Path) -> float:
     # 假设 16kHz 16bit mono = 32000 bytes/sec
     size = audio_path.stat().st_size
     return max(1.0, size / 32000.0)
+
 
 
 def _load_sources(plan: ProjectPlan) -> dict[str, Any]:

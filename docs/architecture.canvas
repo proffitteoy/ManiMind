@@ -239,6 +239,16 @@
                       "height":  300,
                       "color":  "5",
                       "text":  "# 固定技能与统一设计规范\n\nHumanizer与Swiss按SOURCE固定版本保存，保留许可与本地适配说明。\nconfigs/visual-style.json为共享正本；后续编排接线单独审查。"
+                  },
+                  {
+                      "id":  "node-production-quality",
+                      "type":  "text",
+                      "x":  -300,
+                      "y":  800,
+                      "width":  800,
+                      "height":  240,
+                      "color":  "3",
+                      "text":  "# 声音检查\n\nPocket独立本地进程；候选语速、音高与削波检查；参考、模型、规则、文字和音频字节绑定缓存。\n检查结果不表示人工听审通过。"
                   }
               ],
     "edges":  [
@@ -436,6 +446,30 @@
                       "toNode":  "node-context",
                       "toSide":  "right",
                       "label":  "共享规则/风格"
+                  },
+                  {
+                      "id":  "edge-quality-gates",
+                      "fromNode":  "node-production-quality",
+                      "fromSide":  "top",
+                      "toNode":  "node-taskboard",
+                      "toSide":  "bottom",
+                      "label":  "dispatch/approve/finalize门禁"
+                  },
+                  {
+                      "id":  "edge-quality-session",
+                      "fromNode":  "node-production-quality",
+                      "fromSide":  "right",
+                      "toNode":  "node-session-runtime",
+                      "toSide":  "bottom",
+                      "label":  "短期测量/审核回执"
+                  },
+                  {
+                      "id":  "edge-quality-state",
+                      "fromNode":  "node-production-quality",
+                      "fromSide":  "right",
+                      "toNode":  "node-project-runtime",
+                      "toSide":  "bottom",
+                      "label":  "正式稿/来源/规则指纹"
                   }
               ]
 }
