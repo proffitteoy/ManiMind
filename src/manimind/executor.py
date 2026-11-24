@@ -267,7 +267,7 @@ def _normalize_role_output(
     if role_id == "coordinator":
         normalized["script_outline"] = _normalize_storyboard_outline(
             plan,
-            payload.get("script_outline"),
+            _coordinator_outline(payload),
         )
         storyboard_master = payload.get("storyboard_master")
         handoff_notes = payload.get("handoff_notes")
@@ -296,6 +296,8 @@ def _normalize_role_output(
         return normalized
 
     return normalized
+
+
 
 
 def _default_storyboard_outline(plan: ProjectPlan) -> list[dict[str, Any]]:
@@ -339,17 +341,15 @@ def _normalize_storyboard_outline(
         if not isinstance(item, dict):
             item = {}
 
-        narration = item.get("narration")
-        if isinstance(narration, str) and narration.strip():
-            segment.narration = narration.strip()
+        narration = _coerce_str(item.get("narration") or item.get("narration_text"), default=segment.narration)
 
         formulas = _coerce_str_list(item.get("formulas"), limit=10)
-        if formulas:
-            segment.formulas = formulas
+        if not formulas:
+            formulas = segment.formulas
 
         motion_notes = _coerce_str_list(item.get("html_motion_notes"), limit=10)
-        if motion_notes:
-            segment.html_motion_notes = motion_notes
+        if not motion_notes:
+            motion_notes = segment.html_motion_notes
 
         worker_instructions = item.get("worker_instructions")
         if not isinstance(worker_instructions, dict):
@@ -360,14 +360,21 @@ def _normalize_storyboard_outline(
                 "segment_id": segment.id,
                 "title": segment.title,
                 "goal": segment.goal,
-                "narration": segment.narration,
+                "narration": narration,
                 "modality": segment.modality.value,
                 "estimated_seconds": _coerce_positive_int(
                     item.get("estimated_seconds"),
                     default=segment.estimated_seconds,
                 ),
-                "formulas": segment.formulas,
-                "html_motion_notes": segment.html_motion_notes,
+                "formulas": formulas,
+                "html_motion_notes": motion_notes,
+                "purpose": _coerce_str(item.get("purpose")),
+                "input_state": _coerce_str(item.get("input_state")),
+                "input_from": _coerce_str(item.get("input_from")),
+                "output_state": _coerce_str(item.get("output_state")),
+                "hook_sentence": _coerce_str(item.get("hook_sentence")),
+                "bridge_to_next": _coerce_str(item.get("bridge_to_next")),
+                "visual_beats": item.get("visual_beats") if isinstance(item.get("visual_beats"), list) else [],
                 "scene_beats": _coerce_str_list(item.get("scene_beats"), limit=10),
                 "worker_instructions": {
                     "html": str(worker_instructions.get("html") or "").strip(),
@@ -377,6 +384,8 @@ def _normalize_storyboard_outline(
             }
         )
     return merged
+
+
 
 
 def _normalize_segment_priorities(
@@ -804,15 +813,20 @@ def _call_json_role(
 def _document_payloads(docs: list[Any]) -> list[dict[str, Any]]:
     payloads: list[dict[str, Any]] = []
     for item in docs:
+        text = getattr(item, "text", "") or ""
+        excerpt = text[:200000]
         payloads.append(
             {
                 "path": getattr(item, "path", ""),
                 "kind": getattr(item, "kind", ""),
                 "warning": getattr(item, "warning", None),
-                "excerpt": (getattr(item, "text", "") or "")[:4000],
+                "excerpt": excerpt,
+                "source_chars": len(text),
+                "excerpt_truncated": len(excerpt) < len(text),
             }
         )
     return payloads
+
 
 
 def _worker_kind_from_role(role_id: str) -> str:
@@ -1771,3 +1785,21 @@ def run_to_review(
 
 def load_manifest_payload(manifest_path: Path) -> dict[str, Any]:
     return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+
+def _coordinator_outline(payload: dict[str, Any]) -> Any:
+    """Accept a rich storyboard envelope only when its prose is consistent."""
+    outline = payload.get('script_outline')
+    if isinstance(outline, dict):
+        master = payload.get('storyboard_master')
+        rows = master.get('segments') if isinstance(master, dict) else None
+        if isinstance(rows, list) and isinstance(outline.get('full_narration'), str):
+            joined = ''.join(str(row.get('narration') or row.get('narration_text') or '')
+                             for row in rows if isinstance(row, dict))
+            if re.sub(r'\s', '', joined) != re.sub(r'\s', '', outline['full_narration']):
+                raise ValueError('coordinator_conflicting_narrations')
+            return rows
+        return outline.get('segments')
+    return outline
+
+

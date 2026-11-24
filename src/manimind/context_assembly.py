@@ -253,10 +253,10 @@ def build_default_prompt_sections(packet: dict[str, object]) -> list[PromptSecti
         return text or None
 
     return [
-        section("role", _role_section),
+        volatile_section("role", _role_section),
         volatile_section("human_review_feedback", _human_feedback_section),
-        section("context", _context_section),
-        section("capabilities", _capability_section),
-        section("output", _output_section),
+        volatile_section("context", _context_section),
+        volatile_section("capabilities", _capability_section),
+        volatile_section("output", _output_section),
         volatile_section("guardrails", _guardrail_section),
     ]

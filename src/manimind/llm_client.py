@@ -226,12 +226,17 @@ def _extract_json_from_text(text: str) -> dict[str, Any]:
         parsed = json.loads(candidate)
         if isinstance(parsed, dict):
             return parsed
+        if (isinstance(parsed, list) and parsed and all(isinstance(row, dict)
+                and row.get('segment_id') and isinstance(row.get('narration'), str) for row in parsed)):
+            return {'script_outline': parsed}
+        if isinstance(parsed, list):
+            raise LLMRequestError('model_output_not_json_object')
     except json.JSONDecodeError:
         pass
 
     decoder = json.JSONDecoder()
     for idx, char in enumerate(candidate):
-        if char != "{":
+        if char not in "{[":
             continue
         try:
             parsed, _end = decoder.raw_decode(candidate[idx:])
@@ -239,6 +244,11 @@ def _extract_json_from_text(text: str) -> dict[str, Any]:
             continue
         if isinstance(parsed, dict):
             return parsed
+        if (isinstance(parsed, list) and parsed and all(isinstance(row, dict)
+                and row.get('segment_id') and isinstance(row.get('narration'), str) for row in parsed)):
+            return {'script_outline': parsed}
+        if isinstance(parsed, list):
+            raise LLMRequestError('model_output_not_json_object')
     raise LLMRequestError("model_output_not_json_object")
 
 
