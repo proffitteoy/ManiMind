@@ -24,9 +24,15 @@ from .prompt_system import (
     manim_generate_recipe,
     manim_repair_recipe,
     svg_worker_recipe,
+    visual_reference_context,
 )
 from .runtime_store import persist_context_packet
 from .trace_store import LLMTrace, persist_llm_trace
+from .visual_quality import inspect_video
+
+
+def _quality_files(quality: dict[str, Any]) -> list[str]:
+    return [quality["report_path"]] + [sample["path"] for sample in quality["samples"]]
 
 
 def _safe_id(value: str) -> str:
@@ -36,12 +42,12 @@ def _safe_id(value: str) -> str:
 def _find_tool(primary_name: str, env_var: str) -> str | None:
     from shutil import which
 
-    direct = which(primary_name)
-    if direct:
-        return direct
     configured = os.environ.get(env_var)
     if configured and Path(configured).exists():
         return configured
+    direct = which(primary_name)
+    if direct:
+        return direct
     return None
 
 
@@ -199,6 +205,9 @@ def _render_scene(
         "--media_dir",
         str(media_dir),
     ]
+    profile = json.loads((Path(__file__).resolve().parents[2]/'configs/visual-style.json').read_text(encoding='utf-8'))
+    width, height = profile['canvas']['width'], profile['canvas']['height']
+    cmd.extend(['-r', f'{width},{height}'])
     environment = os.environ.copy()
     if backend == "manimgl":
         flags = {"ql": "-l", "qm": "-m", "qh": "--hd", "qk": "--uhd",
@@ -213,6 +222,7 @@ def _render_scene(
         if not config.is_file():
             raise WorkerExecutionError(f"manimgl_config_missing:{config}")
         cmd.extend(["--config_file", str(config)])
+        cmd.extend(['--resolution', f'{width}x{height}'])
         environment["PATH"] = str(Path(manim_bin).resolve().parent) + os.pathsep + environment.get("PATH", "")
     proc = subprocess.run(
         cmd,
@@ -251,13 +261,59 @@ class HtmlWorkerAdapter:
         shared_context: dict[str, Any],
         prompt_cache: Any | None = None,
     ) -> WorkerRunResult:
+        from .swiss_production import compose_shot, skill_context, validate_shot_plan, sha, SKILL, KEY_FRACTIONS
         out_dir = Path(plan.runtime_layout.output_dir) / "html" / _safe_id(segment.id)
+        shot = shared_context.get('_swiss_shot')
+        if shot is None:
+            shots = [s for s in shared_context.get('swiss_shots', []) if s['segment_id'] == segment.id]
+            entry = _storyboard_entry(shared_context, segment.id)
+            validate_shot_plan(shots, [entry])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            plan_path = out_dir/'shot-plan.json'
+            plan_path.write_text(json.dumps({'entries':[entry], 'shots':shots}, ensure_ascii=False, indent=2), encoding='utf-8')
+            results = [self.render(plan=plan, segment=segment, task=task, session_id=session_id,
+                       shared_context={**shared_context, '_swiss_shot':s}, prompt_cache=prompt_cache) for s in shots]
+            video_path = out_dir/'scene.mp4'
+            if len(results) == 1:
+                shutil.copyfile(results[0].metadata['shot_record']['video_path'], video_path)
+            else:
+                ffmpeg = _find_tool('ffmpeg', 'MANIMIND_FFMPEG_PATH')
+                if not ffmpeg:
+                    raise WorkerExecutionError('swiss_concat_ffmpeg_required')
+                inputs = out_dir/'shots.concat.txt'
+                inputs.write_text(''.join("file '"+Path(r.metadata['shot_record']['video_path']).resolve().as_posix().replace("'", "'\\''")+"'\n" for r in results), encoding='utf-8')
+                subprocess.run([ffmpeg, '-y', '-f', 'concat', '-safe', '0', '-i', str(inputs), '-c', 'copy', str(video_path)],
+                               capture_output=True, check=True, timeout=180)
+            samples = [{**sample, 'shot_id':s['shot_id'], 'time_seconds':sample['time_seconds']+s['start_seconds']}
+                       for s, r in zip(shots, results) for sample in r.metadata['visual_quality']['samples']]
+            quality = {'version':2, 'status':'pass', 'video_sha256':sha(video_path), 'samples':samples,
+                       'method':'each physical shot inspected in its actual MP4; segment assembled in the same order'}
+            if len(results) > 1:
+                quality = inspect_video(video_path, key_times=[s['start_seconds']+(s['end_seconds']-s['start_seconds'])*f
+                    for s in shots for f in KEY_FRACTIONS])
+            quality_path = video_path.with_suffix('.visual-quality.json')
+            quality['report_path'] = str(quality_path.resolve())
+            quality_path.write_text(json.dumps(quality, ensure_ascii=False, indent=2), encoding='utf-8')
+            receipt = {'version':1, 'template_sha256':sha(SKILL/'assets/template.html'),
+                       'plan_path':str(plan_path.resolve()), 'plan_sha256':sha(plan_path),
+                       'shots':[r.metadata['shot_record'] for r in results]}
+            files = [str(video_path), str(plan_path), str(quality_path)] + [p for r in results for p in r.artifact_files]
+            return WorkerRunResult(task.owner_role, segment.id, f'Swiss skill rendered: {segment.title}', files,
+                {'worker':'html', 'segment_id':segment.id, 'has_video':True,
+                 'attempts':max(r.metadata['attempts'] for r in results), 'visual_quality':quality, 'swiss_production':receipt})
+        out_dir = out_dir / shot['shot_id']
         out_dir.mkdir(parents=True, exist_ok=True)
         html_path = out_dir / "index.html"
 
         payload = {
             "project_id": plan.project_id,
             "project_title": plan.title,
+            "visual_references": skill_context(shot['chart_type']),
+            "swiss_shot": shot,
+            "visual_master": shared_context.get('visual_master'),
+            "renderer_contract": "母版已有固定cue/tws引擎与导出桥接，不能注册新timeline；只填css/markup/cue_code，保持母版和底盘。",
+            "repair_feedback": shared_context.get('_html_repair'),
+            "narrative_contract": shared_context.get("narrative_contract"),
             "audience": plan.source_bundle.audience,
             "style_refs": plan.source_bundle.style_refs,
             "style_guide": shared_context.get("style_guide"),
@@ -345,15 +401,39 @@ class HtmlWorkerAdapter:
             ),
         )
 
-        html_path.write_text(_ensure_html_document(html_text), encoding="utf-8")
-
         artifact_files = [str(html_path)]
         video_path = out_dir / "scene.mp4"
+        attempt = 2 if shared_context.get('_html_repair') is not None else 1
+        (out_dir/f'attempt-{attempt}.reply.txt').write_text(html_text, encoding='utf-8')
         try:
+            slots = json.loads(_strip_markdown_fences(html_text))
+            slots_path = out_dir/'slots.json'
+            slots_path.write_text(json.dumps(slots, ensure_ascii=False, indent=2), encoding='utf-8')
+            html_path.write_text(compose_shot(slots, shot), encoding='utf-8')
             render_html_to_video(out_dir, video_path)
             artifact_files.append(str(video_path))
-        except (WorkerExecutionError, subprocess.TimeoutExpired, FileNotFoundError) as exc:
-            artifact_files.append(f"html_video_render_skipped:{exc}")
+            visual_quality = inspect_video(video_path, key_times=[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS])
+            browser_report = video_path.with_suffix('.render.json')
+            browser = json.loads(browser_report.read_text(encoding='utf-8'))
+            if browser.get('errors') != [] or browser.get('chart_area_fraction',0) < .55:
+                raise WorkerExecutionError('swiss_browser_or_chart_area_failed')
+        except (RuntimeError, subprocess.SubprocessError, ValueError, FileNotFoundError) as exc:
+            (out_dir/f'attempt-{attempt}.failure.json').write_text(json.dumps({'failure':str(exc)}, ensure_ascii=False), encoding='utf-8')
+            if shared_context.get('_html_repair') is not None:
+                raise WorkerExecutionError(f"html_render_or_visual_quality_failed:{exc}") from exc
+            feedback = {'previous_slots':html_text,'failure':str(exc),
+                'instruction':'依据实际失败修复JSON插槽。保持旁白、时长、图形含义及固定母版；减少同屏文字，遵守cue/tws契约。'}
+            report = video_path.with_suffix('.visual-quality.json')
+            if report.is_file():
+                feedback['actual_frame_checks'] = json.loads(report.read_text(encoding='utf-8')).get('issues',[])
+            return self.render(plan=plan,segment=segment,task=task,session_id=session_id,
+                shared_context={**shared_context,'_html_repair':feedback},prompt_cache=prompt_cache)
+        artifact_files.extend(_quality_files(visual_quality))
+        artifact_files.extend([str(slots_path),str(browser_report)])
+        shot_record = {'shot_id':shot['shot_id'], 'html_path':str(html_path.resolve()),
+                       'slots_path':str(slots_path.resolve()), 'video_path':str(video_path.resolve()),
+                       'browser_report':str(browser_report.resolve()), 'visual_report':visual_quality['report_path'],
+                       'bindings':{str(Path(p).resolve()):sha(Path(p)) for p in artifact_files}}
 
         return WorkerRunResult(
             worker_role=task.owner_role,
@@ -366,6 +446,9 @@ class HtmlWorkerAdapter:
                 "title": segment.title,
                 "llm_generation": meta,
                 "has_video": video_path.exists(),
+                "attempts":2 if shared_context.get('_html_repair') is not None else 1,
+                "visual_quality": visual_quality,
+                "shot_record": shot_record,
             },
         )
 
@@ -388,9 +471,12 @@ class SvgWorkerAdapter:
         payload = {
             "project_id": plan.project_id,
             "project_title": plan.title,
+            "visual_references": visual_reference_context(),
+            "visual_master": shared_context.get('visual_master'),
             "audience": plan.source_bundle.audience,
             "style_refs": plan.source_bundle.style_refs,
             "style_guide": shared_context.get("style_guide"),
+            "narrative_contract": shared_context.get("narrative_contract"),
             "segment": segment.to_dict(),
             "task": task.to_dict(),
             "research_summary": shared_context.get("research_summary"),
@@ -476,13 +562,24 @@ class SvgWorkerAdapter:
         )
 
         svg_path.write_text(_ensure_svg_document(svg_text), encoding="utf-8")
+        duration = _storyboard_entry(shared_context,segment.id).get("duration_seconds",segment.estimated_seconds)
+        wrapper = ("<!doctype html><html><head><meta charset='utf-8'><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#F0EFEB}svg{width:100%;height:100%}</style></head><body>"
+                   + svg_path.read_text(encoding="utf-8")
+                   + "<script>const s=document.querySelector('svg');s.pauseAnimations();window.__timelines={svg:{duration:()=>"
+                   + str(float(duration)) + ",seek:t=>{s.setCurrentTime(t);document.getAnimations().forEach(a=>{a.pause();a.currentTime=t*1000})}}};</script></body></html>")
+        html_path = out_dir / "index.html"
+        html_path.write_text(wrapper,encoding="utf-8")
+        video_path = out_dir / "scene.mp4"
+        render_html_to_video(out_dir,video_path)
+        visual_quality = inspect_video(video_path)
         return WorkerRunResult(
             worker_role=task.owner_role,
             segment_id=segment.id,
             summary=f"SVG rendered: {segment.title}",
-            artifact_files=[str(svg_path)],
+            artifact_files=[str(svg_path),str(html_path),str(video_path)] + _quality_files(visual_quality),
             metadata={
                 "worker": "svg",
+                "visual_quality": visual_quality,
                 "segment_id": segment.id,
                 "title": segment.title,
                 "llm_generation": meta,
@@ -523,6 +620,9 @@ class ManimWorkerAdapter:
         return {
             "project_id": plan.project_id,
             "project_title": plan.title,
+            "visual_references": visual_reference_context(),
+            "visual_master": shared_context.get('visual_master'),
+            "narrative_contract": shared_context.get("narrative_contract"),
             "audience": plan.source_bundle.audience,
             "style_refs": plan.source_bundle.style_refs,
             "style_guide": shared_context.get("style_guide"),
@@ -688,25 +788,21 @@ class ManimWorkerAdapter:
                 output_scene.write_text(current_code, encoding="utf-8")
                 output_log.write_text(render_log, encoding="utf-8")
                 shutil.copyfile(source_mp4, output_mp4)
-                return WorkerRunResult(
-                    worker_role=task.owner_role,
-                    segment_id=segment.id,
-                    summary=f"Manim rendered: {segment.title}",
-                    artifact_files=[
-                        str(output_scene),
-                        str(output_mp4),
-                        str(output_log),
-                    ],
-                    metadata={
-                        "worker": "manim",
-                        "backend": self.backend,
-                        "segment_id": segment.id,
-                        "title": segment.title,
-                        "scene_class": scene_class,
-                        "llm_generation": last_meta,
-                        "attempts": attempt,
-                    },
-                )
+                try:
+                    visual_quality = inspect_video(output_mp4)
+                except (RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+                    success = False
+                    render_log = f"VISUAL_QUALITY_ERROR: {exc}; 修复实际帧文字负担、纸底色板与布局，不改旁白和数学含义。"
+                    attempt_log.write_text(render_log,encoding='utf-8')
+                    final_log = render_log
+                if success:
+                    return WorkerRunResult(
+                        worker_role=task.owner_role, segment_id=segment.id,
+                        summary=f"Manim rendered: {segment.title}",
+                        artifact_files=[str(output_scene),str(output_mp4),str(output_log)] + _quality_files(visual_quality),
+                        metadata={"worker":"manim","backend":self.backend,"segment_id":segment.id,
+                            "title":segment.title,"scene_class":scene_class,"llm_generation":last_meta,
+                            "attempts":attempt,"visual_quality":visual_quality})
 
             if attempt > self.max_repair_rounds:
                 raise WorkerExecutionError(
@@ -844,6 +940,9 @@ def render_html_to_video(html_dir: Path, output_path: Path, *, fps: int = 30) ->
     """
     from .bootstrap import repo_root
 
+    fps = int(os.environ.get('MANIMIND_RENDER_FPS',str(fps)))
+    if not 1 <= fps <= 60:
+        raise WorkerExecutionError('html_render_fps_out_of_range')
     node_bin = _find_tool("node", "MANIMIND_NODE_PATH") or "node"
     script = repo_root() / "scripts" / "html_to_video.js"
     if not script.exists():
@@ -857,13 +956,15 @@ def render_html_to_video(html_dir: Path, output_path: Path, *, fps: int = 30) ->
         str(output_path),
         "--fps", str(fps),
     ]
+    profile = json.loads((repo_root()/'configs/visual-style.json').read_text(encoding='utf-8'))
+    cmd.extend(['--width', str(profile['canvas']['width']), '--height', str(profile['canvas']['height'])])
     result = subprocess.run(
         cmd,
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=300,
+        timeout=int(os.environ.get('MANIMIND_HTML_RENDER_TIMEOUT','1200')),
     )
     if result.returncode != 0:
         raise WorkerExecutionError(

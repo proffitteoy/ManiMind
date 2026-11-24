@@ -225,6 +225,12 @@ $report = [ordered]@{
         target = $manimSkillTarget
         copied = $manimCopied
     }
+    # 固定生产skill不在本脚本的清空/同步目标中；升级按SOURCE.json手工白名单核对。
+    frozen_production_skills = [ordered]@{
+        swiss_source = "resources/skills/swiss-shot-demos/SOURCE.json"
+        swiss_skill_exists = (Test-Path -LiteralPath (Join-Path $Root "resources/skills/swiss-shot-demos/SKILL.md"))
+        swiss_template_exists = (Test-Path -LiteralPath (Join-Path $Root "resources/skills/swiss-shot-demos/assets/template.html"))
+    }
     timestamp = (Get-Date).ToString("s")
 }
 

@@ -99,6 +99,19 @@ def test_prompt_sections_are_cacheable() -> None:
     assert first == second
 
 
+def test_shared_cache_never_reuses_another_roles_identity_or_permissions():
+    plan = _demo_plan()
+    cache = PromptSectionCache()
+    planner = build_context_packet(plan, 'planner', PipelineStage.PLAN)
+    coordinator = build_context_packet(plan, 'coordinator', PipelineStage.PLAN)
+    cache.resolve(build_default_prompt_sections(planner))
+    rendered = '\n'.join(cache.resolve(build_default_prompt_sections(coordinator)))
+    assert '角色：coordinator（structured_write）' in rendered
+    assert '角色：planner' not in rendered
+    assert 'demo.narration.script' in rendered
+    assert '只读角色，无写入目标' not in rendered
+
+
 def test_context_packet_respects_consumer_roles() -> None:
     packet = build_context_packet(
         plan=_demo_plan(),

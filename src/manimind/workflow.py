@@ -389,7 +389,7 @@ def build_agent_profiles(
             id="reviewer",
             mode=AgentMode.VERIFY_ONLY,
             responsibility="只消费结构化产物并输出审核草案，不直接放行。",
-            allowed_stages=[PipelineStage.REVIEW],
+            allowed_stages=[PipelineStage.PLAN, PipelineStage.REVIEW],
             required_inputs=shared_inputs + worker_outputs + [f"{project_id}.review.evidence"],
             owned_outputs=[],
             output_contract="只能输出审核草案，最终放行由人工确认。",

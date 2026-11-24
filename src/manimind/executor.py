@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -220,6 +222,22 @@ def _coerce_list(value: Any) -> list[Any]:
     return [value]
 
 
+def _coordinator_outline(payload: dict[str, Any]) -> Any:
+    """Accept a rich storyboard envelope only when its prose is consistent."""
+    outline = payload.get('script_outline')
+    if isinstance(outline, dict):
+        master = payload.get('storyboard_master')
+        rows = master.get('segments') if isinstance(master, dict) else None
+        if isinstance(rows, list) and isinstance(outline.get('full_narration'), str):
+            joined = ''.join(str(row.get('narration') or row.get('narration_text') or '')
+                             for row in rows if isinstance(row, dict))
+            if re.sub(r'\s', '', joined) != re.sub(r'\s', '', outline['full_narration']):
+                raise ValueError('coordinator_conflicting_narrations')
+            return rows
+        return outline.get('segments')
+    return outline
+
+
 def _normalize_role_output(
     role_id: str,
     payload: dict[str, Any],
@@ -267,7 +285,7 @@ def _normalize_role_output(
     if role_id == "coordinator":
         normalized["script_outline"] = _normalize_storyboard_outline(
             plan,
-            payload.get("script_outline"),
+            _coordinator_outline(payload),
         )
         storyboard_master = payload.get("storyboard_master")
         handoff_notes = payload.get("handoff_notes")
@@ -339,17 +357,15 @@ def _normalize_storyboard_outline(
         if not isinstance(item, dict):
             item = {}
 
-        narration = item.get("narration")
-        if isinstance(narration, str) and narration.strip():
-            segment.narration = narration.strip()
+        narration = _coerce_str(item.get("narration") or item.get("narration_text"), default=segment.narration)
 
         formulas = _coerce_str_list(item.get("formulas"), limit=10)
-        if formulas:
-            segment.formulas = formulas
+        if not formulas:
+            formulas = segment.formulas
 
         motion_notes = _coerce_str_list(item.get("html_motion_notes"), limit=10)
-        if motion_notes:
-            segment.html_motion_notes = motion_notes
+        if not motion_notes:
+            motion_notes = segment.html_motion_notes
 
         worker_instructions = item.get("worker_instructions")
         if not isinstance(worker_instructions, dict):
@@ -360,14 +376,21 @@ def _normalize_storyboard_outline(
                 "segment_id": segment.id,
                 "title": segment.title,
                 "goal": segment.goal,
-                "narration": segment.narration,
+                "narration": narration,
                 "modality": segment.modality.value,
                 "estimated_seconds": _coerce_positive_int(
                     item.get("estimated_seconds"),
                     default=segment.estimated_seconds,
                 ),
-                "formulas": segment.formulas,
-                "html_motion_notes": segment.html_motion_notes,
+                "formulas": formulas,
+                "html_motion_notes": motion_notes,
+                "purpose": _coerce_str(item.get("purpose")),
+                "input_state": _coerce_str(item.get("input_state")),
+                "input_from": _coerce_str(item.get("input_from")),
+                "output_state": _coerce_str(item.get("output_state")),
+                "hook_sentence": _coerce_str(item.get("hook_sentence")),
+                "bridge_to_next": _coerce_str(item.get("bridge_to_next")),
+                "visual_beats": item.get("visual_beats") if isinstance(item.get("visual_beats"), list) else [],
                 "scene_beats": _coerce_str_list(item.get("scene_beats"), limit=10),
                 "worker_instructions": {
                     "html": str(worker_instructions.get("html") or "").strip(),
@@ -524,9 +547,9 @@ def _load_plan_context(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     storyboard_payload = _require_output_payload(
         plan, session_id, f"{plan.project_id}.storyboard.master"
     )
-    handoff_payload = _require_output_payload(
+    handoff_payload = _read_output_payload(
         plan, session_id, f"{plan.project_id}.session.handoff"
-    )
+    ) or {}
     storyboard_outline = narration_payload.get("script_outline")
     if not isinstance(storyboard_outline, list):
         storyboard_outline = []
@@ -541,6 +564,30 @@ def _load_plan_context(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     storyboard_master = storyboard_payload.get("storyboard_master")
     if not isinstance(storyboard_master, dict):
         storyboard_master = {}
+    timing_path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
+    if timing_path.exists():
+        timing = json.loads(timing_path.read_text(encoding="utf-8"))
+        measurements = timing.get("segments", {})
+        for entry in storyboard_outline:
+            if not isinstance(entry, dict) or entry.get("segment_id") not in measurements:
+                continue
+            seg_id = entry["segment_id"]
+            measured = measurements[seg_id]
+            duration = measured.get("duration_seconds")
+            if (isinstance(duration, bool) or not isinstance(duration, (int, float))
+                    or not math.isfinite(duration) or duration <= 0):
+                raise ValueError(f"invalid_audio_duration:{seg_id}")
+            entry.update(duration_seconds=duration, estimated_seconds=math.ceil(duration),
+                         audio_path=measured.get("audio_path"), timing_source="measured_audio")
+            note = handoff_notes.get(seg_id)
+            if not isinstance(note, dict):
+                note = {}
+            handoff_notes[seg_id] = {**note, "duration_seconds": duration,
+                                    "audio_path": measured.get("audio_path")}
+        for priority in planner_brief.get("segment_priorities", []):
+            if isinstance(priority, dict) and priority.get("segment_id") in measurements:
+                duration = measurements[priority["segment_id"]]["duration_seconds"]
+                priority.update(estimated_seconds=math.ceil(duration), duration_seconds=duration)
     return {
         "storyboard_outline": [item for item in storyboard_outline if isinstance(item, dict)],
         "planner_brief": planner_brief,
@@ -741,6 +788,19 @@ def _call_json_role(
             instructions=bundle.system_prompt,
             prompt=bundle.user_prompt,
         )
+        if stage == PipelineStage.PLAN and recipe.name in {
+                'continuous-script', 'coordinator-storyboard', 'humanizer-editorial', 'script-preflight', 'script-repair', 'approved-visual-plan'}:
+            candidate_dir = Path(plan.runtime_layout.session_context_root) / sanitize_identifier(session_id) / 'script-preparation'
+            candidate_dir.mkdir(parents=True, exist_ok=True)
+            (candidate_dir / f'{sanitize_identifier(trace_id)}.json').write_text(
+                json.dumps({'recipe': recipe.name, 'role_id': role_id, 'response': parsed},
+                           ensure_ascii=False, indent=2), encoding='utf-8')
+            if recipe.name in {'coordinator-storyboard', 'humanizer-editorial', 'script-repair', 'approved-visual-plan'}:
+                rows = _coordinator_outline(parsed) if isinstance(parsed, dict) else None
+                if (not isinstance(rows, list)
+                        or [row.get('segment_id') for row in rows if isinstance(row, dict)] != [s.id for s in plan.segments]
+                        or any(not (row.get('narration') or row.get('narration_text')) for row in rows)):
+                    raise ValueError('coordinator_segment_coverage_invalid:preserve_input_segment_id')
         if isinstance(parsed, dict):
             parsed = _normalize_role_output(role_id, parsed, plan)
         schema_error = validate_role_output(role_id, parsed)
@@ -804,12 +864,16 @@ def _call_json_role(
 def _document_payloads(docs: list[Any]) -> list[dict[str, Any]]:
     payloads: list[dict[str, Any]] = []
     for item in docs:
+        text = getattr(item, "text", "") or ""
+        excerpt = text[:200000]
         payloads.append(
             {
                 "path": getattr(item, "path", ""),
                 "kind": getattr(item, "kind", ""),
                 "warning": getattr(item, "warning", None),
-                "excerpt": (getattr(item, "text", "") or "")[:4000],
+                "excerpt": excerpt,
+                "source_chars": len(text),
+                "excerpt_truncated": len(excerpt) < len(text),
             }
         )
     return payloads
@@ -869,8 +933,7 @@ def _synthesize_and_build_timing(
     try:
         adapter = build_tts_adapter(tts_provider)
     except (ValueError, RuntimeError) as exc:
-        _log_progress(session_id, "tts", f"adapter_unavailable: {exc}")
-        return {}
+        raise RuntimeError(f"tts_adapter_unavailable:{exc}") from exc
 
     output_dir = Path(plan.runtime_layout.output_dir) / "audio"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -881,7 +944,7 @@ def _synthesize_and_build_timing(
 
     for entry in storyboard_outline:
         seg_id = entry.get("segment_id", "")
-        narration_text = entry.get("narration_text", "")
+        narration_text = entry.get("narration") or entry.get("narration_text", "")
         if not narration_text and seg_id in handoff_notes:
             narration_text = handoff_notes[seg_id].get("narration_text", "")
         if not narration_text:
@@ -899,11 +962,10 @@ def _synthesize_and_build_timing(
             result_path = adapter.synthesize(job)
             duration = _get_audio_duration(Path(result_path))
         except Exception as exc:
-            if tts_provider.strip().lower() == "remote_speech":
-                raise RuntimeError(f"remote_tts_failed:{type(exc).__name__}") from exc
-            _log_progress(session_id, "tts", f"segment={seg_id} failed: {exc}")
-            duration = entry.get("estimated_seconds", 20)
-            result_path = str(audio_path)
+            if tts_provider.strip().lower() in {"remote_speech", "elevenlabs", "pocket_tts"}:
+                label = "pocket_tts_failed" if tts_provider.strip().lower() == "pocket_tts" else "remote_tts_failed"
+                raise RuntimeError(f"{label}:{type(exc).__name__}") from exc
+            raise RuntimeError(f"tts_failed:{seg_id}:{type(exc).__name__}") from exc
 
         segments_timing[seg_id] = {
             "audio_path": result_path,
@@ -911,10 +973,23 @@ def _synthesize_and_build_timing(
         }
         _log_progress(session_id, "tts", f"segment={seg_id} duration={duration:.1f}s")
 
+    from .audio_quality import check_production_audio
+    reference_value = (os.environ.get("MANIMIND_POCKET_CALIBRATION_AUDIO") or os.environ.get("MANIMIND_POCKET_REFERENCE_AUDIO", "")) if tts_provider == "pocket_tts" else ""
+    quality = check_production_audio(segments_timing, storyboard_outline,
+                                     reference=Path(reference_value) if reference_value else None)
+    from .bootstrap import sanitize_identifier
+    quality_path = Path(plan.runtime_layout.session_context_root) / sanitize_identifier(session_id) / "artifacts" / "audio-quality.json"
+    quality_path.parent.mkdir(parents=True, exist_ok=True)
+    quality_path.write_text(json.dumps({"writer":"audio analysis", "consumer_roles":["lead","reviewer"],
+        "scope":"short_term", "lifecycle":"current script, WAVs and speech policy",
+        "invalidation":"script, voice, model, waveform or policy changes", **quality},ensure_ascii=False,indent=2),encoding="utf-8")
+    if quality["status"] != "pass":
+        raise RuntimeError(f"audio_quality_failed:{quality_path}")
     timing_manifest = {
         "generated_at": datetime.now().isoformat(),
         "tts_provider": tts_provider,
         "segments": segments_timing,
+        "audio_quality": quality,
     }
 
     manifest_path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
@@ -928,9 +1003,16 @@ def _synthesize_and_build_timing(
 
 
 def _get_audio_duration(audio_path: Path) -> float:
-    """获取音频文件时长（秒）。优先用 ffprobe，降级用文件大小估算。"""
+    """获取音频时长；WAV 读取实际采样数，其他格式优先使用 ffprobe。"""
     if not audio_path.exists():
         return 20.0
+    import wave
+
+    try:
+        with wave.open(str(audio_path), "rb") as audio:
+            return audio.getnframes() / audio.getframerate()
+    except (wave.Error, EOFError):
+        pass
     try:
         import subprocess
 
@@ -1083,6 +1165,7 @@ def run_summarize_stage(
         "style_refs": plan.source_bundle.style_refs,
         "segments": [segment.to_dict() for segment in plan.segments],
         "source_excerpt": source_excerpt,
+        "documents": _document_payloads(docs),
         "explorer_findings": {
             "document_findings": document_findings,
             "formula_candidates": explorer_formulas,
@@ -1207,13 +1290,146 @@ def run_summarize_stage(
     }
 
 
+def replan_approved_visuals(*, plan: ProjectPlan, session_id: str, cfg: LLMRuntimeConfig,
+                          prompt_cache: PromptSectionCache, visual_feedback: dict | None = None,
+                          attempt: int = 0) -> dict[str, Any]:
+    """Recheck new visual beats while preserving the user's accepted prose."""
+    from .production_quality import (PRODUCTION_VERSION, fingerprint, script_content, source_fingerprint,
+        policy_fingerprint, validate_script, require_script_audit)
+    from .prompt_system import approved_visual_recipe, visual_reference_context, script_audit_recipe
+    script = _require_output_payload(plan, session_id, f'{plan.project_id}.narration.script')
+    original = script_content(script['script_outline'], script['narrative_contract'])
+    quality = script.get('production_quality', {})
+    if quality.get('version') != PRODUCTION_VERSION or quality.get('script_sha256') != fingerprint(original):
+        raise ValueError('prepared_script_receipt_required')
+    if quality.get('source_sha256') != source_fingerprint(plan):
+        raise ValueError('approved_script_sources_changed')
+    require_script_audit(quality['final_audit']['audit'], original, phase='previous_preparation')
+    source_sha, policy_sha = source_fingerprint(plan), policy_fingerprint()
+    prose_lock = fingerprint([(row['segment_id'],row['narration'],row['formulas']) for row in original['segments']])
+    feedback_path = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'artifacts/visual-plan-feedback.json'
+    if visual_feedback is None and feedback_path.is_file():
+        feedback = json.loads(feedback_path.read_text(encoding='utf-8'))
+        if feedback.get('source_sha256') == source_sha and feedback.get('prose_lock_sha256') == prose_lock:
+            visual_feedback = feedback.get('audit')
+    planning_candidate = json.loads(json.dumps(original))
+    for row in planning_candidate['segments']:
+        row['estimated_seconds'] = math.ceil(len(re.sub(r'\s','',row['narration']))/4.5)+3
+    context = _load_summarize_context(plan, session_id)
+    revised, meta = _call_json_role(cfg=cfg, plan=plan, session_id=session_id, role_id='coordinator',
+        stage=PipelineStage.PLAN, task_id='plan.storyboard', recipe=approved_visual_recipe(),
+        payload={'candidate':planning_candidate, 'visual_references':visual_reference_context(),
+                 'previous_visual_audit':visual_feedback, 'narration_user_accepted':True,
+                 'timing_status':'pending_audio; estimates are conservative, actual WAV controls rendering',
+                 'research_summary':context['research_summary']}, prompt_cache=prompt_cache)
+    outline = _normalize_storyboard_outline(plan, revised.get('script_outline'))
+    for row, planned in zip(outline, planning_candidate['segments']):
+        row['estimated_seconds'] = planned['estimated_seconds']
+    if any(a['narration'] != b['narration'] or a['formulas'] != b['formulas']
+           for a,b in zip(script['script_outline'], outline)):
+        raise ValueError('visual_replan_changed_accepted_script')
+    narrative = script['narrative_contract']
+    issues = validate_script(outline, narrative)
+    if issues:
+        raise ValueError('visual_replan_contract_failed:'+json.dumps(issues, ensure_ascii=False))
+    candidate = script_content(outline, narrative)
+    audit, _ = _call_json_role(cfg=cfg, plan=plan, session_id=session_id, role_id='reviewer',
+        stage=PipelineStage.PLAN, task_id='plan.storyboard', recipe=script_audit_recipe(),
+        payload={'candidate':candidate, 'candidate_sha256':fingerprint(candidate),
+                 'narration_user_accepted':True,'timing_status':'pending_audio; actual WAV controls rendering',
+                 'documents':_document_payloads(_load_sources(plan)['docs']),
+                 'formula_catalog':context['formula_catalog']}, prompt_cache=prompt_cache)
+    try:
+        receipt = require_script_audit(audit, candidate, phase='approved_text_visual_recheck')
+    except ValueError:
+        feedback_path.parent.mkdir(parents=True,exist_ok=True)
+        feedback_path.write_text(json.dumps({'source_sha256':source_sha,'prose_lock_sha256':prose_lock,
+            'audit':audit},ensure_ascii=False,indent=2),encoding='utf-8')
+        if attempt == 0:
+            return replan_approved_visuals(plan=plan,session_id=session_id,cfg=cfg,prompt_cache=prompt_cache,
+                                          visual_feedback=audit,attempt=1)
+        raise
+    if source_sha != source_fingerprint(plan) or policy_sha != policy_fingerprint():
+        raise ValueError('inputs_changed_during_visual_replan')
+    # No editorial pass: the same recheck covers the unchanged, accepted prose.
+    quality = {**quality, 'script_sha256':fingerprint(candidate), 'source_sha256':source_sha,
+        'policy_sha256':policy_sha, 'mathematical_audit':receipt, 'final_audit':receipt,
+        'mode':'accepted_prose_visual_recheck', 'accepted_prose_sha256':fingerprint(
+            [(row['segment_id'],row['narration'],row['formulas']) for row in outline])}
+    script.update(script_outline=outline, production_quality=quality, llm_generation=meta)
+    _write_role_output(plan=plan, session_id=session_id, role_id='coordinator',
+                       key=f'{plan.project_id}.narration.script', payload=script)
+    master = {**script, 'storyboard_master':revised.get('storyboard_master', {}),
+              'handoff_notes':revised.get('handoff_notes', {})}
+    _write_role_output(plan=plan, session_id=session_id, role_id='coordinator',
+                       key=f'{plan.project_id}.storyboard.master', payload=master)
+    return {'script_prepared':True, 'audio_pending':True, 'accepted_prose_preserved':True}
+
+
+def resume_prepared_audio(*, plan: ProjectPlan, session_id: str, cfg: LLMRuntimeConfig) -> dict[str, Any]:
+    """Generate audio from the exact reviewed script without another rewrite."""
+    from .production_quality import (require_preproduction, fingerprint, script_content, source_fingerprint,
+        policy_fingerprint, require_script_audit, validate_script)
+    script = _require_output_payload(plan, session_id, f'{plan.project_id}.narration.script')
+    try:
+        require_preproduction(script, plan)
+    except ValueError as exc:
+        if str(exc) != 'production_policy_changed:rerun_plan':
+            raise
+        from .prompt_system import script_audit_recipe
+        candidate = script_content(script['script_outline'],script['narrative_contract'])
+        quality = script['production_quality']
+        if quality.get('source_sha256') != source_fingerprint(plan) or validate_script(candidate['segments'],candidate['narrative_contract']):
+            raise ValueError('prepared_script_sources_or_contract_changed') from exc
+        require_script_audit(quality['final_audit']['audit'],candidate,phase='previous_preparation')
+        policy_sha = policy_fingerprint()
+        audit, _ = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,role_id='reviewer',stage=PipelineStage.PLAN,
+            task_id='plan.storyboard',recipe=script_audit_recipe(),payload={'candidate':candidate,
+                'candidate_sha256':fingerprint(candidate),'narration_user_accepted':True,'timing_status':'pending_audio',
+                'documents':_document_payloads(_load_sources(plan)['docs'])},prompt_cache=PromptSectionCache())
+        receipt = require_script_audit(audit,candidate,phase='accepted_text_policy_recheck')
+        if policy_sha != policy_fingerprint():
+            raise ValueError('policy_changed_during_recheck')
+        script['production_quality']={**quality,'policy_sha256':policy_sha,'mathematical_audit':receipt,
+                                      'final_audit':receipt,'mode':'accepted_text_policy_recheck'}
+        _write_role_output(plan=plan,session_id=session_id,role_id='coordinator',
+                           key=f'{plan.project_id}.narration.script',payload=script)
+        require_preproduction(script,plan)
+    storyboard = _require_output_payload(plan, session_id, f'{plan.project_id}.storyboard.master')
+    outline = script['script_outline']
+    timing = _synthesize_and_build_timing(plan=plan, session_id=session_id,
+        storyboard_outline=outline, handoff_notes=storyboard.get('handoff_notes', {}), cfg=cfg)
+    timing['script_sha256'] = fingerprint(script_content(outline, script['narrative_contract']))
+    path = Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
+    path.write_text(json.dumps(timing, ensure_ascii=False, indent=2), encoding='utf-8')
+    current = _require_output_payload(plan, session_id, f'{plan.project_id}.narration.script')
+    require_preproduction(current, plan)
+    if fingerprint(script_content(current['script_outline'], current['narrative_contract'])) != timing['script_sha256']:
+        raise ValueError('script_changed_during_audio')
+    _complete_task(plan, session_id, 'plan.storyboard', 'coordinator')
+    return {'reused_prepared_script': True, 'timing_manifest': str(path)}
+
+
 def run_plan_stage(
     *,
     plan: ProjectPlan,
     session_id: str,
     cfg: LLMRuntimeConfig,
     prompt_cache: PromptSectionCache,
+    synthesize_audio: bool = True,
+    script_draft: str | None = None,
+    use_prepared_script: bool = False,
 ) -> dict[str, Any]:
+    if use_prepared_script:
+        if script_draft or not synthesize_audio:
+            raise ValueError('prepared_script_requires_audio_without_draft')
+        return resume_prepared_audio(plan=plan, session_id=session_id, cfg=cfg)
+    draft = json.loads(Path(script_draft).read_text(encoding='utf-8-sig')) if script_draft else None
+    if draft is not None and (not isinstance(draft, dict) or draft.get('project_id') != plan.project_id
+            or not isinstance(draft.get('planner_brief'), dict)
+            or not isinstance(draft.get('narrative_contract'), dict)
+            or [row.get('segment_id') for row in draft.get('script_outline', [])] != [s.id for s in plan.segments]):
+        raise ValueError('invalid_unreviewed_script_draft')
     summarize_context = _load_summarize_context(plan, session_id)
     research_summary = summarize_context["research_summary"]
     glossary_terms = summarize_context["glossary_terms"]
@@ -1237,7 +1453,7 @@ def run_plan_stage(
             "source_highlights": source_highlights,
         },
     }
-    planner_outputs, planner_meta = _call_json_role(
+    planner_outputs, planner_meta = (draft['planner_brief'], {'source':'unreviewed_script_draft'}) if draft else _call_json_role(
         cfg=cfg,
         plan=plan,
         session_id=session_id,
@@ -1297,21 +1513,119 @@ def run_plan_stage(
         "source_highlights": source_highlights,
         "seed_storyboard_outline": _default_storyboard_outline(plan),
     }
-    coordinator_outputs, coordinator_meta = _call_json_role(
-        cfg=cfg,
-        plan=plan,
-        session_id=session_id,
-        role_id="coordinator",
-        stage=PipelineStage.PLAN,
-        task_id="plan.storyboard",
-        recipe=coordinator_recipe(),
-        payload=coordinator_payload,
+    from .prompt_system import continuous_script_recipe, humanizer_edit_recipe, script_audit_recipe, script_repair_recipe
+    from .production_quality import (PRODUCTION_VERSION, fingerprint, script_content, policy_fingerprint, source_fingerprint,
+                                     validate_script, require_script_audit)
+    source_sha, policy_sha = source_fingerprint(plan),policy_fingerprint()
+    source_documents = _document_payloads(_load_sources(plan)["docs"])
+    treatment, _ = ({'full_narration':'\n\n'.join(row['narration'] for row in draft['script_outline']),
+                      'narrative_contract':draft['narrative_contract']}, {}) if draft else _call_json_role(
+        cfg=cfg, plan=plan, session_id=session_id, role_id="coordinator",
+        stage=PipelineStage.PLAN, task_id="plan.storyboard", recipe=continuous_script_recipe(),
+        payload={**coordinator_payload, "documents": source_documents}, prompt_cache=prompt_cache,
+    )
+    continuous = treatment.get("full_narration")
+    narrative = treatment.get("narrative_contract")
+    if not isinstance(continuous, str) or not continuous.strip() or not isinstance(narrative, dict):
+        raise ValueError("continuous_script_required")
+    coordinator_payload.update(continuous_script=continuous, narrative_contract=narrative)
+    for attempt in range(2):
+        coordinator_outputs, coordinator_meta = (draft, {'source':'unreviewed_script_draft'}) if draft and attempt == 0 else _call_json_role(
+            cfg=cfg, plan=plan, session_id=session_id, role_id="coordinator",
+            stage=PipelineStage.PLAN, task_id="plan.storyboard", recipe=coordinator_recipe(),
+            payload=coordinator_payload, prompt_cache=prompt_cache,
+        )
+        storyboard_outline = _normalize_storyboard_outline(plan, coordinator_outputs.get("script_outline"))
+        issues = validate_script(storyboard_outline, narrative)
+        if re.sub(r"\s", "", "".join(s["narration"] for s in storyboard_outline)) != re.sub(r"\s", "", continuous):
+            issues.append({'reason':'storyboard_changed_continuous_script'})
+        if not issues:
+            break
+        if attempt == 1:
+            raise ValueError("script_contract_failed:" + json.dumps(issues, ensure_ascii=False))
+        coordinator_payload.update(previous_candidate=coordinator_outputs, contract_issues=issues,
+            repair_instruction='只修复列出的契约错误；逐字切分原通稿；input_from填前一段原始segment_id；不改写旁白。')
+    baseline = script_content(storyboard_outline, narrative)
+    repair_requested = isinstance((draft or {}).get('revision_request'), dict)
+    if repair_requested:
+        repaired, _ = _call_json_role(
+            cfg=cfg, plan=plan, session_id=session_id, role_id='coordinator', stage=PipelineStage.PLAN,
+            task_id='plan.storyboard', recipe=script_repair_recipe(),
+            payload={'candidate':baseline, 'audit':draft['revision_request'], 'documents':source_documents,
+                     'research_summary':research_summary, 'formula_catalog':formula_catalog}, prompt_cache=prompt_cache,
+        )
+        storyboard_outline = _normalize_storyboard_outline(plan, repaired.get('script_outline'))
+        narrative = repaired.get('narrative_contract', narrative)
+        issues = validate_script(storyboard_outline, narrative)
+        if issues:
+            raise ValueError('repaired_script_contract_failed:'+json.dumps(issues, ensure_ascii=False))
+        baseline = script_content(storyboard_outline, narrative)
+        coordinator_outputs.update(repaired)
+    for attempt in range(1 if repair_requested else 2):
+        audit_input = {"candidate": baseline, "candidate_sha256": fingerprint(baseline),
+                       "documents": source_documents, "research_summary": research_summary,
+                       "formula_catalog": formula_catalog}
+        math_audit, _ = _call_json_role(
+            cfg=cfg, plan=plan, session_id=session_id, role_id="reviewer", stage=PipelineStage.PLAN,
+            task_id="plan.storyboard", recipe=script_audit_recipe(), payload=audit_input, prompt_cache=prompt_cache,
+        )
+        try:
+            math_receipt = require_script_audit(math_audit, baseline, phase="mathematical_audit")
+            break
+        except ValueError as exc:
+            if attempt == 1 or repair_requested:
+                raise
+            repaired, _ = _call_json_role(
+                cfg=cfg, plan=plan, session_id=session_id, role_id='coordinator', stage=PipelineStage.PLAN,
+                task_id='plan.storyboard', recipe=script_repair_recipe(),
+                payload={**audit_input, 'audit':math_audit, 'failure':str(exc)}, prompt_cache=prompt_cache,
+            )
+            storyboard_outline = _normalize_storyboard_outline(plan, repaired.get('script_outline'))
+            narrative = repaired.get('narrative_contract', narrative)
+            issues = validate_script(storyboard_outline, narrative)
+            if issues:
+                raise ValueError('repaired_script_contract_failed:'+json.dumps(issues, ensure_ascii=False))
+            baseline = script_content(storyboard_outline, narrative)
+            coordinator_outputs.update(repaired)
+    coordinator_payload.update(continuous_script='\n\n'.join(row['narration'] for row in storyboard_outline),
+                               narrative_contract=narrative)
+    edited, editor_meta = _call_json_role(
+        cfg=cfg, plan=plan, session_id=session_id, role_id="coordinator", stage=PipelineStage.PLAN,
+        task_id="plan.storyboard", recipe=humanizer_edit_recipe(),
+        payload={**coordinator_payload, "candidate": baseline, "mathematical_audit": math_receipt,
+                 "instruction": "整片通读后编辑；语义切分可以保留，禁止逐段重复启动主题。"},
         prompt_cache=prompt_cache,
     )
-    storyboard_outline = _normalize_storyboard_outline(
-        plan,
-        coordinator_outputs.get("script_outline"),
+    edited_outline = _normalize_storyboard_outline(plan, edited.get("script_outline"))
+    edited_narrative = edited.get("narrative_contract", narrative)
+    if not isinstance(edited_narrative, dict):
+        raise ValueError("edited_narrative_contract_invalid")
+    if [s['formulas'] for s in edited_outline] != [s['formulas'] for s in storyboard_outline]:
+        raise ValueError("humanizer_changed_protected_formulas")
+    issues = validate_script(edited_outline, edited_narrative)
+    if issues:
+        raise ValueError("edited_script_contract_failed:" + json.dumps(issues, ensure_ascii=False))
+    candidate = script_content(edited_outline, edited_narrative)
+    final_audit, _ = _call_json_role(
+        cfg=cfg, plan=plan, session_id=session_id, role_id="reviewer", stage=PipelineStage.PLAN,
+        task_id="plan.storyboard", recipe=script_audit_recipe(),
+        payload={**audit_input, "candidate": candidate, "candidate_sha256": fingerprint(candidate),
+                 "baseline": baseline, "mathematical_audit": math_receipt}, prompt_cache=prompt_cache,
     )
+    final_receipt = require_script_audit(final_audit, candidate, phase="final_audit")
+    if source_sha != source_fingerprint(plan) or policy_sha != policy_fingerprint():
+        raise ValueError('inputs_changed_during_script_preparation')
+    production_quality = {"version": PRODUCTION_VERSION, "script_sha256": fingerprint(candidate),
+                          "policy_sha256": policy_sha,
+                          "source_sha256": source_sha,
+                          "mathematical_audit": math_receipt, "final_audit": final_receipt,
+                          "humanizer_revision": "0f5d7399f7bb8c136bed573b851e47f352dec6fa"}
+    storyboard_outline, narrative = edited_outline, edited_narrative
+    coordinator_meta = editor_meta
+    # Narrative and visual plan come from one final edited version.
+    for key in ("storyboard_master", "handoff_notes"):
+        if isinstance(edited.get(key), dict) and edited[key]:
+            coordinator_outputs[key] = edited[key]
     handoff_notes = coordinator_outputs.get("handoff_notes")
     if not isinstance(handoff_notes, dict):
         handoff_notes = {}
@@ -1329,6 +1643,8 @@ def run_plan_stage(
             "task_id": "plan.storyboard",
             "output_key": f"{plan.project_id}.narration.script",
             "script_outline": storyboard_outline,
+            "narrative_contract": narrative,
+            "production_quality": production_quality,
             "style": style_guide,
             "planner_brief": planner_brief,
             "llm_generation": coordinator_meta,
@@ -1344,6 +1660,8 @@ def run_plan_stage(
             "task_id": "plan.storyboard",
             "output_key": f"{plan.project_id}.storyboard.master",
             "script_outline": storyboard_outline,
+            "narrative_contract": narrative,
+            "production_quality": production_quality,
             "storyboard_master": storyboard_master,
             "handoff_notes": handoff_notes,
             "planner_brief": planner_brief,
@@ -1364,8 +1682,9 @@ def run_plan_stage(
             "llm_generation": coordinator_meta,
         },
     )
-    _complete_task(plan, session_id, "plan.storyboard", "coordinator")
-
+    if not synthesize_audio:
+        return {"script_prepared":True,"audio_pending":True,
+                "script_sha256":production_quality["script_sha256"],"narrative_contract":narrative}
     timing_manifest = _synthesize_and_build_timing(
         plan=plan,
         session_id=session_id,
@@ -1373,10 +1692,14 @@ def run_plan_stage(
         handoff_notes=handoff_notes,
         cfg=cfg,
     )
+    timing_manifest["script_sha256"] = production_quality["script_sha256"]
+    timing_path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
+    timing_path.write_text(json.dumps(timing_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     if timing_manifest:
         for seg_id, seg_timing in timing_manifest.get("segments", {}).items():
             if seg_id in handoff_notes:
                 handoff_notes[seg_id]["duration_seconds"] = seg_timing["duration_seconds"]
+    _complete_task(plan, session_id, "plan.storyboard", "coordinator")
     return {
         "planner_brief": planner_brief,
         "storyboard_outline": storyboard_outline,
@@ -1390,6 +1713,10 @@ def run_dispatch_stage(
     session_id: str,
     segment_id: str | None = None,
 ) -> dict[str, Any]:
+    from .production_quality import require_preproduction,require_audio_timing
+    script_payload = _require_output_payload(plan, session_id, f"{plan.project_id}.narration.script")
+    require_preproduction(script_payload,plan)
+    require_audio_timing(plan,script_payload)
     summarize_context = _load_summarize_context(plan, session_id)
     plan_context = _load_plan_context(plan, session_id)
     planner_brief = plan_context["planner_brief"]
@@ -1403,7 +1730,37 @@ def run_dispatch_stage(
         "planner_brief": planner_brief,
         "storyboard_outline": storyboard_outline,
         "handoff_notes": handoff_notes,
+        "narrative_contract": script_payload["narrative_contract"],
+        "visual_master": plan_context.get('storyboard_master'),
     }
+
+    # 实测声音之后的第0步，仍由协调角色规划；不回写或编辑已认可稿件。
+    from .swiss_production import validate_shot_plan, write_index
+    from .prompt_system import swiss_shot_plan_recipe, visual_reference_context
+    html_entries = [row for row in storyboard_outline
+                    if (not segment_id or row['segment_id'] == segment_id)
+                    and _planned_primary_worker_path(planner_brief, row['segment_id']) != 'manim'
+                    and _planned_primary_worker_path(planner_brief, row['segment_id']) != 'svg'
+                    and any(t.owner_role == 'html_worker' and _segment_id_from_task(t) == row['segment_id']
+                            for t in plan.execution_tasks if t.stage == PipelineStage.DISPATCH)]
+    if html_entries:
+        shot_payload = {'entries':html_entries, 'visual_references':visual_reference_context(),
+                        'narrative_contract':script_payload['narrative_contract']}
+        for attempt in range(2):
+            shot_reply, _ = _call_json_role(cfg=load_llm_runtime_config(), plan=plan, session_id=session_id,
+                role_id='coordinator', stage=PipelineStage.PLAN, task_id='plan.storyboard',
+                recipe=swiss_shot_plan_recipe(), payload=shot_payload, prompt_cache=PromptSectionCache())
+            diagnostic = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'artifacts'/'swiss-shot-plan.json'
+            diagnostic.parent.mkdir(parents=True, exist_ok=True)
+            diagnostic.write_text(json.dumps(shot_reply, ensure_ascii=False, indent=2), encoding='utf-8')
+            try:
+                validate_shot_plan(shot_reply.get('swiss_shots'), html_entries)
+                break
+            except ValueError as exc:
+                if attempt:
+                    raise
+                shot_payload.update(previous_candidate=shot_reply, failure=str(exc))
+        shared_context['swiss_shots'] = shot_reply['swiss_shots']
 
     render_tasks = [
         task
@@ -1416,11 +1773,17 @@ def run_dispatch_stage(
         ]
     render_evidence: list[dict[str, Any]] = []
     runnable_entries: list[dict[str, Any]] = []
+    failure_by_task_id: dict[str, str] = {}
 
     for task in render_tasks:
         worker_role = task.owner_role
         seg_id = _segment_id_from_task(task)
         segment = _segment_by_id(plan, seg_id)
+        storyboard_entry = next((item for item in storyboard_outline if item.get("segment_id") == seg_id), {})
+        segment = replace(segment, narration=storyboard_entry.get("narration", segment.narration),
+                          estimated_seconds=storyboard_entry.get("estimated_seconds", segment.estimated_seconds),
+                          formulas=storyboard_entry.get("formulas", segment.formulas),
+                          html_motion_notes=storyboard_entry.get("html_motion_notes", segment.html_motion_notes))
         planned_worker_path = _planned_primary_worker_path(planner_brief, segment.id)
         worker_kind = _worker_kind_from_role(worker_role)
         if planned_worker_path in {"html", "manim", "svg"} and worker_kind != planned_worker_path:
@@ -1478,7 +1841,6 @@ def run_dispatch_stage(
                 payload={"progress_label": "start_render"},
             )
         success_by_task_id: dict[str, Any] = {}
-        failure_by_task_id: dict[str, str] = {}
         with ThreadPoolExecutor(max_workers=dispatch_workers) as pool:
             future_to_entry = {
                 pool.submit(
@@ -1579,16 +1941,21 @@ def run_dispatch_stage(
                     "metadata": render_result.metadata,
                 }
             )
-        for entry in runnable_entries:
-            task = entry["task"]
-            if task.id in failure_by_task_id:
-                raise RuntimeError(f"render_failed:{task.id}:{failure_by_task_id[task.id]}")
-
     if segment_id:
         previous = _read_output_payload(plan, session_id, f"{plan.project_id}.review.evidence") or {}
         replaced = {task.id for task in render_tasks}
         render_evidence = [item for item in previous.get("render_evidence", [])
                            if isinstance(item, dict) and item.get("task_id") not in replaced] + render_evidence
+    index = write_index(Path(plan.runtime_layout.output_dir), render_evidence)
+    if index:
+        for entry in render_evidence:
+            if entry.get('metadata', {}).get('swiss_production'):
+                entry['artifact_files'] = list(dict.fromkeys([*entry['artifact_files'], str(index)]))
+                for record_path in entry['output_records']:
+                    record = json.loads(Path(record_path).read_text(encoding='utf-8'))
+                    record['artifact_files'] = entry['artifact_files']
+                    write_output_key(plan, session_id, record['output_key'], record)
+                break
     review_evidence_path = _write_role_output(
         plan=plan,
         session_id=session_id,
@@ -1602,11 +1969,73 @@ def run_dispatch_stage(
             "storyboard_outline": storyboard_outline,
         },
     )
+    for task_id, reason in failure_by_task_id.items():
+        raise RuntimeError(f"render_failed:{task_id}:{reason}")
     return {
         "render_evidence": render_evidence,
         "rendered_tasks": [task.id for task in render_tasks],
         "review_evidence": str(review_evidence_path),
     }
+
+
+def _review_render_evidence(evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep every OCR text state without duplicating per-word boxes per second."""
+    import hashlib
+    result = []
+    for entry in evidence:
+        metadata = dict(entry.get('metadata', {}))
+        quality = dict(metadata.get('visual_quality', {}))
+        samples = quality.pop('samples', [])
+        if samples:
+            timeline = []
+            for sample in samples:
+                value = '\n'.join(line['text'] for line in sample.get('lines', []))
+                if timeline and timeline[-1]['text'] == value:
+                    timeline[-1]['end_seconds'] = sample.get('time_seconds')
+                    timeline[-1]['sample_count'] += 1
+                else:
+                    timeline.append({'start_seconds':sample.get('time_seconds'),
+                        'end_seconds':sample.get('time_seconds'),'sample_count':1,'text':value})
+            worst = max(range(len(samples)), key=lambda i:samples[i].get('text_units', 0))
+            representatives = sorted({0, len(samples)//2, len(samples)-1, worst})
+            quality.update(sample_count=len(samples), ocr_text_timeline=timeline,
+                missing_timestamp_count=sum(s.get('time_seconds') is None for s in samples),
+                maximum_text_units=max(s.get('text_units', 0) for s in samples),
+                maximum_small_word_count=max(s.get('small_word_count', 0) for s in samples),
+                samples=[samples[i] for i in representatives],
+                review_representation='All sampled OCR text states; full boxes for opening, midpoint, ending and worst text load. Complete report remains locally bound.')
+            report = Path(quality.get('report_path', ''))
+            if report.is_file():
+                quality['report_sha256'] = hashlib.sha256(report.read_bytes()).hexdigest()
+            metadata['visual_quality'] = quality
+        files = entry.get('artifact_files', [])
+        result.append({**entry, 'metadata':metadata, 'artifact_file_count':len(files),
+            'artifact_files':[p for p in files if Path(p).suffix.lower() not in {'.png','.jpg','.jpeg'}]})
+    return result
+
+
+def _render_source_evidence(plan: ProjectPlan, evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Read current generated source for semantic review, bounded to outputs."""
+    import hashlib
+    root = Path(plan.runtime_layout.output_dir).resolve()
+    sources, seen = [], set()
+    for entry in evidence:
+        for name in entry.get('artifact_files', []):
+            path = Path(name).resolve()
+            if path.suffix.lower() not in {'.html', '.svg', '.py'}:
+                continue
+            if not path.is_relative_to(root):
+                raise ValueError('render_source_outside_output_dir')
+            identity = (entry.get('segment_id'), str(path))
+            if identity in seen:
+                continue
+            seen.add(identity)
+            raw = path.read_bytes()
+            source = raw.decode('utf-8-sig')
+            sources.append({'segment_id':entry.get('segment_id'), 'path':str(path),
+                'sha256':hashlib.sha256(raw).hexdigest(), 'character_count':len(source),
+                'text':source[:30000], 'truncated':len(source)>30000})
+    return sources
 
 
 def run_review_stage(
@@ -1616,6 +2045,9 @@ def run_review_stage(
     cfg: LLMRuntimeConfig,
     prompt_cache: PromptSectionCache,
 ) -> dict[str, Any]:
+    from .production_quality import require_current_production
+    from .swiss_production import skill_context, shot_review_evidence
+    require_current_production(plan, session_id)
     summarize_context = _load_summarize_context(plan, session_id)
     plan_context = _load_plan_context(plan, session_id)
     review_evidence_payload = _require_output_payload(
@@ -1629,6 +2061,9 @@ def run_review_stage(
 
     bindings = review_input_bindings(plan, session_id)
     schema_evidence_checks = _build_schema_evidence_checks(plan_context, render_evidence)
+    timing_path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
+    script_version = _require_output_payload(plan, session_id, f'{plan.project_id}.narration.script')
+    preparation = script_version.get('production_quality', {})
     reviewer_payload = {
         "project_id": plan.project_id,
         "title": plan.title,
@@ -1638,8 +2073,23 @@ def run_review_stage(
         "planner_brief": plan_context["planner_brief"],
         "storyboard_outline": plan_context["storyboard_outline"],
         "review_checkpoints": [item.to_dict() for item in plan.review_checkpoints],
-        "render_evidence": render_evidence,
+        "render_evidence": _review_render_evidence(render_evidence),
+        "render_source_evidence": _render_source_evidence(plan, render_evidence),
+        "visual_skill": skill_context(),
+        "swiss_shot_evidence": shot_review_evidence(render_evidence),
         "schema_evidence_checks": schema_evidence_checks,
+        "delivery_purpose": "AI-gated review cut for subsequent human viewing; human approval remains pending",
+        "master_script": {
+            "canonical_source": "narration.script.script_outline[*].narration; these are the exact versioned master narration",
+            "full_narration": ''.join(row.get('narration','') for row in script_version.get('script_outline', [])),
+            "script_sha256": preparation.get('script_sha256'),
+            "fingerprint_scope": "narrative_contract plus complete script_outline, identical to timing_manifest.script_sha256",
+            "production_quality": {key:value for key,value in preparation.items() if key not in {'mathematical_audit','final_audit'}},
+            "preparation_audits": {name:{k:v for k,v in preparation.get(name,{}).items() if k!='audit'}
+                                   for name in ('mathematical_audit','final_audit')},
+        },
+        "timing_manifest": json.loads(timing_path.read_text(encoding="utf-8")) if timing_path.exists() else None,
+        "documents": _document_payloads(_load_sources(plan)["docs"]),
     }
     review_error: str | None = None
     try:
@@ -1685,6 +2135,14 @@ def run_review_stage(
             }
     if not isinstance(review_draft, dict):
         review_draft = {}
+    from .swiss_production import require_swiss_review
+    try:
+        require_swiss_review(review_draft.get('swiss_shot_checks'), render_evidence)
+        swiss_status, swiss_reason = 'ok', 'per-shot Swiss evidence present'
+    except ValueError as exc:
+        swiss_status, swiss_reason = 'block', str(exc)
+    schema_evidence_checks.append({'name':'swiss.shot_review', 'status':swiss_status,
+                                   'source':'swiss_shot_checks', 'reason':swiss_reason})
     evidence_checks = _merge_evidence_checks(
         schema_checks=schema_evidence_checks,
         reviewer_checks=review_draft.get("evidence_checks"),
@@ -1696,6 +2154,11 @@ def run_review_stage(
         "risk_notes": _coerce_str_list(review_draft.get("risk_notes"), limit=12),
         "must_check": _coerce_str_list(review_draft.get("must_check"), limit=12),
         "evidence_checks": evidence_checks,
+        "script_quality": review_draft.get("script_quality"),
+        "overall_quality": review_draft.get("overall_quality"),
+        "dimension_checks": review_draft.get("dimension_checks"),
+        "swiss_shot_checks": review_draft.get("swiss_shot_checks"),
+        "return_recommendation_if_needed": review_draft.get("return_recommendation_if_needed"),
         "checkpoints": [item.to_dict() for item in plan.review_checkpoints],
         "evidence_path": str(output_path_for_key(plan, session_id, f"{plan.project_id}.review.evidence")),
         "llm_generation": {"meta": review_meta, "error": review_error},

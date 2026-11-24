@@ -1,0 +1,229 @@
+"""Swiss skill 的分镜、母版装配和证据校验；不参与改写旁白。"""
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import math
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parents[2]
+SKILL = ROOT / 'resources/skills/swiss-shot-demos'
+CHART_TYPES = [f'builtin:{name}' for name in (
+    'counter', 'bars', 'line', 'timeline', 'cycle', 'flow', 'comparison',
+    'matrix', 'nested', 'layers', 'geometry', 'scatter')]
+CHART_TYPES += [f'diagram:{p.stem[5:]}' for p in sorted(
+    (SKILL/'assets/chart-skills/diagram-design/references').glob('type-*.md'))]
+KEY_FRACTIONS = (.02, .5, .75, .96)
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def skill_context(chart_type: str | None = None) -> dict:
+    """只读完整规则和选定图型，不把整份模板或 gallery 塞给模型。"""
+    source = json.loads((SKILL/'SOURCE.json').read_text(encoding='utf-8'))
+    if sha(SKILL/'assets/template.html') != source['template_sha256']:
+        raise ValueError('swiss_upstream_template_not_pristine')
+    context = {'source': source,
+               'skill': (SKILL/'SKILL.md').read_text(encoding='utf-8-sig'),
+               'adaptation': (SKILL/'ADAPTATION.md').read_text(encoding='utf-8'),
+               'references': {p.stem: p.read_text(encoding='utf-8-sig')
+                              for p in sorted((SKILL/'references').glob('*.md'))},
+               'available_chart_types': CHART_TYPES}
+    if chart_type and chart_type.startswith('diagram:'):
+        if chart_type not in CHART_TYPES:
+            raise ValueError('swiss_unknown_chart_type')
+        diagram = SKILL/'assets/chart-skills/diagram-design'
+        context['selected_chart_skill'] = (diagram/'SKILL.md').read_text(encoding='utf-8-sig')
+        context['selected_chart_type'] = (diagram/'references'/f'type-{chart_type.split(":")[1]}.md').read_text(encoding='utf-8-sig')
+    return context
+
+
+def validate_shot_plan(shots: list[dict], entries: list[dict]) -> None:
+    if not isinstance(shots, list) or not shots or any(not isinstance(s, dict) for s in shots):
+        raise ValueError('swiss_shot_plan_required')
+    expected = {e['segment_id']: e for e in entries}
+    if {s.get('segment_id') for s in shots if isinstance(s, dict)} != set(expected):
+        raise ValueError('swiss_segment_coverage_mismatch')
+    seen = set()
+    for sid, entry in expected.items():
+        duration = entry['duration_seconds']
+        if type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0:
+            raise ValueError('swiss_measured_duration_required')
+        end = 0
+        for shot in [s for s in shots if s.get('segment_id') == sid]:
+            ident = shot.get('shot_id', '')
+            if not re.fullmatch(r'[a-zA-Z0-9_-]+', ident) or ident in seen:
+                raise ValueError('swiss_shot_id_invalid')
+            seen.add(ident)
+            start, stop = shot.get('start_seconds'), shot.get('end_seconds')
+            if (type(start) not in (int, float) or type(stop) not in (int, float)
+                    or not math.isfinite(start) or not math.isfinite(stop)
+                    or abs(start-end) > .001 or stop <= start or stop > duration+.001):
+                raise ValueError('swiss_shot_timing_invalid')
+            length = stop-start
+            if length > 45.001 or (duration >= 15 and length < 14.999):
+                raise ValueError('swiss_shot_duration_outside_15_45')
+            end = stop
+            if shot.get('chart_type') not in CHART_TYPES or shot.get('page_class') not in {'A', 'B'}:
+                raise ValueError('swiss_chart_selection_required')
+            for field in ('title', 'selection_reason', 'source', 'narration_quote', 'visual_action'):
+                if not isinstance(shot.get(field), str) or not shot[field].strip():
+                    raise ValueError(f'swiss_shot_missing:{field}')
+            if shot['narration_quote'] not in entry['narration']:
+                raise ValueError('swiss_cue_quote_not_in_narration')
+        if abs(end-duration) > .001:
+            raise ValueError('swiss_shot_coverage_incomplete')
+
+
+def compose_shot(slots: dict, shot: dict) -> str:
+    """复制固定模板，仅替换标记区；母版/引擎不交给模型重写。"""
+    for name in ('css', 'markup', 'cue_code'):
+        if not isinstance(slots.get(name), str) or not slots[name].strip():
+            raise ValueError(f'swiss_slot_required:{name}')
+    css, markup, cues = (slots[k] for k in ('css', 'markup', 'cue_code'))
+    if re.search(r'</?(?:script|style|html|head|body|iframe|link)\b|\bon\w+\s*=|(?:https?:)?//', markup, re.I):
+        # SVG's xmlns is metadata, not a network request.
+        cleaned = re.sub(r'xmlns="http://www.w3.org/2000/svg"', '', markup)
+        if re.search(r'</?(?:script|style|html|head|body|iframe|link)\b|\bon\w+\s*=|(?:https?:)?//', cleaned, re.I):
+            raise ValueError('swiss_markup_outside_slot')
+    if not all(re.search(rf'id=[\"\']{key}[\"\']', markup) for key in ('head', 'chart')):
+        raise ValueError('swiss_head_and_chart_required')
+    if re.search(r':root|(?:^|[,}\s])(?:body|html)\b|#(?:stage|cam|hud|introZ|chap|src)\b|@|</|url\(', css, re.I):
+        raise ValueError('swiss_css_changes_chassis')
+    # 检查JS标识符，而不是标签ID或口播注释里的单词（例如 s1-tick-1）。
+    literal = r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`'
+    code = re.sub(literal, lambda m:' '.join(re.findall(r'\$\{(.*?)\}',m[0],re.S))
+                  if m[0].startswith('`') else ' ', cues)
+    if '</' in cues or re.search(r'\b(?:window|globalThis|document|performance|eval|Function|fetch|setTimeout|setInterval|requestAnimationFrame|tick|DUR|t0|paused|cues)\b|__timelines', code):
+        raise ValueError('swiss_cue_changes_chassis')
+    # All generated CSS selectors must stay inside the editable layer.
+    for selector in re.findall(r'(?:^|})([^{}]+)\{', css):
+        if any(not s.strip().startswith('#shot-content ') for s in selector.split(',')):
+            raise ValueError('swiss_css_must_be_scoped')
+    if re.search(r'\bid=[\"\'](?:stage|cam|hud|introZ|chap|src|shot-content)[\"\']', markup):
+        raise ValueError('swiss_reserved_id')
+    document = (SKILL/'assets/template.html').read_text(encoding='utf-8-sig')
+    # 上游原件保持不动；本地导出适配集中在此，升级时可逐字核对。
+    document = re.sub(r'<link\b[^>]*>', '', document)
+    document = re.sub(r'<title>.*?</title>', '<title>'+html.escape(shot['title'])+'</title>', document)
+    css_start = document.index('/* ─', document.index('.fx-draw.in'))
+    css_end = document.index('/* ─', document.index('.fish .say b'))
+    document = document[:css_start] + css + '\n' + document[css_end:]
+    start = document.index('    <!-- [改这里] 画面层')
+    end = document.index('\n  </div>', start)
+    document = document[:start]+'<div id="shot-content">'+markup+'</div>'+document[end:]
+    document = re.sub(r'const DUR=\d+;', f"const DUR={round((shot['end_seconds']-shot['start_seconds'])*1000)};", document)
+    start = document.index('on(300,')
+    end = document.index('/* ===== [不动] QA 专用', start)
+    note = f'// {shot["start_seconds"]:.3f}s segment time / 0s shot time: '+json.dumps(shot['narration_quote'], ensure_ascii=False)+'\n'
+    scoped = "(function(){const root=document.querySelector('#shot-content');const $=s=>root.querySelector(s),$$=s=>root.querySelectorAll(s);\n"+cues+'\n})();\n'
+    document = document[:start]+note+scoped+document[end:]
+    document = re.sub(r'(<div class="corner" id="chap">).*?(</div>)',
+                      lambda m:m[1]+html.escape(shot['shot_id'])+m[2], document)
+    document = re.sub(r'(<div class="corner" id="src">).*?(</div>)',
+                      lambda m:m[1]+html.escape(shot['source'])+m[2], document)
+    bridge = (SKILL/'export-bridge.js').read_text(encoding='utf-8')
+    bridge = bridge.replace('__MANIMIND_STYLE_PROFILE__', (ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
+    document = document.replace('/* ===== [不动] 时间轴引擎 ===== */', bridge+'\n/* ===== [不动] 时间轴引擎 ===== */')
+    contract = """
+window.__timelines={scene:{duration:()=>DUR/1000,seek(seconds){
+  const target=Math.round(seconds*1000);
+  if(target<window.__swissClock)throw Error('Swiss seek must be monotonic; reload for earlier frames');
+  while(window.__swissClock<target){window.__swissClock=Math.min(target,window.__swissClock+1000/60);tick(window.__swissClock);}
+  tick(window.__swissClock);
+}}};
+"""
+    return document.replace('</body>', '<script>'+contract+'</script></body>')
+
+
+def require_swiss_evidence(entry: dict) -> None:
+    """HTML 的旧自由生成产物不得冒充 skill 制作回执。"""
+    meta = entry.get('metadata', {})
+    if entry.get('worker_role') != 'html_worker' or meta.get('dispatch_decision') == 'skipped_by_plan':
+        return
+    receipt = meta.get('swiss_production')
+    if not isinstance(receipt, dict) or receipt.get('version') != 1:
+        raise ValueError('swiss_production_receipt_required')
+    if receipt.get('template_sha256') != sha(SKILL/'assets/template.html'):
+        raise ValueError('swiss_template_changed')
+    plan_path = Path(receipt['plan_path'])
+    if sha(plan_path) != receipt.get('plan_sha256'):
+        raise ValueError('swiss_shot_plan_changed')
+    planned = json.loads(plan_path.read_text(encoding='utf-8'))
+    validate_shot_plan(planned['shots'], planned['entries'])
+    records = receipt.get('shots', [])
+    if [r['shot_id'] for r in records] != [s['shot_id'] for s in planned['shots']]:
+        raise ValueError('swiss_shot_evidence_incomplete')
+    for shot, record in zip(planned['shots'], records):
+        for path, digest in record['bindings'].items():
+            if sha(Path(path)) != digest:
+                raise ValueError('swiss_shot_artifact_changed')
+        slots = json.loads(Path(record['slots_path']).read_text(encoding='utf-8'))
+        if Path(record['html_path']).read_text(encoding='utf-8') != compose_shot(slots, shot):
+            raise ValueError('swiss_template_bypassed')
+        browser = json.loads(Path(record['browser_report']).read_text(encoding='utf-8'))
+        if (browser.get('errors') != [] or browser.get('source_sha256') != sha(Path(record['html_path']))
+                or browser.get('chart_area_fraction', 0) < .55):
+            raise ValueError('swiss_browser_qa_failed')
+        report = json.loads(Path(record['visual_report']).read_text(encoding='utf-8'))
+        if report.get('status') != 'pass' or report.get('video_sha256') != sha(Path(record['video_path'])):
+            raise ValueError('swiss_final_video_qa_failed')
+        times = [s.get('time_seconds', -1) for s in report.get('samples', [])]
+        duration = shot['end_seconds']-shot['start_seconds']
+        tolerance=max(.08,1/report.get('fps',30)+.001)
+        if len(set(times)) < 4 or any(not any(abs(t-duration*f) <= tolerance for t in times) for f in KEY_FRACTIONS):
+            raise ValueError('swiss_four_key_frames_required')
+
+
+def require_swiss_review(checks: list[dict], evidence: list[dict]) -> None:
+    expected = {s['shot_id'] for e in evidence for s in e.get('metadata', {}).get('swiss_production', {}).get('shots', [])}
+    if not expected:
+        return
+    if not isinstance(checks, list) or len(checks) != len(expected) or {c.get('shot_id') for c in checks} != expected:
+        raise ValueError('swiss_per_shot_review_required')
+    for check in checks:
+        for name in ('system', 'flatness', 'hierarchy', 'chart_match'):
+            item = check.get(name, {})
+            if not isinstance(item, dict) or item.get('status') != 'ok' or not str(item.get('evidence') or '').strip():
+                raise ValueError(f'swiss_review_blocked:{check.get("shot_id")}:{name}')
+
+
+def shot_review_evidence(evidence: list[dict]) -> list[dict]:
+    """按实际文件重读证据；路径本身不能当作模型已经看过的内容。"""
+    result = []
+    for entry in evidence:
+        receipt = entry.get('metadata', {}).get('swiss_production')
+        if not receipt:
+            continue
+        planned = json.loads(Path(receipt['plan_path']).read_text(encoding='utf-8'))
+        for shot, record in zip(planned['shots'], receipt['shots']):
+            quality = json.loads(Path(record['visual_report']).read_text(encoding='utf-8'))
+            duration = shot['end_seconds']-shot['start_seconds']
+            samples = quality['samples']
+            result.append({'shot':shot, 'template_sha256':receipt['template_sha256'],
+                'browser':json.loads(Path(record['browser_report']).read_text(encoding='utf-8')),
+                'actual_mp4_key_frames':[min(samples,key=lambda s:abs(s['time_seconds']-duration*f)) for f in KEY_FRACTIONS],
+                'slots':json.loads(Path(record['slots_path']).read_text(encoding='utf-8')),
+                'evidence_scope':'Source, browser geometry and actual MP4 OCR/palette. Images are local paths, not vision input.'})
+    return result
+
+
+def write_index(output_dir: Path, evidence: list[dict]) -> Path | None:
+    rows = []
+    for entry in evidence:
+        receipt = entry.get('metadata', {}).get('swiss_production')
+        if not receipt:
+            continue
+        plan = json.loads(Path(receipt['plan_path']).read_text(encoding='utf-8'))
+        for shot, record in zip(plan['shots'], receipt['shots']):
+            link = Path(record['html_path']).relative_to(output_dir).as_posix()
+            rows.append(f'<tr><td>{html.escape(entry["segment_id"])}</td><td><a href="{link}">{html.escape(shot["title"])}</a></td><td>{shot["end_seconds"]-shot["start_seconds"]:.2f}s</td><td>{html.escape(shot["chart_type"])}</td><td>{shot["page_class"]}</td></tr>')
+    if not rows:
+        return None
+    path = output_dir/'swiss-index.html'
+    path.write_text('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Swiss 镜头总览</title><style>body{background:#F0EFEB;color:#1C1C1A;margin:88px;font:24px sans-serif}table{width:100%;border-collapse:collapse}td,th{padding:20px;border-bottom:1px solid #8F8E88;text-align:left}a{color:#1C1C1A}h1{border-left:8px solid #F5572F;padding-left:24px}</style><h1>Swiss 镜头总览</h1><table><tr><th>章节</th><th>镜头</th><th>时长</th><th>图表</th><th>分类</th></tr>'+''.join(rows)+'</table></html>', encoding='utf-8')
+    return path

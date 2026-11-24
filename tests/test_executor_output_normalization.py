@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from manimind.executor import _normalize_role_output
+from types import SimpleNamespace
+import pytest
+
+from manimind.executor import _document_payloads, _normalize_role_output
 from manimind.models import SegmentModality, SegmentSpec
 
 
@@ -28,6 +31,20 @@ class _PlanStub:
 
 def _build_plan_stub() -> _PlanStub:
     return _PlanStub()
+
+
+def test_source_payload_includes_methods_and_marks_long_document_truncation() -> None:
+    methods = "introduction " * 400 + "METHODS: tau=mT/d"
+    docs = [SimpleNamespace(path="paper.txt", kind="paper", text=methods),
+            SimpleNamespace(path="long.txt", kind="note", text="x" * 200001)]
+
+    short, long = _document_payloads(docs)
+
+    assert "METHODS: tau=mT/d" in short["excerpt"]
+    assert short["excerpt_truncated"] is False
+    assert long["source_chars"] == 200001
+    assert len(long["excerpt"]) == 200000
+    assert long["excerpt_truncated"] is True
 
 
 def test_normalize_explorer_output_ensures_required_arrays() -> None:
@@ -145,6 +162,39 @@ def test_normalize_coordinator_output_guards_object_fields() -> None:
     assert normalized["storyboard_master"] == {}
     assert normalized["handoff_notes"] == {}
     assert normalized["quality_self_check"] == {}
+
+
+def test_coordinator_preserves_narration_alias_and_continuity_fields():
+    plan = _build_plan_stub()
+    beat = {'start_fraction': 0, 'end_fraction': 1, 'action': '点连成线', 'on_screen_text': ['点云']}
+    payload = {'script_outline': [{'segment_id': 'seg-1', 'narration_text': '这些点组成点云。',
+        'purpose': '构造点云', 'input_state': '采样', 'output_state': '点云',
+        'bridge_to_next': '比较连接关系', 'visual_beats': [beat]}]}
+    row = _normalize_role_output('coordinator', payload, plan)['script_outline'][0]
+    assert row['narration'] == '这些点组成点云。'
+    assert row['bridge_to_next'] == '比较连接关系'
+    assert row['input_state'] == '采样' and row['output_state'] == '点云'
+    assert row['visual_beats'] == [beat]
+
+
+def test_rich_storyboard_envelope_uses_actual_prose_without_manifest_fallback():
+    plan = _build_plan_stub()
+    rows = [{'segment_id':'seg-1', 'narration':'第一段。'}, {'segment_id':'seg-2', 'narration':'第二段。'}]
+    payload = {'script_outline':{'full_narration':'第一段。\n第二段。', 'segments':[]},
+               'storyboard_master':{'segments':rows}}
+    result = _normalize_role_output('coordinator', payload, plan)
+    assert [r['narration'] for r in result['script_outline']] == ['第一段。','第二段。']
+    payload['script_outline']['full_narration'] = '另一篇不一致的旁白。'
+    with pytest.raises(ValueError, match='coordinator_conflicting_narrations'):
+        _normalize_role_output('coordinator', payload, plan)
+
+
+def test_json_root_scene_array_preserves_all_scenes_instead_of_first_object():
+    import json
+    from manimind.llm_client import _extract_json_from_text
+    rows = [{'segment_id':'one', 'narration':'第一段。'}, {'segment_id':'two', 'narration':'第二段。'}]
+    assert _extract_json_from_text(json.dumps(rows))['script_outline'] == rows
+    assert _extract_json_from_text('```json\n'+json.dumps(rows)+'\n```')['script_outline'] == rows
 
 
 def test_normalize_reviewer_output_sets_defaults_and_arrays() -> None:

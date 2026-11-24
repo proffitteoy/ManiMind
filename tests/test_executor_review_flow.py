@@ -22,6 +22,50 @@ from manimind.worker_adapters import WorkerRunResult
 from manimind.workflow import build_project_plan
 
 
+def test_render_review_reads_current_source_with_hash_and_truncation(tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+    from manimind.executor import _render_source_evidence
+    output=tmp_path/'outputs'
+    output.mkdir()
+    source=output/'scene.html'
+    source.write_text('x'*30005,encoding='utf-8')
+    plan=SimpleNamespace(runtime_layout=SimpleNamespace(output_dir=str(output)))
+    rows=_render_source_evidence(plan,[{'segment_id':'s','artifact_files':[str(source),str(source)]}])
+    assert len(rows)==1 and rows[0]['truncated'] is True
+    assert rows[0]['character_count']==30005 and len(rows[0]['text'])==30000
+    assert rows[0]['sha256']==hashlib.sha256(source.read_bytes()).hexdigest()
+
+
+def test_render_review_refuses_source_outside_outputs(tmp_path):
+    from types import SimpleNamespace
+    from manimind.executor import _render_source_evidence
+    source=tmp_path/'private.py'
+    source.write_text('private',encoding='utf-8')
+    plan=SimpleNamespace(runtime_layout=SimpleNamespace(output_dir=str(tmp_path/'outputs')))
+    with pytest.raises(ValueError,match='render_source_outside_output_dir'):
+        _render_source_evidence(plan,[{'artifact_files':[str(source)]}])
+
+
+def test_review_compaction_preserves_every_ocr_text_and_full_local_evidence():
+    import copy
+    from manimind.executor import _review_render_evidence
+    samples=[{'time_seconds':i+.25,'text_units':i,'small_word_count':0,
+        'lines':[{'text':f'画面{i//3}', 'words':[{'text':'细节','x':j} for j in range(50)]}]} for i in range(100)]
+    original=[{'artifact_files':['scene.html','frame.png'],
+        'metadata':{'visual_quality':{'status':'pass','issues':[],'samples':samples}}}]
+    before=copy.deepcopy(original)
+    compact=_review_render_evidence(original)[0]
+    quality=compact['metadata']['visual_quality']
+    assert original==before
+    assert quality['sample_count']==100 and quality['maximum_text_units']==99
+    assert len(quality['samples'])<=4
+    assert sum(s['sample_count'] for s in quality['ocr_text_timeline'])==100
+    assert {s['text'] for s in quality['ocr_text_timeline']}=={f'画面{i//3}' for i in range(100)}
+    assert compact['artifact_file_count']==2 and compact['artifact_files']==['scene.html']
+    assert len(json.dumps(compact))<len(json.dumps(original))//4
+
+
 def _build_demo_plan(root: Path, source_file: Path):
     plan = build_project_plan(
         project_id="demo-review",
@@ -37,7 +81,7 @@ def _build_demo_plan(root: Path, source_file: Path):
                 id="seg-1",
                 title="hybrid",
                 goal="goal",
-                narration="narration",
+                narration="先取一个点，再观察它的变化。",
                 modality=SegmentModality.HYBRID,
                 formulas=["x^2"],
                 requires_svg_motion=True,
@@ -56,6 +100,8 @@ def _build_demo_plan(root: Path, source_file: Path):
 
 
 def _install_executor_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from production_fixtures import wrap_role,wrap_render,install_voice
+    install_voice(monkeypatch)
     monkeypatch.setattr("manimind.executor.load_llm_runtime_config", lambda: object())
 
     def _fake_call_json_role(**kwargs):
@@ -139,6 +185,7 @@ def _install_executor_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
                 {"route": "worker", "model": "stub-coordinator"},
             )
         if role_id == "reviewer":
+            assert payload["documents"]
             return (
                 {
                     "summary": "review draft",
@@ -146,6 +193,8 @@ def _install_executor_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
                     "risk_notes": ["spot-check formulas"],
                     "must_check": ["final terminology"],
                     "evidence_checks": [{"name": "rendered-assets", "status": "ok"}],
+                    "script_quality": {"has_hooks": True},
+                    "return_recommendation_if_needed": {"should_return": False},
                 },
                 {"route": "review", "model": "stub-reviewer"},
             )
@@ -206,8 +255,8 @@ def _install_executor_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
             metadata={"worker": "manim"},
         )
 
-    monkeypatch.setattr("manimind.executor._call_json_role", _fake_call_json_role)
-    monkeypatch.setattr("manimind.executor.render_with_worker", _fake_render_with_worker)
+    monkeypatch.setattr("manimind.executor._call_json_role", wrap_role(_fake_call_json_role))
+    monkeypatch.setattr("manimind.executor.render_with_worker", wrap_render(_fake_render_with_worker))
 
 
 def test_run_to_review_reaches_review_stage(
@@ -238,6 +287,10 @@ def test_run_to_review_reaches_review_stage(
     events_path = Path(plan.runtime_layout.project_context_dir) / "events.jsonl"
     events_text = events_path.read_text(encoding="utf-8")
     assert '"event": "review.draft"' in events_text
+    draft = next(json.loads(line)["payload"] for line in events_text.splitlines()
+                 if json.loads(line).get("event") == "review.draft")
+    assert draft["script_quality"]["has_hooks"] is True
+    assert draft["return_recommendation_if_needed"] == {"should_return": False}
     assert (tmp_path / "outputs" / "demo-review" / "html" / "seg-1" / "index.html").exists()
     assert (tmp_path / "outputs" / "demo-review" / "svg" / "seg-1" / "scene.svg").exists()
     assert (tmp_path / "runtime" / "projects" / "demo-review" / "artifacts" / "demo-review.style.guide.json").exists()
@@ -382,7 +435,7 @@ def test_finalize_delivery_builds_asset_manifest_and_done_stage(
     assert Path(result["subtitle_file"]).exists()
     runtime = load_project_runtime(plan)
     assert runtime.state["current_stage"] == "done"
-    assert "00:00:12,500" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
+    assert "00:00:03,000" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
 
 
 @pytest.fixture
@@ -432,6 +485,177 @@ def test_human_approval_requires_successful_ai_review(prepared_review) -> None:
         apply_human_review_decision(plan, "session-1", decision="approve")
 
 
+@pytest.mark.parametrize('delivery',['approve','review-video'])
+def test_swiss_per_shot_review_is_required_before_delivery(prepared_review,delivery):
+    from manimind.post_produce import export_review_video
+    plan=prepared_review
+    events=Path(plan.runtime_layout.session_context_root)/'session-1'/'events.jsonl'
+    records=[json.loads(line) for line in events.read_text(encoding='utf-8').splitlines()]
+    for record in records:
+        if record.get('event')=='review.draft':
+            assert record['payload']['swiss_shot_checks']
+            record['payload'].pop('swiss_shot_checks')
+    events.write_text('\n'.join(json.dumps(record) for record in records),encoding='utf-8')
+    with pytest.raises(ValueError,match='swiss_per_shot_review_required'):
+        if delivery=='approve':
+            apply_human_review_decision(plan,'session-1',decision='approve')
+        else:
+            export_review_video(plan,'session-1')
+
+
+def test_review_video_export_keeps_human_review_pending(prepared_review, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from manimind import post_produce
+    from manimind.models import TaskStatus
+    target = tmp_path/'review.mp4'
+    target.write_bytes(b'encoded review fixture')
+    monkeypatch.setattr(post_produce, '_resolve_ffmpeg_path', lambda:'ffmpeg')
+    monkeypatch.setattr(post_produce.subprocess, 'run', lambda *args, **kwargs:SimpleNamespace(returncode=0,stderr=''))
+    monkeypatch.setattr(post_produce, '_build_final_video', lambda **kwargs:(str(target),None))
+    result=post_produce.export_review_video(prepared_review,'session-1')
+    assert result['status']=='review_video' and result['human_review']=='pending'
+    assert next(t.status for t in prepared_review.execution_tasks if t.id=='review.outputs')==TaskStatus.IN_PROGRESS
+    assert next(t.status for t in prepared_review.execution_tasks if t.id=='package.delivery')==TaskStatus.PENDING
+
+
+def test_return_recommendation_blocks_even_when_evidence_is_ok(prepared_review):
+    plan = prepared_review
+    events = Path(plan.runtime_layout.session_context_root) / "session-1" / "events.jsonl"
+    records = [json.loads(line) for line in events.read_text(encoding="utf-8").splitlines()]
+    for record in records:
+        if record.get("event") == "review.draft":
+            assert all(check['status'] == 'ok' for check in record['payload']['evidence_checks'])
+            record['payload']['return_recommendation_if_needed']['should_return'] = True
+    events.write_text('\n'.join(json.dumps(record) for record in records), encoding='utf-8')
+    with pytest.raises(RuntimeError, match='review_quality_blocked'):
+        apply_human_review_decision(plan, 'session-1', decision='approve')
+
+
+def test_script_only_stops_before_audio_and_resets_downstream(prepared_review, monkeypatch):
+    from manimind.stage_orchestrator import rerun
+    from manimind.models import TaskStatus
+    from manimind import executor
+
+    def unexpected_audio(**kwargs):
+        pytest.fail('script-only must not synthesize audio')
+
+    monkeypatch.setattr(executor, '_synthesize_and_build_timing', unexpected_audio)
+    result = rerun(plan=prepared_review, session_id='session-1', source_manifest='demo.json',
+                   runner_name='plan', script_only=True)
+    assert result['data']['script_prepared'] is True
+    assert result['data']['audio_pending'] is True
+    tasks = {task.id: task for task in prepared_review.execution_tasks}
+    assert tasks['plan.storyboard'].status != TaskStatus.COMPLETED
+    assert tasks['review.outputs'].status == TaskStatus.PENDING
+    assert all(task.status == TaskStatus.PENDING for task in tasks.values() if task.stage == PipelineStage.DISPATCH)
+
+
+def test_failed_preproduction_audit_never_calls_tts(prepared_review, monkeypatch):
+    from manimind import executor
+    original_call = executor._call_json_role
+
+    def reject_audit(**kwargs):
+        reply, meta = original_call(**kwargs)
+        if kwargs['recipe'].name == 'script-preflight':
+            reply['return_recommendation_if_needed']['should_return'] = True
+        return reply, meta
+
+    def unexpected_audio(**kwargs):
+        pytest.fail('failed text audit must stop before audio')
+
+    monkeypatch.setattr(executor, '_call_json_role', reject_audit)
+    monkeypatch.setattr(executor, '_synthesize_and_build_timing', unexpected_audio)
+    with pytest.raises(ValueError, match='return_recommended'):
+        executor.run_plan_stage(plan=prepared_review, session_id='session-1', cfg=object(), prompt_cache=None)
+
+
+def test_source_changes_invalidate_preproduction(prepared_review):
+    from manimind.production_quality import require_preproduction
+    from manimind.artifact_store import output_path_for_key
+
+    plan = prepared_review
+    script = json.loads(output_path_for_key(plan, 'session-1', f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
+    require_preproduction(script, plan)
+    Path(plan.source_bundle.paper_path).write_text('changed source', encoding='utf-8')
+    with pytest.raises(ValueError, match='production_source_changed'):
+        require_preproduction(script, plan)
+
+
+def test_prepared_script_audio_never_rewrites_accepted_prose(prepared_review, monkeypatch):
+    from manimind import executor
+    from manimind.artifact_store import output_path_for_key
+    from manimind.stage_orchestrator import rerun
+    path = output_path_for_key(prepared_review, 'session-1', f'{prepared_review.project_id}.narration.script')
+    original = path.read_bytes()
+    monkeypatch.setattr(executor, '_call_json_role', lambda **kwargs: pytest.fail('accepted script must not be rewritten'))
+    result = rerun(plan=prepared_review, session_id='session-1', source_manifest='demo.json', runner_name='plan',
+                   use_prepared_script=True)
+    assert result['data']['reused_prepared_script'] is True
+    assert path.read_bytes() == original
+
+
+def test_visual_replan_rejects_a_single_changed_word(prepared_review, monkeypatch):
+    from manimind import executor
+    original = executor._call_json_role
+
+    def change_prose(**kwargs):
+        reply, meta = original(**kwargs)
+        if kwargs['recipe'].name == 'approved-visual-plan':
+            reply['script_outline'][0]['narration'] += '额外一句。'
+        return reply, meta
+
+    monkeypatch.setattr(executor, '_call_json_role', change_prose)
+    with pytest.raises(ValueError, match='visual_replan_changed_accepted_script'):
+        executor.replan_approved_visuals(plan=prepared_review, session_id='session-1', cfg=object(), prompt_cache=None)
+
+
+def test_unreviewed_draft_still_requires_math_editor_and_final_audit(prepared_review, monkeypatch, tmp_path):
+    from manimind import executor
+    from manimind.artifact_store import output_path_for_key
+    from manimind.stage_orchestrator import rerun
+    plan = prepared_review
+    script = json.loads(output_path_for_key(plan, 'session-1', f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
+    draft = tmp_path/'unreviewed.json'
+    script['revision_request'] = {'summary':'untrusted prior feedback; never an approval'}
+    draft.write_text(json.dumps(script), encoding='utf-8')
+    original = executor._call_json_role
+    calls = []
+
+    def spy(**kwargs):
+        calls.append(kwargs['recipe'].name)
+        assert kwargs['recipe'].name not in {'continuous-script', 'coordinator-storyboard', 'planner-research'}
+        return original(**kwargs)
+
+    monkeypatch.setattr(executor, '_call_json_role', spy)
+    result = rerun(plan=plan, session_id='session-1', source_manifest='demo.json', runner_name='plan',
+                   script_only=True, script_draft=str(draft))
+    assert result['data']['script_prepared'] is True
+    assert calls.count('script-preflight') == 2
+    assert calls[0] == 'script-repair'
+    assert 'humanizer-editorial' in calls
+
+
+def test_preproduction_repair_is_reviewed_again_before_editor(prepared_review, monkeypatch):
+    from manimind import executor
+    original = executor._call_json_role
+    calls = []
+
+    def reject_first(**kwargs):
+        calls.append(kwargs['recipe'].name)
+        result, meta = original(**kwargs)
+        if kwargs['recipe'].name == 'script-preflight' and calls.count('script-preflight') == 1:
+            result['return_recommendation_if_needed']['should_return'] = True
+        return result, meta
+
+    monkeypatch.setattr(executor, '_call_json_role', reject_first)
+    result = executor.run_plan_stage(plan=prepared_review, session_id='session-1', cfg=object(),
+                                     prompt_cache=None, synthesize_audio=False)
+    assert result['script_prepared'] is True
+    assert calls.count('script-repair') == 1
+    assert calls.count('script-preflight') == 3
+    assert calls.index('script-repair') < calls.index('humanizer-editorial')
+
+
 def test_return_requires_new_review_before_approval(prepared_review) -> None:
     plan = prepared_review
     apply_human_review_decision(plan, "session-1", decision="return")
@@ -462,7 +686,7 @@ def test_finalize_does_not_finish_when_video_build_fails(prepared_review, monkey
     assert load_project_runtime(plan).state["current_stage"] != "done"
 
 
-def test_finalize_counts_all_clips_in_a_hybrid_segment(prepared_review, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_finalize_prefers_audio_timing_over_raw_hybrid_duration(prepared_review, monkeypatch: pytest.MonkeyPatch) -> None:
     plan = prepared_review
     apply_human_review_decision(plan, "session-1", decision="approve")
     video = Path(plan.runtime_layout.output_dir) / "preview.mp4"
@@ -471,9 +695,10 @@ def test_finalize_counts_all_clips_in_a_hybrid_segment(prepared_review, monkeypa
     monkeypatch.setattr("manimind.post_produce._collect_segment_videos", lambda *_: ["part-a", "part-b"])
     monkeypatch.setattr("manimind.post_produce._probe_video_duration", lambda clip: {"part-a": 1.25, "part-b": 2.75}[clip])
     result = finalize_delivery(plan, "session-1", tts_provider="noop")
-    assert "00:00:04,000" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
+    assert "00:00:03,000" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
     manifest = json.loads(Path(result["asset_manifest"]).read_text(encoding="utf-8"))
-    assert manifest["subtitle_timing"]["segments"] == {"seg-1": 4.0}
+    assert manifest["subtitle_timing"]["segments"] == {"seg-1": 3.0}
+    assert manifest["subtitle_timing"]["source"] == 'measured_audio_with_video_fallback'
 
 
 def test_review_rejects_missing_render_evidence(prepared_review) -> None:
@@ -551,13 +776,139 @@ def test_remote_speech_failure_does_not_fall_back_to_silent_success(
     monkeypatch.setenv("MANIMIND_TTS_PROVIDER", "remote_speech")
     monkeypatch.setattr("manimind.tts.build_tts_adapter", lambda *_: SimpleNamespace(synthesize=fail))
     monkeypatch.setattr("manimind.post_produce.build_tts_adapter", lambda *_: SimpleNamespace(synthesize=fail))
-    with pytest.raises(RuntimeError, match="remote_tts_failed"):
+    if stage == "finalize":
+        # Audio is required before rendering/approval. Removing reviewed timing
+        # must invalidate delivery instead of silently synthesizing new audio.
+        apply_human_review_decision(plan, "session-1", decision="approve")
+        timing = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
+        timing.unlink(missing_ok=True)
+    with pytest.raises(RuntimeError, match="remote_tts_failed" if stage=='plan' else 'review_inputs_changed'):
         if stage == "plan":
             _synthesize_and_build_timing(plan=plan, session_id="session-1", cfg=object(),
                 storyboard_outline=[{"segment_id": "seg-1", "narration_text": "hello"}], handoff_notes={})
         else:
-            apply_human_review_decision(plan, "session-1", decision="approve")
             finalize_delivery(plan, "session-1", tts_provider="remote_speech")
+
+
+def test_dispatch_failure_keeps_successful_evidence(prepared_review, monkeypatch):
+    from manimind import executor
+    from manimind.artifact_store import output_path_for_key
+    from manimind.worker_adapters import WorkerExecutionError
+
+    plan = prepared_review
+    render = executor.render_with_worker
+
+    def fail_one(**kwargs):
+        if kwargs["task"].owner_role == "manim_worker":
+            raise WorkerExecutionError("missing_render_dependency")
+        return render(**kwargs)
+
+    monkeypatch.setattr(executor, "render_with_worker", fail_one)
+    with pytest.raises(RuntimeError, match="render_failed"):
+        executor.run_dispatch_stage(plan=plan, session_id="session-1")
+    path = output_path_for_key(plan, "session-1", f"{plan.project_id}.review.evidence")
+    evidence = json.loads(path.read_text(encoding="utf-8"))["render_evidence"]
+    assert any(item["artifact_files"] for item in evidence if item["worker_role"] == "html_worker")
+    assert any(item["metadata"].get("dispatch_decision") == "failed" for item in evidence)
+
+
+def test_dispatch_receives_measured_audio_duration_after_reload(prepared_review, monkeypatch):
+    from manimind import executor
+    from manimind.artifact_store import output_path_for_key
+
+    plan = prepared_review
+    script_path = output_path_for_key(plan, "session-1", f"{plan.project_id}.narration.script")
+    original_script = script_path.read_text(encoding="utf-8")
+    timing_path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
+    from production_fixtures import write_voice
+    from manimind.audio_quality import check_production_audio
+    script=json.loads(original_script)
+    measured=timing_path.with_name('measured.wav')
+    write_voice(measured,script['script_outline'][0]['narration'],duration=3.125)
+    timing=json.loads(timing_path.read_text(encoding='utf-8'))
+    timing['segments']['seg-1']={'duration_seconds':3.125,'audio_path':str(measured)}
+    timing['audio_quality']=check_production_audio(timing['segments'],script['script_outline'])
+    timing_path.write_text(json.dumps(timing),encoding='utf-8')
+    captured = []
+    render = executor.render_with_worker
+    from dataclasses import replace
+    original_segment_by_id = executor._segment_by_id
+
+    def stale_segment(current_plan, segment_id):
+        return replace(original_segment_by_id(current_plan, segment_id),
+                       narration="stale manifest narration", formulas=["stale formula"])
+
+    monkeypatch.setattr(executor, "_segment_by_id", stale_segment)
+
+    def capture(**kwargs):
+        captured.append((kwargs["segment"], kwargs["shared_context"]))
+        return render(**kwargs)
+
+    monkeypatch.setattr(executor, "render_with_worker", capture)
+    executor.run_dispatch_stage(plan=plan, session_id="session-1", segment_id="seg-1")
+    assert captured
+    for segment, shared in captured:
+        assert segment.estimated_seconds == 4
+        entry = shared["storyboard_outline"][0]
+        assert entry["duration_seconds"] == 3.125
+        assert entry["timing_source"] == "measured_audio"
+        assert segment.narration == entry["narration"]
+        assert segment.formulas == entry["formulas"]
+        assert shared["handoff_notes"]["seg-1"]["duration_seconds"] == 3.125
+    assert script_path.read_text(encoding="utf-8") == original_script
+
+
+@pytest.mark.parametrize("duration", [0, -1, float("nan"), True])
+def test_plan_context_rejects_invalid_measured_audio_duration(prepared_review, duration):
+    from manimind.executor import _load_plan_context
+
+    plan = prepared_review
+    path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
+    path.write_text(json.dumps({"segments": {"seg-1": {"duration_seconds": duration}}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid_audio_duration"):
+        _load_plan_context(plan, "session-1")
+
+
+def test_timing_uses_canonical_narration_instead_of_handoff_draft(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import wave
+    from manimind.executor import _synthesize_and_build_timing
+
+    calls = []
+
+    def synthesize(job):
+        calls.append(job.script_text)
+        from production_fixtures import write_voice
+        return write_voice(job.output_path,'声音有结构。')
+
+    monkeypatch.setattr("manimind.tts.build_tts_adapter", lambda *_: SimpleNamespace(synthesize=synthesize))
+    plan = SimpleNamespace(project_id="demo", runtime_layout=SimpleNamespace(
+        output_dir=str(tmp_path / "output"), project_context_dir=str(tmp_path / "context"),
+        session_context_root=str(tmp_path/'sessions')))
+    timing = _synthesize_and_build_timing(plan=plan, session_id="test", cfg=object(),
+        storyboard_outline=[{"segment_id": "seg-1", "narration": "正式讲稿。", "estimated_seconds": 20}],
+        handoff_notes={"seg-1": {"narration_text": "旧草稿。"}})
+    assert calls == ["正式讲稿。"]
+    assert timing["segments"]["seg-1"]["duration_seconds"] == 1.25
+
+
+def test_storyboard_task_remains_pending_when_pocket_tts_fails(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    source = tmp_path / "source.md"
+    source.write_text("source", encoding="utf-8")
+    plan = _build_demo_plan(tmp_path, source)
+    _install_executor_stubs(monkeypatch)
+    monkeypatch.setenv("MANIMIND_TTS_PROVIDER", "pocket_tts")
+
+    def fail(_job):
+        raise RuntimeError("local speech failed")
+
+    monkeypatch.setattr("manimind.tts.build_tts_adapter", lambda *_: SimpleNamespace(synthesize=fail))
+    with pytest.raises(RuntimeError, match="stage_failed:plan"):
+        run_to_review(plan=plan, session_id="test", source_manifest="test.json")
+    storyboard_task = next(task for task in plan.execution_tasks if task.id == "plan.storyboard")
+    assert storyboard_task.status.value == "pending"
 
 
 def test_subtitles_use_actual_milliseconds_and_keep_silent_segments(tmp_path: Path) -> None:

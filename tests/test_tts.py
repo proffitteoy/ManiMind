@@ -1,6 +1,7 @@
 """TTS 适配层测试。"""
 
 from pathlib import Path
+from email.message import Message
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -127,3 +128,233 @@ def test_remote_speech_cache_version_regenerates_without_overwriting(
     second = adapter.synthesize(job)
     assert first != second and Path(first).is_file() and Path(second).is_file()
     assert len(speech_endpoint["requests"]) == 2
+
+
+@pytest.fixture
+def elevenlabs_response(monkeypatch: pytest.MonkeyPatch):
+    state = {"requests": [], "data": b"\0\0" * 240, "content_type": "audio/pcm"}
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-elevenlabs-key")
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID", "testNarrator")
+
+    class Response(io.BytesIO):
+        def __init__(self):
+            super().__init__(state["data"])
+            self.headers = Message()
+            self.headers["Content-Type"] = state["content_type"]
+            self.headers["request-id"] = "test-request-id"
+
+    class Opener:
+        def open(self, request, timeout):
+            assert request.get_header("Xi-api-key") == "test-elevenlabs-key"
+            assert request.full_url == "https://api.elevenlabs.io/v1/text-to-speech/testNarrator?output_format=pcm_24000"
+            assert 0 < timeout <= 3600
+            state["requests"].append(json.loads(request.data))
+            return Response()
+
+    monkeypatch.setattr("manimind.tts.urllib.request.build_opener", lambda *_args: Opener())
+    return state
+
+
+def test_elevenlabs_pcm_becomes_wav_and_cache_avoids_repeat_billing(elevenlabs_response, tmp_path: Path) -> None:
+    from manimind.executor import _get_audio_duration
+
+    job = TTSJob("demo", "从拓扑角度理解语音。", str(tmp_path / "voice.wav"))
+    adapter = build_tts_adapter("elevenlabs")
+    output = Path(adapter.synthesize(job))
+    with wave.open(str(output)) as audio:
+        assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, 24000)
+        assert audio.getnframes() == 240
+    assert _get_audio_duration(output) == pytest.approx(0.01)
+    assert adapter.synthesize(job) == str(output)
+    assert len(elevenlabs_response["requests"]) == 1
+    assert elevenlabs_response["requests"][0]["text"] == job.script_text
+    receipt_text = output.with_suffix(".receipt.json").read_text(encoding="utf-8")
+    receipt = json.loads(receipt_text)
+    assert receipt["request_id"] == "test-request-id"
+    assert receipt["acceptance"] == "generated_not_listening_approved"
+    assert "test-elevenlabs-key" not in receipt_text
+    output.write_bytes(output.read_bytes() + b"changed")
+    with pytest.raises(RuntimeError, match="elevenlabs_cache_changed"):
+        adapter.synthesize(job)
+    assert len(elevenlabs_response["requests"]) == 1
+
+
+@pytest.mark.parametrize("content_type,data,error", [
+    ("application/json", b'{"error":"quota"}', "elevenlabs_response_not_pcm"),
+    ("audio/pcm", b"", "elevenlabs_invalid_pcm_length"),
+    ("audio/pcm", b"odd", "elevenlabs_invalid_pcm_length"),
+])
+def test_elevenlabs_rejects_non_audio_or_truncated_pcm(elevenlabs_response, tmp_path, content_type, data, error):
+    elevenlabs_response.update(content_type=content_type, data=data)
+    with pytest.raises(RuntimeError, match=error):
+        build_tts_adapter("elevenlabs").synthesize(TTSJob("demo", "hello", str(tmp_path / "voice.wav")))
+    assert not list(tmp_path.rglob("*.wav"))
+
+
+def test_elevenlabs_failure_blocks_pre_visual_timing(elevenlabs_response, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from manimind.executor import _synthesize_and_build_timing
+
+    monkeypatch.setenv("MANIMIND_TTS_PROVIDER", "elevenlabs")
+    monkeypatch.delenv("ELEVENLABS_API_KEY")
+    plan = SimpleNamespace(project_id="demo", runtime_layout=SimpleNamespace(
+        output_dir=str(tmp_path / "outputs"), project_context_dir=str(tmp_path / "context")))
+    with pytest.raises(RuntimeError, match="remote_tts_failed"):
+        _synthesize_and_build_timing(plan=plan, session_id="test",
+            storyboard_outline=[{"segment_id": "seg-1", "narration_text": "hello"}],
+            handoff_notes={}, cfg=None)
+    assert not (tmp_path / "context" / "timing_manifest.json").exists()
+
+
+@pytest.fixture
+def pocket_runtime(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    python = tmp_path / "python.exe"
+    python.write_bytes(b"test interpreter")
+    model = tmp_path / "model"
+    model.mkdir()
+    for name in ("demo.py", "tn.py", "config.yaml", "tokenizer.model", "model_int8.pt"):
+        (model / name).write_bytes(b"reviewed test bundle")
+    reference = tmp_path / "reference.wav"
+    from production_fixtures import write_voice
+    write_voice(reference, "声音有结构。")
+    monkeypatch.setenv("MANIMIND_POCKET_PYTHON", str(python))
+    monkeypatch.setenv("MANIMIND_POCKET_MODEL_DIR", str(model))
+    monkeypatch.setenv("MANIMIND_POCKET_REFERENCE_AUDIO", str(reference))
+    state = {"generations": 0, "mode": "ok", "reference": reference}
+
+    def run(command, **kwargs):
+        if 'importlib.metadata' in command[2]:
+            return SimpleNamespace(stdout=json.dumps({"pocket-tts": "3.0.2", "torch": "test", "wetext": "test"}))
+        state["generations"] += 1
+        assert kwargs["env"]["HF_HUB_OFFLINE"] == "1"
+        assert kwargs["env"]["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] == "1"
+        assert Path(command[-2]).read_text(encoding="utf-8") == "声音有结构。"
+        if state["mode"] == "failed":
+            return SimpleNamespace(returncode=1, stdout="", stderr="local inference failed")
+        with wave.open(command[-1], "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(24000)
+            audio.writeframes(b"\0\0" * 240)
+        if state['mode']!='silent':
+            write_voice(command[-1],"声音有结构。")
+        chunks=[{'text':'声音有结构。','duration_seconds':1.25}]
+        return SimpleNamespace(returncode=0, stdout="MANIMIND_CHUNKS="+json.dumps(chunks), stderr="")
+
+    monkeypatch.setattr("manimind.tts.subprocess.run", run)
+    return state
+
+
+def test_pocket_tts_reuses_cache_and_invalidates_changed_reference(pocket_runtime, tmp_path):
+    job = TTSJob("demo", "声音有结构。", str(tmp_path / "audio" / "voice.wav"))
+    adapter = build_tts_adapter("pocket_tts")
+    first = Path(adapter.synthesize(job))
+    assert adapter.synthesize(job) == str(first)
+    assert pocket_runtime["generations"] == 1
+    receipt = json.loads(first.with_suffix(".receipt.json").read_text(encoding="utf-8"))
+    assert receipt["duration_seconds"] == pytest.approx(1.25)
+    assert receipt["acceptance"] == "generated_not_listening_approved"
+    from production_fixtures import write_voice
+    write_voice(pocket_runtime["reference"],"声音有结构。",pitch=230)
+    second = Path(adapter.synthesize(job))
+    assert second != first and first.is_file() and second.is_file()
+    assert pocket_runtime["generations"] == 2
+    second.write_bytes(second.read_bytes() + b"changed")
+    with pytest.raises(RuntimeError, match="pocket_tts_cache_changed"):
+        adapter.synthesize(job)
+    assert pocket_runtime["generations"] == 2
+
+
+@pytest.mark.parametrize("mode,error", [("silent", "pocket_tts_audio_silent"), ("failed", "pocket_tts_generation_failed")])
+def test_pocket_tts_failure_cannot_become_timing(pocket_runtime, monkeypatch, tmp_path, mode, error):
+    from types import SimpleNamespace
+    from manimind.executor import _synthesize_and_build_timing
+
+    pocket_runtime["mode"] = mode
+    with pytest.raises(RuntimeError, match=error):
+        build_tts_adapter("pocket_tts").synthesize(TTSJob("demo", "声音有结构。", str(tmp_path / "failed" / "voice.wav")))
+    monkeypatch.setenv("MANIMIND_TTS_PROVIDER", "pocket_tts")
+    plan = SimpleNamespace(project_id="demo", runtime_layout=SimpleNamespace(
+        output_dir=str(tmp_path / "outputs"), project_context_dir=str(tmp_path / "context")))
+    with pytest.raises(RuntimeError, match="pocket_tts_failed"):
+        _synthesize_and_build_timing(plan=plan, session_id="test",
+            storyboard_outline=[{"segment_id": "seg-1", "narration_text": "声音有结构。"}], handoff_notes={}, cfg=None)
+    assert not (tmp_path / "context" / "timing_manifest.json").exists()
+    assert not list(tmp_path.rglob("*.pending.wav"))
+
+
+def test_pocket_pronunciation_frontend_keeps_written_script_and_word_boundaries():
+    from manimind.tts import pocket_spoken_text
+    original='1966 年，Mark Kac 问。TDE 与 matrix 的 d。'
+    spoken=pocket_spoken_text(original,{'Mark Kac':'马克·卡茨','TDE':'提迪伊','d':'迪'})
+    assert original=='1966 年，Mark Kac 问。TDE 与 matrix 的 d。'
+    assert '一九六六年，马克卡茨问' in spoken
+    assert '提迪伊' in spoken and 'matrix' in spoken and '迪。' in spoken
+    compound = pocket_spoken_text('MP——STFT–CNN-16', {'MP':'最大持续', 'STFT':'艾丝提艾弗提', 'CNN-16':'西恩恩十六'})
+    assert compound == '最大持续，艾丝提艾弗提，西恩恩十六'
+
+
+def test_pocket_groups_short_clauses_without_splitting_words():
+    from types import SimpleNamespace
+    from manimind.pocket_worker import _generation_pieces
+
+    clauses = ['给定一个点云和距离阈值，', '里普斯复形先连边，再填三角形；',
+               '距离阈值越大，复形越满。', '长寿命本身不等于统计显著性。']
+    demo = SimpleNamespace(_split_for_generation=lambda model, text, **kw: [text],
+                           _tok_len=lambda model, text: len(text))
+    grouped = _generation_pieces(demo, None, ''.join(clauses))
+    assert ''.join(grouped) == ''.join(clauses)
+    assert all(16 <= len(piece) <= 32 for piece in grouped)
+
+
+def test_pocket_repartitions_only_quality_failures_with_a_bound(pocket_runtime, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from manimind import tts
+    original_run = tts.subprocess.run
+    budgets = []
+
+    def run(command, **kwargs):
+        if 'importlib.metadata' in command[2]:
+            return original_run(command, **kwargs)
+        budgets.append(kwargs['env']['MANIMIND_POCKET_CHUNK_TOKENS'])
+        if len(budgets) == 1:
+            return SimpleNamespace(returncode=1, stdout='', stderr='pocket_chunk_quality_failed:1')
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(tts.subprocess, 'run', run)
+    target = Path(build_tts_adapter('pocket_tts').synthesize(TTSJob('demo', '声音有结构。', str(tmp_path/'voice.wav'))))
+    assert budgets == ['32', '40']
+    receipt = json.loads(target.with_suffix('.receipt.json').read_text(encoding='utf-8'))
+    assert receipt['chosen_chunk_tokens'] == 40
+    assert not list(tmp_path.rglob('*.pending.wav'))
+
+
+def test_pocket_repartition_never_accepts_two_failed_budgets(pocket_runtime, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from manimind import tts
+    original_run = tts.subprocess.run
+    budgets = []
+
+    def run(command, **kwargs):
+        if 'importlib.metadata' in command[2]:
+            return original_run(command, **kwargs)
+        budgets.append(kwargs['env']['MANIMIND_POCKET_CHUNK_TOKENS'])
+        return SimpleNamespace(returncode=1, stdout='', stderr='pocket_chunk_quality_failed:1')
+
+    monkeypatch.setattr(tts.subprocess, 'run', run)
+    with pytest.raises(RuntimeError, match='pocket_tts_generation_failed'):
+        build_tts_adapter('pocket_tts').synthesize(TTSJob('demo', '声音有结构。', str(tmp_path/'voice.wav')))
+    assert budgets == ['32', '40']
+    assert not list(tmp_path.rglob('*.receipt.json'))
+
+
+def test_pocket_keeps_unmergeable_short_clause_within_token_limit():
+    from types import SimpleNamespace
+    from manimind.pocket_worker import _generation_pieces
+
+    clauses = ['长'*29+'。', '完整专名维一。', '后'*29+'。']
+    demo = SimpleNamespace(_split_for_generation=lambda model, text, **kw: [text],
+                           _tok_len=lambda model, text: len(text))
+    assert _generation_pieces(demo, None, ''.join(clauses)) == clauses

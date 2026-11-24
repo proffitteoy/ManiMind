@@ -1,4 +1,4 @@
-"""TTS 适配层：本地、命令、F5 与远程声音服务。"""
+"""TTS 适配层：本地、命令、F5、Pocket TTS 与托管声音服务。"""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -29,6 +30,19 @@ class TTSJob:
 class TTSAdapter(Protocol):
     def synthesize(self, job: TTSJob) -> str:
         """执行 TTS 并返回产物路径。"""
+
+
+def pocket_spoken_text(text: str, pronunciations: dict[str, str]) -> str:
+    """Pronunciation-only frontend; the canonical written script is unchanged."""
+    text = re.sub(r'(?<!\d)(\d{4})(?=\s*年)',
+        lambda m: ''.join('零一二三四五六七八九'[int(c)] for c in m[1]), text)
+    for word in sorted(pronunciations, key=len, reverse=True):
+        text = re.sub(r'(?<![A-Za-z])'+re.escape(word)+r'(?![A-Za-z])',
+                      lambda _m: pronunciations[word], text)
+    text = re.sub(r'(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])', '', text)
+    text = re.sub(r'(?<=[\u3400-\u9fff])·(?=[\u3400-\u9fff])', '', text)
+    text = re.sub(r'[—–]+', '，', text)
+    return text
 
 
 class NoopTTSAdapter:
@@ -162,6 +176,220 @@ class CommandTTSAdapter:
 class _NoSpeechRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+class PocketTTSAdapter:
+    """在独立 Python 进程中调用已准备的中文模型，不在编排进程加载 PyTorch。"""
+
+    def synthesize(self, job: TTSJob) -> str:
+        python = os.environ.get("MANIMIND_POCKET_PYTHON", "").strip()
+        model_dir = Path(os.environ.get("MANIMIND_POCKET_MODEL_DIR", ""))
+        reference = Path(os.environ.get("MANIMIND_POCKET_REFERENCE_AUDIO", ""))
+        calibration = Path(os.environ.get("MANIMIND_POCKET_CALIBRATION_AUDIO") or str(reference))
+        if not python or not Path(python).is_file() or not reference.is_file() or not calibration.is_file():
+            raise ValueError("pocket_tts_requires_python_model_and_reference")
+        model_files = {}
+        for name in ("demo.py", "tn.py", "config.yaml", "tokenizer.model", "model_int8.pt"):
+            path = model_dir / name
+            if not path.is_file():
+                raise ValueError(f"pocket_tts_model_file_missing:{name}")
+            with path.open("rb") as stream:
+                model_files[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+        if not job.script_text.strip():
+            raise ValueError("pocket_tts_text_empty")
+        if not job.language.lower().startswith("zh"):
+            raise ValueError("pocket_tts_zh_language_required")
+        timeout = float(os.environ.get("MANIMIND_POCKET_TIMEOUT", "600"))
+        if not 0 < timeout <= 3600:
+            raise ValueError("invalid_pocket_tts_timeout")
+        identity = subprocess.run([python, "-c",
+            "import importlib.metadata as m,json; print(json.dumps({n:m.version(n) for n in ['pocket-tts','torch','wetext']}))"],
+            capture_output=True, text=True, encoding="utf-8", timeout=30, check=True)
+        versions = json.loads(identity.stdout)
+        if versions.get("pocket-tts") != "3.0.2":
+            raise ValueError("pocket_tts_zh_requires_pocket_tts_3_0_2")
+        with reference.open("rb") as stream:
+            reference_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        from .audio_quality import SPEECH_POLICY, inspect_wav
+        worker_path = Path(__file__).with_name("pocket_worker.py")
+        quality_path = Path(__file__).with_name("audio_quality.py")
+        pronunciation_path = Path(os.environ.get('MANIMIND_POCKET_PRONUNCIATION_FILE') or
+                                  str(Path(__file__).resolve().parents[2]/'configs/speech-pronunciation.json'))
+        pronunciations = json.loads(pronunciation_path.read_text(encoding='utf-8')) if pronunciation_path.is_file() else {}
+        if not isinstance(pronunciations, dict) or any(not isinstance(k,str) or not isinstance(v,str) for k,v in pronunciations.items()):
+            raise ValueError('invalid_pocket_pronunciation_dictionary')
+        attempts = int(os.environ.get('MANIMIND_POCKET_ATTEMPTS','6'))
+        if not 1 <= attempts <= 12:
+            raise ValueError('pocket_attempts_must_be_between_1_and_12')
+        inputs = {"adapter_version": 3, "max_chunk_tokens": 40, "soft_chunk_tokens":26,
+                  "chunk_token_budgets": [32, 40],
+                  "clause_merge_below_tokens":16, "text": job.script_text.strip(), "model_files": model_files,
+                  'spoken_text':pocket_spoken_text(job.script_text.strip(),pronunciations),
+                  'pronunciations':{key:value for key,value in pronunciations.items()
+                      if re.search(r'(?<![A-Za-z])'+re.escape(key)+r'(?![A-Za-z])',job.script_text)},
+                  'adapter_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                  'max_attempts':attempts,
+                  "speech_policy": SPEECH_POLICY,
+                  "orchestration_sha256": hashlib.sha256(worker_path.read_bytes()+quality_path.read_bytes()+Path(__file__).with_name('production_quality.py').read_bytes()).hexdigest(),
+                  "reference_sha256": reference_sha, "runtime_versions": versions,
+                  "calibration_sha256": hashlib.sha256(calibration.read_bytes()).hexdigest(),
+                  "calibration_receipt_sha256": hashlib.sha256(calibration.with_suffix('.receipt.json').read_bytes()).hexdigest() if calibration.with_suffix('.receipt.json').is_file() else None,
+                  "cache_version": os.environ.get("MANIMIND_POCKET_CACHE_VERSION", "1")}
+        inputs['formula_phrases'] = sorted({part for key, value in inputs['pronunciations'].items()
+            if re.search(r'[=^_≤≥−³\u0370-\u03ffA-Za-z]', key)
+            for part in re.split(r'[，。！？；、,:：;!?]', value) if part})
+        request_sha = hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        target = Path(job.output_path).resolve().parent / "pocket-tts" / f"{request_sha}.wav"
+        receipt_path = target.with_suffix(".receipt.json")
+        if target.exists() or receipt_path.exists():
+            if not target.is_file() or not receipt_path.is_file():
+                raise RuntimeError("pocket_tts_cache_incomplete")
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            with target.open("rb") as stream:
+                actual_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+            if (receipt.get("request_sha256") != request_sha or receipt.get("inputs") != inputs
+                    or receipt.get("wav_sha256") != actual_sha):
+                raise RuntimeError("pocket_tts_cache_changed")
+            return str(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        pending = target.with_suffix(".pending.wav")
+        text_path = target.with_suffix(".input.txt")
+        text_path.write_text(inputs["spoken_text"], encoding="utf-8")
+        env = os.environ.copy()
+        env.update(TORCH_FORCE_WEIGHTS_ONLY_LOAD="1", HF_HUB_OFFLINE="1",
+                   TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_IMPLICIT_TOKEN="1",
+                   PYTHONIOENCODING="utf-8")
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1]) + os.pathsep + env.get("PYTHONPATH", "")
+        chunk_identity = {key:value for key,value in inputs.items() if key not in {'text','spoken_text','pronunciations','max_attempts'}}
+        env['MANIMIND_POCKET_CHUNK_CACHE_KEY'] = hashlib.sha256(json.dumps(chunk_identity,sort_keys=True).encode()).hexdigest()
+        env['MANIMIND_POCKET_CHUNK_CACHE_DIR'] = str(target.parent/'chunks')
+        env['MANIMIND_POCKET_ATTEMPTS'] = str(attempts)
+        env['MANIMIND_POCKET_FORMULA_PHRASES'] = json.dumps(inputs['formula_phrases'], ensure_ascii=False)
+        temporary_dir = target.parent / "tmp"
+        temporary_dir.mkdir(exist_ok=True)
+        env.update(TEMP=str(temporary_dir), TMP=str(temporary_dir))
+        try:
+            logs = []
+            for chunk_budget in inputs['chunk_token_budgets']:
+                env['MANIMIND_POCKET_CHUNK_TOKENS'] = str(chunk_budget)
+                result = subprocess.run([python, "-m", "manimind.pocket_worker", str(model_dir.resolve()),
+                    str(reference.resolve()), str(text_path), str(pending)],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout)
+                logs.append(f'CHUNK_BUDGET={chunk_budget}\n{result.stdout}\n{result.stderr}')
+                target.with_suffix(".generation.log").write_text('\n'.join(logs), encoding="utf-8")
+                if result.returncode == 0 or 'pocket_chunk_quality_failed:' not in result.stderr:
+                    break
+            if result.returncode != 0:
+                raise RuntimeError("pocket_tts_generation_failed:" + result.stderr[-1600:])
+            with wave.open(str(pending), "rb") as audio:
+                if audio.getnchannels() != 1 or audio.getsampwidth() != 2 or audio.getnframes() <= 0:
+                    raise RuntimeError("pocket_tts_requires_nonempty_mono_pcm16")
+                sample_rate = audio.getframerate()
+                frame_count = audio.getnframes()
+                frames = audio.readframes(frame_count)
+            if len(frames) != frame_count * 2:
+                raise RuntimeError("pocket_tts_audio_truncated")
+            import array
+
+            samples = array.array("h", frames)
+            if sys.byteorder != "little":
+                samples.byteswap()
+            rms = (sum(value * value for value in samples) / len(samples)) ** 0.5 / 32768
+            if rms < 0.001:
+                raise RuntimeError("pocket_tts_audio_silent")
+            chunks_line = next((line for line in result.stdout.splitlines() if line.startswith("MANIMIND_CHUNKS=")), None)
+            if chunks_line is None:
+                raise RuntimeError("pocket_tts_chunk_evidence_missing")
+            chunks = json.loads(chunks_line.split("=", 1)[1])
+            quality = inspect_wav(pending, inputs["text"], reference=calibration, chunks=chunks)
+            if quality["status"] != "pass":
+                raise RuntimeError("pocket_tts_quality_failed:" + ",".join(quality["issues"]))
+            pending.replace(target)
+            with target.open("rb") as stream:
+                wav_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+            receipt = {"schema_version": 1, "provider": "pocket_tts", "request_sha256": request_sha,
+                       "chosen_chunk_tokens": chunk_budget,
+                       "inputs": inputs, "wav_sha256": wav_sha, "sample_rate": sample_rate,
+                       "duration_seconds": frame_count / sample_rate, "rms": rms,
+                       "chunks": chunks, "audio_quality": quality,
+                       "acceptance": "generated_not_listening_approved", "writer": "Pocket TTS adapter",
+                       "consumers": ["timing", "reviewer", "finalize"], "lifecycle": "This exact local synthesis",
+                       "invalidation": "Model, runtime, text, reference, cache version, audio or receipt changes"}
+            with receipt_path.open("x", encoding="utf-8") as stream:
+                json.dump(receipt, stream, ensure_ascii=False, indent=2)
+        finally:
+            text_path.unlink(missing_ok=True)
+            pending.unlink(missing_ok=True)
+        return str(target)
+
+
+class ElevenLabsTTSAdapter:
+    """通过官方文字转语音 API 获取 PCM，并缓存可审核的 WAV 与回执。"""
+
+    def synthesize(self, job: TTSJob) -> str:
+        api_key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+        voice_id = os.environ.get("ELEVENLABS_VOICE_ID", "").strip()
+        if not api_key:
+            raise ValueError("missing_ELEVENLABS_API_KEY")
+        if not voice_id or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for char in voice_id):
+            raise ValueError("missing_or_invalid_ELEVENLABS_VOICE_ID")
+        text = job.script_text.strip()
+        if not text or len(text) > 10000:
+            raise ValueError("elevenlabs_text_requires_1_to_10000_characters")
+        speed = float(os.environ.get("ELEVENLABS_SPEED", "0.95"))
+        timeout = float(os.environ.get("ELEVENLABS_TIMEOUT", "600"))
+        if not 0.7 <= speed <= 1.2 or not 0 < timeout <= 3600:
+            raise ValueError("invalid_elevenlabs_speed_or_timeout")
+        endpoint = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}?output_format=pcm_24000"
+        payload = {"text": text, "model_id": os.environ.get("ELEVENLABS_MODEL", "eleven_multilingual_v2"),
+                   "voice_settings": {"speed": speed}}
+        request_sha = hashlib.sha256(json.dumps(
+            {"endpoint": endpoint, "request": payload,
+             "cache_version": os.environ.get("ELEVENLABS_CACHE_VERSION", "1")},
+            sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        target = Path(job.output_path).parent / "elevenlabs" / f"{request_sha}.wav"
+        receipt_path = target.with_suffix(".receipt.json")
+        if target.exists() or receipt_path.exists():
+            if not target.is_file() or not receipt_path.is_file():
+                raise RuntimeError("elevenlabs_cache_incomplete")
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            with target.open("rb") as stream:
+                actual_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+            if (receipt.get("request_sha256") != request_sha or receipt.get("request") != payload
+                    or receipt.get("voice_id") != voice_id or receipt.get("wav_sha256") != actual_sha):
+                raise RuntimeError("elevenlabs_cache_changed")
+            return str(target)
+        opener = urllib.request.build_opener(_NoSpeechRedirects())
+        request = urllib.request.Request(endpoint, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            {"Content-Type": "application/json", "xi-api-key": api_key})
+        with opener.open(request, timeout=timeout) as response:
+            content_type = response.headers.get_content_type()
+            if content_type not in {"audio/pcm", "audio/x-pcm", "audio/raw", "application/octet-stream"}:
+                raise RuntimeError("elevenlabs_response_not_pcm")
+            data = response.read(32 * 1024 * 1024 + 1)
+            request_id = response.headers.get("request-id")
+        if not data or len(data) % 2 or len(data) > 32 * 1024 * 1024:
+            raise RuntimeError("elevenlabs_invalid_pcm_length")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as stream:
+            with wave.open(stream, "wb") as audio:
+                audio.setnchannels(1)
+                audio.setsampwidth(2)
+                audio.setframerate(24000)
+                audio.writeframes(data)
+        with target.open("rb") as stream:
+            wav_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        receipt = {"schema_version": 1, "provider": "elevenlabs", "request_sha256": request_sha,
+                   "request": payload, "voice_id": voice_id, "output_format": "pcm_24000",
+                   "request_id": request_id, "wav_sha256": wav_sha,
+                   "sample_rate": 24000, "duration_seconds": len(data) / 48000,
+                   "acceptance": "generated_not_listening_approved",
+                   "writer": "ElevenLabs TTS adapter", "consumers": ["reviewer", "timing", "finalize"],
+                   "lifecycle": "This exact request and received WAV",
+                   "invalidation": "Text, model, voice, speed, cache version, audio or receipt changes"}
+        with receipt_path.open("x", encoding="utf-8") as stream:
+            json.dump(receipt, stream, ensure_ascii=False, indent=2)
+        return str(target)
 
 
 class RemoteSpeechTTSAdapter:
@@ -443,6 +671,10 @@ def build_tts_adapter(provider: str = "noop") -> TTSAdapter:
         return CommandTTSAdapter(template)
     if normalized == "remote_speech":
         return RemoteSpeechTTSAdapter()
+    if normalized == "elevenlabs":
+        return ElevenLabsTTSAdapter()
+    if normalized == "pocket_tts":
+        return PocketTTSAdapter()
     if normalized in {"f5_tts", "f5-tts", "f5"}:
         return F5TTSAdapter(
             model=os.environ.get("MANIMIND_F5_MODEL", "F5TTS_v1_Base").strip()

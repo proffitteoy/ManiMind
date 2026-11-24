@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from manimind.artifact_store import output_path_for_key
 from manimind.bootstrap import build_runtime_layout
 from manimind.executor import run_to_review
 from manimind.models import RuntimeLayout, SegmentModality, SegmentSpec, SourceBundle
@@ -49,6 +50,8 @@ def _build_demo_plan(root: Path, source_file: Path):
 
 
 def _install_executor_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from production_fixtures import wrap_role,wrap_render,install_voice
+    install_voice(monkeypatch)
     monkeypatch.setattr("manimind.executor.load_llm_runtime_config", lambda: object())
 
     def _fake_call_json_role(**kwargs):
@@ -163,11 +166,13 @@ def _install_executor_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
         target.write_bytes(b"fake-mp4")
         return WorkerRunResult(task.owner_role, segment.id, "manim ok", [str(target)], {"worker": "manim"})
 
-    monkeypatch.setattr("manimind.executor._call_json_role", _fake_call_json_role)
-    monkeypatch.setattr("manimind.executor.render_with_worker", _fake_render_with_worker)
+    monkeypatch.setattr("manimind.executor._call_json_role", wrap_role(_fake_call_json_role))
+    monkeypatch.setattr("manimind.executor.render_with_worker", wrap_render(_fake_render_with_worker))
 
 
 def _install_trace_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from production_fixtures import wrap_generator,wrap_render,install_voice
+    install_voice(monkeypatch)
     monkeypatch.setattr("manimind.executor.load_llm_runtime_config", lambda: object())
 
     def _fake_generate_json_for_role(*, cfg, role_id, instructions, prompt):
@@ -269,8 +274,8 @@ def _install_trace_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
         target.write_text("ok", encoding="utf-8")
         return WorkerRunResult(task.owner_role, segment.id, "ok", [str(target)], {"worker": task.owner_role})
 
-    monkeypatch.setattr("manimind.executor.generate_json_for_role", _fake_generate_json_for_role)
-    monkeypatch.setattr("manimind.executor.render_with_worker", _fake_render_with_worker)
+    monkeypatch.setattr("manimind.executor.generate_json_for_role", wrap_generator(_fake_generate_json_for_role))
+    monkeypatch.setattr("manimind.executor.render_with_worker", wrap_render(_fake_render_with_worker))
 
 
 def test_rerun_plan_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -328,3 +333,25 @@ def test_return_selective_rerun_resets_target_tasks(
     task_by_id = {item["id"]: item for item in runtime.execution_tasks}
     assert task_by_id["plan.storyboard"]["status"] == "pending"
     assert task_by_id["review.outputs"]["status"] == "pending"
+
+
+def test_run_to_review_repairs_missing_approved_outputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_file = tmp_path / "source.md"
+    source_file.write_text("proof $$x^2$$", encoding="utf-8")
+    plan = _build_demo_plan(tmp_path, source_file)
+    _install_executor_stubs(monkeypatch)
+
+    first = run_to_review(plan=plan, session_id="session-1", source_manifest="demo.json")
+    assert first["rendered_tasks"]
+
+    approved_key = f"{plan.project_id}.manim.seg-1.approved"
+    approved_path = output_path_for_key(plan, "session-1", approved_key)
+    assert approved_path.exists()
+    approved_path.unlink()
+
+    second = run_to_review(plan=plan, session_id="session-2", source_manifest="demo.json")
+    assert second["rendered_tasks"]
+    assert approved_path.exists()

@@ -34,6 +34,8 @@ def test_check_external_paths_matches_real_repo_layout(tmp_path) -> None:
     result = check_external_paths(tmp_path)
 
     assert result == {
+        "swiss_skill": False,
+        "swiss_template": False,
         "html_skill_root": True,
         "hyperframes_root": True,
         "manim_skill_file": True,

@@ -1,0 +1,171 @@
+"""Swiss skill 接入的合同反例和可选真实渲染检查。"""
+import copy
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from manimind.swiss_production import (SKILL, compose_shot, skill_context, validate_shot_plan,
+    require_swiss_evidence, require_swiss_review, shot_review_evidence)
+from production_fixtures import shot_plan_reply, swiss_slots
+
+
+def entry(duration=90):
+    return {'segment_id':'test', 'narration':'同一个点沿着轴线移动。观察它经过的路径，再比较起点与终点。',
+            'duration_seconds':duration}
+
+
+def test_skill_loads_full_workflow_and_selected_type_without_reading_gallery():
+    context = skill_context('diagram:flowchart')
+    assert context['skill'] == (SKILL/'SKILL.md').read_text(encoding='utf-8-sig')
+    assert set(context['references']) >= {'swiss-system','chart-skill-bridge','chart-vocabulary','production-spec'}
+    assert 'selected_chart_skill' in context and 'selected_chart_type' in context
+    assert 'template.html' not in context
+
+
+@pytest.mark.parametrize('change,reason', [
+    (lambda s:s[0].pop('chart_type'),'selection_required'),
+    (lambda s:s[0].update(start_seconds=1),'timing_invalid'),
+    (lambda s:s[0].update(end_seconds=60),'duration_outside'),
+    (lambda s:s[0].update(narration_quote='不存在的原文'),'quote_not_in'),
+    (lambda s:s[1].update(shot_id=s[0]['shot_id']),'id_invalid'),
+])
+def test_planner_cannot_skip_selection_or_coverage(change, reason):
+    row=entry()
+    shots=shot_plan_reply([row])['swiss_shots']
+    change(shots)
+    with pytest.raises(ValueError,match=reason):
+        validate_shot_plan(shots,[row])
+
+
+def test_long_narration_is_split_without_changing_text_or_audio_duration():
+    row=entry(101)
+    original=copy.deepcopy(row)
+    shots=shot_plan_reply([row])['swiss_shots']
+    validate_shot_plan(shots,[row])
+    assert len(shots)==3 and shots[-1]['end_seconds']==101 and row==original
+
+
+@pytest.mark.parametrize('field,value,reason', [
+    ('markup','<html><body>自由生成整页</body></html>','outside_slot'),
+    ('css',':root{--paper:black}','changes_chassis'),
+    ('css','#shot-content #chart{width:100px} body{background:black}','changes_chassis'),
+    ('cue_code','window.__timelines={};','changes_chassis'),
+    ('cue_code','setTimeout(()=>{},100);','changes_chassis'),
+])
+def test_worker_cannot_replace_the_template(field,value,reason):
+    slots=swiss_slots();slots[field]=value
+    shot=shot_plan_reply([entry(18)])['swiss_shots'][0]
+    with pytest.raises(ValueError,match=reason):
+        compose_shot(slots,shot)
+
+
+def test_axis_tick_ids_and_quoted_narration_are_not_engine_identifiers():
+    slots=swiss_slots()
+    slots['cue_code']="// 不调用 tick，不改写 DUR\non(0,()=>{$('#s1-tick-1');const id=`s1-tick-${1}`;});"
+    compose_shot(slots,shot_plan_reply([entry(18)])['swiss_shots'][0])
+    slots['cue_code']='on(0,()=>{const bad=`${window.__timelines={}}`;});'
+    with pytest.raises(ValueError,match='changes_chassis'):
+        compose_shot(slots,shot_plan_reply([entry(18)])['swiss_shots'][0])
+
+
+def test_legacy_html_output_and_boolean_reviews_are_rejected():
+    with pytest.raises(ValueError,match='receipt_required'):
+        require_swiss_evidence({'worker_role':'html_worker','metadata':{'visual_quality':{'status':'pass'}}})
+    evidence=[{'metadata':{'swiss_production':{'shots':[{'shot_id':'a'}]}}}]
+    with pytest.raises(ValueError,match='per_shot_review_required'):
+        require_swiss_review([],evidence)
+    with pytest.raises(ValueError,match='review_blocked'):
+        require_swiss_review([{'shot_id':'a','system':True}],evidence)
+
+
+def test_actual_adapter_receipt_binds_template_plan_and_four_frames(tmp_path,monkeypatch):
+    from test_worker_adapters import _plan,_task,_shared_context,_install_text_stub
+    from manimind.worker_adapters import HtmlWorkerAdapter
+    _install_text_stub(monkeypatch)
+    plan=_plan(tmp_path)
+    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
+        session_id='swiss-test',shared_context=_shared_context())
+    evidence={'worker_role':'html_worker','segment_id':'seg-1','metadata':result.metadata,'artifact_files':result.artifact_files}
+    require_swiss_evidence(evidence)
+    assert len(shot_review_evidence([evidence])[0]['actual_mp4_key_frames']) == 4
+    record=result.metadata['swiss_production']['shots'][0]
+    page=Path(record['html_path']);page.write_text(page.read_text(encoding='utf-8')+'<!-- manual change -->',encoding='utf-8')
+    with pytest.raises(ValueError,match='artifact_changed'):
+        require_swiss_evidence(evidence)
+
+
+def test_missing_fourth_key_frame_blocks_even_with_pass_status(tmp_path,monkeypatch):
+    from test_worker_adapters import _plan,_task,_shared_context,_install_text_stub
+    from manimind.worker_adapters import HtmlWorkerAdapter
+    from manimind.swiss_production import sha
+    _install_text_stub(monkeypatch);plan=_plan(tmp_path)
+    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
+        session_id='swiss-test',shared_context=_shared_context())
+    record=result.metadata['swiss_production']['shots'][0]
+    path=Path(record['visual_report']);report=json.loads(path.read_text(encoding='utf-8'))
+    report['samples'].pop();path.write_text(json.dumps(report),encoding='utf-8')
+    # 模拟检查器错误地仍报pass；门禁独立核验时点覆盖。
+    record['bindings'][str(path.resolve())]=sha(path)
+    with pytest.raises(ValueError,match='four_key_frames_required'):
+        require_swiss_evidence({'worker_role':'html_worker','metadata':result.metadata})
+
+
+@pytest.mark.skipif(os.environ.get('MANIMIND_RUN_RENDER_SMOKE')!='1',reason='explicit real Chrome/FFmpeg/OCR smoke')
+@pytest.mark.parametrize('multiple',[False,True])
+def test_real_swiss_worker_render(tmp_path,monkeypatch,multiple):
+    from test_worker_adapters import _plan,_task,_shared_context
+    from manimind.worker_adapters import HtmlWorkerAdapter
+    root=Path(os.environ.get('MANIMIND_SMOKE_ROOT',str(tmp_path)))/('multiple' if multiple else 'single')
+    plan=_plan(root)
+    context=_shared_context()
+    if multiple:
+        row=context['storyboard_outline'][0];row['duration_seconds']=30
+        first=context['swiss_shots'][0];first['end_seconds']=15
+        context['swiss_shots'].append({**first,'shot_id':'seg-1-2','start_seconds':15,'end_seconds':30})
+    monkeypatch.setattr('manimind.worker_adapters.load_llm_runtime_config',lambda:object())
+    monkeypatch.setattr('manimind.worker_adapters.generate_text_for_role',lambda **_:(json.dumps(swiss_slots()),{'model':'deterministic-smoke'}))
+    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
+        session_id='swiss-browser-smoke',shared_context=context)
+    require_swiss_evidence({'worker_role':'html_worker','metadata':result.metadata,'artifact_files':result.artifact_files})
+    assert result.metadata['swiss_production']['shots']
+
+
+@pytest.mark.skipif(os.environ.get('MANIMIND_RUN_LIVE_SKILL_SMOKE')!='1',reason='explicit official DeepSeek integration smoke')
+def test_live_coordinator_and_worker_use_the_swiss_skill(tmp_path):
+    from test_worker_adapters import _plan,_task,_shared_context
+    from manimind.worker_adapters import HtmlWorkerAdapter
+    from manimind.executor import _call_json_role
+    from manimind.llm_client import load_llm_runtime_config
+    from manimind.prompt_system import swiss_shot_plan_recipe,PromptRecipe
+    from manimind.context_assembly import PromptSectionCache
+    from manimind.models import PipelineStage
+    from manimind.swiss_production import write_index
+    cfg=load_llm_runtime_config()
+    assert all(route.base_url.rstrip('/') in {'https://api.deepseek.com','https://api.deepseek.com/v1'}
+               for route in (cfg.primary,cfg.review,cfg.worker)), 'live smoke requires authorized official DeepSeek endpoint'
+    root=Path(os.environ.get('MANIMIND_SMOKE_ROOT',str(tmp_path)))/'live'
+    plan=_plan(root);context=_shared_context()
+    row=context['storyboard_outline'][0]
+    row.update(narration='把同一个点沿着横轴移动。起点和终点使用相同的坐标刻度，我们只比较位置，不把示意动画当作实验数据。',
+               duration_seconds=18,estimated_seconds=18)
+    context['research_summary']='公开的流程测试示例：点沿一条数轴移动，不代表论文数据。'
+    reply,_=_call_json_role(cfg=cfg,plan=plan,session_id='live-skill-smoke',role_id='coordinator',
+        stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=swiss_shot_plan_recipe(),
+        payload={'entries':[row],'visual_references':skill_context()},prompt_cache=PromptSectionCache())
+    validate_shot_plan(reply['swiss_shots'],[row]);context['swiss_shots']=reply['swiss_shots']
+    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
+        session_id='live-skill-smoke',shared_context=context)
+    evidence={'worker_role':'html_worker','segment_id':'seg-1','metadata':result.metadata,'artifact_files':result.artifact_files}
+    require_swiss_evidence(evidence)
+    write_index(Path(plan.runtime_layout.output_dir),[evidence])
+    recipe=PromptRecipe(name='swiss-shot-qa',focus='逐镜Swiss四问审核',deliverable='逐镜审核JSON',
+        task_brief='仅核验这次公开几何示例的Swiss制作。根据源码、实测浏览器几何和实际MP4 OCR/色板证据审四问，不冒充已观看本地图片或整片。',
+        response_contract='返回summary,decision=pending_human_confirmation,risk_notes,must_check,evidence_checks及swiss_shot_checks；每镜shot_id与system/flatness/hierarchy/chart_match，每项{status:ok|block|missing,evidence:具体源码或测量依据}。')
+    audit,_=_call_json_role(cfg=cfg,plan=plan,session_id='live-skill-smoke',role_id='reviewer',stage=PipelineStage.REVIEW,
+        task_id='review.outputs',recipe=recipe,payload={'visual_skill':skill_context(),'swiss_shot_evidence':shot_review_evidence([evidence])},
+        prompt_cache=PromptSectionCache())
+    audit_path=Path(plan.runtime_layout.output_dir)/'swiss-smoke-audit.json'
+    audit_path.write_text(json.dumps(audit,ensure_ascii=False,indent=2),encoding='utf-8')
+    require_swiss_review(audit.get('swiss_shot_checks'),[evidence])
