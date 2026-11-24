@@ -1,8 +1,115 @@
-"""Deterministic local audio fixture."""
+"""Deterministic external model/renderer fixtures for orchestration tests."""
+import hashlib
+import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 import wave
-from manimind.production_quality import text_units
+
+from manimind.production_quality import fingerprint, text_units
+
+NARRATIVE={"central_question":"如何得到结论", "throughline":"从给定对象经过构造得到结论", "ending_answer":"该构造在给定条件下得到结论"}
+
+
+def final_review_reply(reply, payload=None):
+    reply['overall_quality']='pass'
+    reply['script_quality']={key:True for key in ['has_hooks','has_motivation_before_formulas',
+        'has_bridges','sounds_like_speech','no_consecutive_high_density']}
+    reply['return_recommendation_if_needed']={'should_return':False}
+    reply['swiss_shot_checks']=[{'shot_id':s['shot_id'], **{name:{'status':'ok','evidence':'external reviewer fixture for '+s['shot_id']}
+        for name in ('system','flatness','hierarchy','chart_match')}} for e in (payload or {}).get('render_evidence', [])
+        for s in e.get('metadata', {}).get('swiss_production', {}).get('shots', [])]
+    return reply
+
+
+def shot_plan_reply(entries):
+    shots=[]
+    for entry in entries:
+        count=max(1,math.ceil(entry['duration_seconds']/45))
+        for i in range(count):
+            shots.append({'segment_id':entry['segment_id'], 'shot_id':entry['segment_id']+f'-{i+1}',
+                'title':'对象的变化', 'start_seconds':entry['duration_seconds']*i/count,
+                'end_seconds':entry['duration_seconds']*(i+1)/count, 'chart_type':'builtin:geometry',
+                'page_class':'A','selection_reason':'通过几何对象展示构造', 'source':'测试示意',
+                'narration_quote':entry['narration'],'visual_action':'移动焦点并保持对象'})
+    return {'swiss_shots':shots, 'script_outline':[], 'storyboard_master':{}, 'handoff_notes':{}}
+
+
+def swiss_slots():
+    return {'css':'#shot-content #head{position:absolute;left:88px;top:88px} #shot-content #chart{position:absolute;left:88px;top:270px;width:1744px;height:720px}',
+            'markup':'<div id="head"><div class="eyebrow">构造 · 示意</div><div class="h1">同一对象的变化</div></div><svg id="chart" viewBox="0 0 1744 720"><path d="M200 360H1500" stroke="var(--ink)"/><circle id="focus" cx="200" cy="360" r="24" fill="var(--accent)"/></svg>',
+            'cue_code':"on(0,()=>{tws.push({t:0,d:1000,e:eo,f:p=>$('#focus').setAttribute('cx',200+1000*p)});});"}
+
+
+def coordinator_reply(reply, payload):
+    reply['narrative_contract']=payload.get('narrative_contract',NARRATIVE)
+    reply['full_narration']='\n\n'.join(s['narration'] for s in reply['script_outline'])
+    previous='given objects'
+    previous_id=''
+    for row in reply['script_outline']:
+        row.update(purpose='explain the construction',input_state=previous,output_state='result of '+row['segment_id'],
+                   input_from=previous_id,
+                   visual_beats=[{'start_fraction':0,'end_fraction':1,'action':'展示对象的变化','on_screen_text':['对象','结论']}])
+        previous=row['output_state']
+        previous_id=row['segment_id']
+    return reply
+
+
+def audit_reply(candidate):
+    rows=candidate['segments']
+    return {'summary':'fixture audit','decision':'pending_human_confirmation','risk_notes':[], 'must_check':[],
+            'candidate_sha256':fingerprint(candidate),
+            'evidence_checks':[{'name':name,'status':'ok','evidence':'checked fixture source and complete narration'}
+                               for name in ['mathematics','claim_scope','continuity','spoken_language','visual_load']],
+            'continuity_pairs':[{'from_segment':a['segment_id'],'to_segment':b['segment_id'],
+                'from_quote':a['narration'],'to_quote':b['narration'],'reason':'the second uses the established result','status':'ok'}
+                for a,b in zip(rows,rows[1:])],
+            'return_recommendation_if_needed':{'should_return':False}}
+
+
+def wrap_role(call):
+    def wrapped(**kwargs):
+        if kwargs['recipe'].name == 'swiss-shot-plan':
+            return shot_plan_reply(kwargs['payload']['entries']), {'model':'fixture-shot-planner'}
+        if kwargs['recipe'].name == 'approved-visual-plan':
+            import copy
+            candidate = copy.deepcopy(kwargs['payload']['candidate'])
+            return {'script_outline':candidate['segments'], 'narrative_contract':candidate['narrative_contract'],
+                    'storyboard_master':{}, 'handoff_notes':{}}, {'model':'fixture-visual-plan'}
+        if kwargs['recipe'].name == 'script-repair':
+            candidate = kwargs['payload']['candidate']
+            return {'script_outline':candidate['segments'], 'narrative_contract':candidate['narrative_contract'],
+                    'storyboard_master':{}, 'handoff_notes':{}}, {'model':'fixture-repair'}
+        if kwargs['recipe'].name=='script-preflight':
+            return audit_reply(kwargs['payload']['candidate']),{'model':'fixture-auditor'}
+        reply,meta=call(**kwargs)
+        if kwargs['role_id']=='coordinator':
+            reply=coordinator_reply(reply,kwargs['payload'])
+        if kwargs['role_id']=='reviewer':
+            reply=final_review_reply(reply, kwargs['payload'])
+        return reply,meta
+    return wrapped
+
+
+def wrap_generator(call):
+    def wrapped(**kwargs):
+        payload=json.loads(kwargs['prompt'].split('输入载荷（JSON）：\n',1)[1])
+        if kwargs['role_id'] == 'coordinator' and 'entries' in payload:
+            return shot_plan_reply(payload['entries']), {'model':'fixture-shot-planner'}
+        if kwargs['role_id'] == 'coordinator' and 'audit' in payload:
+            candidate = payload['candidate']
+            return {'script_outline':candidate['segments'], 'narrative_contract':candidate['narrative_contract'],
+                    'storyboard_master':{}, 'handoff_notes':{}}, {'model':'fixture-repair'}
+        if kwargs['role_id']=='reviewer' and 'candidate_sha256' in payload:
+            return audit_reply(payload['candidate']),{'model':'fixture-auditor'}
+        reply,meta=call(**kwargs)
+        if kwargs['role_id']=='coordinator':
+            reply=coordinator_reply(reply,payload)
+        if kwargs['role_id']=='reviewer':
+            reply=final_review_reply(reply, payload)
+        return reply,meta
+    return wrapped
+
 
 def write_voice(path, text, pitch=220, duration=None):
     path=Path(path)
@@ -15,3 +122,34 @@ def write_voice(path, text, pitch=220, duration=None):
         stream.setnchannels(1);stream.setsampwidth(2);stream.setframerate(sr);stream.writeframes(frames)
     return str(path)
 
+
+def install_voice(monkeypatch):
+    def synthesize(job):
+        return write_voice(job.output_path,job.script_text)
+    monkeypatch.setattr('manimind.tts.build_tts_adapter',lambda *_:SimpleNamespace(synthesize=synthesize))
+
+
+def visual_report(video, *, key_times=None):
+    video=Path(video)
+    frame=video.with_suffix('.frame.png')
+    frame.write_bytes(b'external OCR fixture frame')
+    report={'version':2,'status':'pass','video_sha256':hashlib.sha256(video.read_bytes()).hexdigest(),
+            'samples':[{'path':str(frame),'frame_sha256':hashlib.sha256(frame.read_bytes()).hexdigest(),'text_units':4,
+                        'time_seconds':t} for t in key_times or [0]]}
+    path=video.with_suffix('.visual-quality.json')
+    report['report_path']=str(path)
+    path.write_text(json.dumps(report),encoding='utf-8')
+    return report
+
+
+def wrap_render(call):
+    def wrapped(**kwargs):
+        result=call(**kwargs)
+        video=next((Path(p) for p in result.artifact_files if p.endswith('.mp4')),None)
+        if video is None:
+            return result
+        quality=visual_report(video)
+        result.metadata['visual_quality']=quality
+        result.artifact_files += [quality['report_path'],quality['samples'][0]['path']]
+        return result
+    return wrapped

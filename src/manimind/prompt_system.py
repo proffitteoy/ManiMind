@@ -159,6 +159,10 @@ def build_prompt_bundle(
     )
     sections = build_default_prompt_sections(packet)
     sections.extend(build_recipe_sections(packet, recipe))
+    if role_id in {"planner", "coordinator", "html_worker", "svg_worker", "manim_worker", "reviewer"}:
+        sections.append(section("production.visual-style", lambda:
+            "统一视觉规范（覆盖草稿中的其他美术建议；内容事实不变）：\n" +
+            (_REPO_ROOT / "configs/visual-style.json").read_text(encoding="utf-8")))
     prompt_sections = _render_sections(sections, cache)
     return PromptBundle(
         packet=packet,
@@ -180,10 +184,12 @@ def explorer_recipe() -> PromptRecipe:
             "只输出一个 JSON 对象。字段必须包含 "
             "`document_findings`, `formula_candidates`, `glossary_candidates`, "
             "`story_beats`, `risk_flags`, `source_highlights`。"
+            "document_findings 为对象数组；其余字段均为字符串数组，不要嵌套对象或按类别分组。"
         ),
         extra_rules=[
             "不要直接改写脚本或分镜，只给结构化发现。",
             "风险点要具体到术语、证明缺口、符号歧义或镜头负担。",
+            "优先核对 documents 中的方法与实验正文；excerpt_truncated=true 时须标明未覆盖范围。",
         ],
     )
 
@@ -199,10 +205,13 @@ def lead_summary_recipe() -> PromptRecipe:
         response_contract=(
             "只输出一个 JSON 对象。字段必须包含 "
             "`research_summary`, `glossary_terms`, `formula_catalog`, `style_guide`。"
+            "research_summary 必须为非空中文字符串；glossary_terms 和 style_guide 必须为字符串数组；"
+            "formula_catalog 必须为对象数组，每项含 formula（LaTeX 字符串）、explanation、usage（三者均为字符串）。"
         ),
         extra_rules=[
             "研究总结要先讲结论，再讲证明主线和应用价值。",
             "公式目录要保留用途说明，不能只列公式字符串。",
+            "从 documents 正文核对公式、方法和结论边界，不要将 source_excerpt 当作全部材料。",
         ],
     )
 
@@ -219,6 +228,7 @@ def planner_recipe() -> PromptRecipe:
             "只输出一个 JSON 对象。字段必须包含 "
             "`segment_priorities`（每条必须含 semantic_type、cognitive_goal、why_this_worker）, "
             "`must_checks`, `risk_flags`, `visual_briefs`, `narrative_arc`。"
+            "must_checks、risk_flags、narrative_arc 均为字符串数组；visual_briefs 为对象数组。"
         ),
         extra_rules=[
             "每个 segment 的目标必须清晰可审阅，不能写成泛泛的’介绍背景’。",
@@ -240,17 +250,100 @@ def coordinator_recipe() -> PromptRecipe:
         response_contract=(
             "只输出一个 JSON 对象。字段必须包含 "
             "`script_outline`, `storyboard_master`, `handoff_notes`, `quality_self_check`。"
-            "`quality_self_check` 必须含 every_segment_has_hook, every_formula_has_motivation, "
+            "script_outline 必须完整覆盖输入segments，逐项使用原始segment_id（禁止改成id或新编号），"
+            "每项含 narration、purpose、input_from、input_state、output_state、formulas、visual_beats；"
+            "每个visual_beat含start_fraction/end_fraction/action/on_screen_text。"
+            "`quality_self_check` 可记录 every_formula_has_motivation, "
             "adjacent_segments_have_bridge, no_consecutive_high_density, "
-            "last_segment_has_summary, narration_sounds_like_speech，且所有字段必须为 true。"
+            "last_segment_has_summary, narration_sounds_like_speech 的真实自查结果；不能预填通过或将自评作为审核。"
         ),
         extra_rules=[
             "脚本必须像成片旁白，而不是摘要条目。",
             "每段都要显式说明该段要让观众理解什么，而不是只重复公式。",
-            "每段必须有 hook_sentence 和 bridge_to_next。",
+            "输入包含 continuous_script 时，只按语义边界分镜，拼接旁白必须逐字保持通稿；不得每段重写一遍引子。",
+            "每段保留purpose、input_state、output_state；首段input_from为空，后段input_from逐字填写上一段segment_id。input_state描述如何使用前段output_state，正文须实际解释承接；不要求两段状态说明文字相同。",
+            "每段 visual_beats 使用 start_fraction/end_fraction 覆盖 0 到 1，含 action、on_screen_text 字符串数组；屏幕只保留关键标注，详细解释放旁白。",
+            "全片只需要一个开场；中段直接承接前段结论并说明新操作为何需要。禁止逐段重新提问、反复概括或机械加‘接下来’。",
             "handoff_notes 中每个 segment 必须有 worker_type、why_this_worker、narration_text。",
         ],
     )
+
+
+def continuous_script_recipe() -> PromptRecipe:
+    return PromptRecipe(
+        name="continuous-script", focus="先写一篇可以连续讲完的数学讲解，再安排画面。",
+        deliverable="全片通稿及论证主线 JSON",
+        task_brief="从原材料中选一条可解释的主线，连起具体对象、当前障碍、采用的方法和所得结论；通读整篇后再交给分镜阶段。",
+        response_contract="JSON 必须含 narrative_contract={central_question,throughline,ending_answer}、full_narration（完整连续口播字符串）；兼容角色契约的 script_outline=[]、storyboard_master={}、handoff_notes={}。",
+        extra_rules=["此阶段不安排每段 hook、不按媒介写短文，也不指定独特美术风格。",
+                     "输入分镜中的旧旁白仅为历史草稿；从研究事实重写全片，不沿用旧稿逐段润色。",
+                     "按论证焦点分段，前段建立的对象在后段继续使用；转换主题时解释已有结果如何支持下一步。",
+                     "保留关键条件与实验范围，但将重复边界说明放在第一次相关结论出现处；不逐句加免责话术。"],
+    )
+
+
+def humanizer_edit_recipe() -> PromptRecipe:
+    root = _REPO_ROOT / "resources/skills/mathematician-humanizer"
+    guide = (root / "SKILL.md").read_text(encoding="utf-8")
+    return PromptRecipe(
+        name="humanizer-editorial", focus="依据 Mathematician Humanizer v2 通读并改写整片口播。",
+        deliverable="修订后的完整脚本与分镜 JSON", task_brief="先读本稿数学审核，再通读整片；修复割裂、抽象空话、拗口术语和重复铺垫，保留数学条件、公式与来源范围。",
+        response_contract="返回 narrative_contract、script_outline、storyboard_master、handoff_notes、editorial_changes。script_outline 的 segment_id 顺序、formulas、input_from 必须保持；保留 input_state/output_state/purpose/visual_beats。旁白统一写 narration。",
+        extra_rules=[guide, "视频适配：按全片论证修订，不逐段制造 hook；原技能的文章独立公式块预算改为单个视觉节拍的阅读预算，必要推导不删。",
+                     "正文直接谈对象和因果关系，不把内部字段、审核条目、‘信息互补的可能’式概括当成解释。",
+                     "屏幕标注与口播分工；每屏至多 4 条短标注，总阅读单位至多 70、单条至多 26；公式按操作分步展示。",
+                     "视觉统一遵守共享 Swiss 规范；编辑时只按其预算调整标注和节拍，不另选主题。"],
+    )
+
+
+def script_audit_recipe() -> PromptRecipe:
+    return PromptRecipe(
+        name="script-preflight", focus="在花费配音与渲染前核验完整口播稿及视觉负担。",
+        deliverable="绑定当前稿件指纹的审核 JSON",
+        task_brief="回查原文核对数学、条件与归属，并逐对通读相邻段落；明确指出前段取得什么、后段为何需要承接它，不能仅检查有没有连接词。",
+        response_contract="JSON 含 summary、decision=pending_human_confirmation、risk_notes、must_check、candidate_sha256（输入原值）、evidence_checks 和 continuity_pairs、return_recommendation_if_needed。evidence_checks 必须分别有 name=mathematics/claim_scope/continuity/spoken_language/visual_load，status=ok|block|missing，evidence=具体核验理由。continuity_pairs 完整覆盖相邻段，每项含 from_segment/to_segment/from_quote/to_quote/reason/status；引文必须逐字来自实际旁白。退回建议含 should_return bool。",
+        extra_rules=["布尔自评、hook/bridge 字段存在和术语重合都不能证明连贯；拿不出正文依据就标 block。",
+                     "口播要能顺畅连续说出；检查指代不明、抽象名词堆叠、重复开场、孤立边界声明。",
+                     "对剪辑友好不等于一屏放满字；检查 visual_beats 每个时段的短标注数量和动作，长解释放在旁白。",
+                     "这是配音和渲染之前的预审，不因尚未生成的音频或OCR报告缺失而阻断；visual_load只审核当前分镜计划，实际帧检查留在渲染后。",
+                     "payload标明narration_user_accepted时，保留用户已认可文字的语言偏好；重复措辞等风格建议记入risk_notes，不能要求改写已认可稿。事实错误和指代矛盾仍应阻断。pending_audio表示估时会被实测WAV替换，不能推断流水线会强制压缩语速。",
+                     "这只是文本与分镜审核，不声称已经听过未生成的音频或看过未渲染的画面。"],
+    )
+
+
+def script_repair_recipe() -> PromptRecipe:
+    return PromptRecipe(
+        name='script-repair', focus='根据实际预审意见修复全片讲解与分镜',
+        deliverable='修复后的完整脚本、叙事契约与分镜JSON',
+        task_brief='逐项处理audit指出的数学、范围、正文承接与屏幕负担；回查原文后通读全片修复，不只添加连接词或免责声明。',
+        response_contract='返回narrative_contract、script_outline、storyboard_master、handoff_notes、repair_notes。script_outline必须是完整分镜对象数组，禁止用{full_narration,segments}包裹，也不能只列one_line摘要。保留输入segment_id与顺序，每项含narration、purpose、input_from、input_state、output_state、formulas、visual_beats；input_from引用前段segment_id。',
+        extra_rules=['旧audit只是返修问题清单，不是新稿通过回执；修复后必须重新审核。',
+                     '数学错误可依据原文修正公式与条件；不为保留旧稿维持错误。事实不支持的承诺应删除或收缩范围。',
+                     '降低同屏标签与公式叠加；来源标题写实际短标题，不写“两篇论文标题”等占位。',
+                     '修复完成返回全片，不能仅返回补丁；按共享Swiss规范，不调用配音或渲染。'],
+    )
+
+
+def approved_visual_recipe() -> PromptRecipe:
+    return PromptRecipe(
+        name='approved-visual-plan', focus='只改进已认可口播的视觉表达，保持文字和公式逐字不变',
+        deliverable='完整script_outline、原narrative_contract、storyboard_master和handoff_notes',
+        task_brief='根据AI_Animation Swiss图表词汇重做画面编排：以一条持续变化的对象链代替卡片拼贴；叙事、旁白和公式均已认可，不能改写。',
+        response_contract='script_outline为完整分镜对象数组，segment_id、narration、formulas与输入逐字一致；保留purpose/input_from/input_state/output_state，改进visual_beats/action/on_screen_text与worker_instructions。返回原narrative_contract和完整handoff_notes/storyboard_master。',
+        extra_rules=['每个时段只突出一个主要图形和一个动作；标题固定在左上，主图占主体区，标签就近附着对象，不并排堆三张说明卡。',
+                     '波形→局部窗口→坐标点→点云→距离过滤→持续图→两维特征→分类器/GRU拓扑分量，跨段保持形状、焦点位置和橙色语义。',
+                     '图像/V1旁证使用局部块与活动点阵的实际变换；三圆与克莱因瓶用不同阶段显示，不把两者Betti数混写。',
+                     '引子和结尾只设一次；每个长段在论证转折处切换图形状态，不能让观众盯同一张卡几十秒。',
+                     '只使用资料已有数值；实验比较用同尺度线图/点图，保留比较对象与范围；无数据时使用明确示意而不是虚构曲线。',
+                     '屏幕文字每拍最多4条且总70单位，单条26；来源分时显示；不照搬上游吉祥物、音效、播放按钮或在线字体。'],
+    )
+
+
+def visual_reference_context() -> dict:
+    root = _REPO_ROOT/'resources/references/ai-animation-swiss'
+    return {'source':json.loads((root/'SOURCE.json').read_text(encoding='utf-8')),
+            'chart_vocabulary':(root/'chart-vocabulary.md').read_text(encoding='utf-8-sig'),
+            'master_css':(root/'master.css').read_text(encoding='utf-8')}
 
 
 def reviewer_recipe() -> PromptRecipe:
@@ -274,6 +367,7 @@ def reviewer_recipe() -> PromptRecipe:
             "不能输出 approve/approved。",
             "evidence_checks 的每项必须含 name 和 status；通过用 ok，缺证据用 missing，发现阻断问题用 block。不得用通过项覆盖已有的 schema 检查。",
             "必须指出人工还需要看的具体风险，而不是只写’整体良好’。",
+            "evidence_checks 核验现有结构化产物、数学依据与技术检查；人工听审和完整播放的待办写入 must_check，由 human_reviewer 最终确认。decision=pending_human_confirmation 已表示尚未人工批准。",
             "必须检查配音语速与时长对齐：每段视觉产物时长与 timing_manifest 偏差是否 < 10%。",
             "必须检查叙事质量：hook、桥接、动机铺垫是否齐全。",
         ],
@@ -297,6 +391,7 @@ def html_worker_recipe() -> PromptRecipe:
     )
 
 
+
 def svg_worker_recipe() -> PromptRecipe:
     return PromptRecipe(
         name="svg-worker",
@@ -311,6 +406,7 @@ def svg_worker_recipe() -> PromptRecipe:
             "优先使用稳定 SVG 元素和 SMIL/CSS 动画，不引用外部资源。",
         ],
     )
+
 
 
 def manim_generate_recipe(backend: str = "manimce") -> PromptRecipe:
@@ -332,6 +428,7 @@ def manim_generate_recipe(backend: str = "manimce") -> PromptRecipe:
             "画面要适合最终视频，禁止只打印一页静态文本后结束。",
         ],
     )
+
 
 
 def manim_repair_recipe(backend: str = "manimce") -> PromptRecipe:

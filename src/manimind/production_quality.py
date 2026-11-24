@@ -1,7 +1,10 @@
-"""Shared version and reading-unit primitives for local speech checks."""
+"""Versioned production gates. Reports bind the text/media actually inspected."""
 from __future__ import annotations
+
 import hashlib
 import json
+import math
+from pathlib import Path
 import re
 from typing import Any
 
@@ -9,12 +12,172 @@ PRODUCTION_VERSION = 2
 MAX_SCREEN_UNITS = 70
 MAX_LABEL_UNITS = 26
 
+
+def policy_files() -> list[Path]:
+    root = Path(__file__).resolve().parents[2]
+    files = [Path(__file__),Path(__file__).with_name('audio_quality.py'),Path(__file__).with_name('pocket_worker.py'),
+             Path(__file__).with_name('prompt_system.py'),
+             Path(__file__).with_name('context_assembly.py'),
+             Path(__file__).with_name('worker_adapters.py'),
+             root/'scripts/html_to_video.js',root/'configs/visual-style.json']
+    files += list((root/'resources/prompts').rglob('*.md'))
+    files += list((root/'resources/skills/mathematician-humanizer').rglob('*.*'))
+    files += [p for p in (root/'resources/references/ai-animation-swiss').rglob('*') if p.is_file()]
+    files += [p for p in (root/'resources/skills/swiss-shot-demos').rglob('*') if p.is_file()]
+    return sorted(files)
+
+
+def policy_fingerprint() -> str:
+    root = Path(__file__).resolve().parents[2]
+    return fingerprint({str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in policy_files()})
+
+
+def source_fingerprint(plan) -> str:
+    from .artifact_store import output_path_for_key
+    paths={Path(plan.source_bundle.paper_path)}
+    paths.update(Path(p) for p in plan.source_bundle.note_paths)
+    paths.update(Path(d.path) for d in plan.source_bundle.documents)
+    paths.update(output_path_for_key(plan,'unused',f'{plan.project_id}.{key}') for key in
+                 ['research.summary','glossary','formula.catalog','style.guide'])
+    return fingerprint({'source_bundle':plan.source_bundle.to_dict(),
+        'segments':[s.to_dict() for s in plan.segments],
+        'files':{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths)}})
+
+
 def fingerprint(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-
 
 
 def text_units(text: str) -> int:
     """Layout units, not a linguistic quality score: CJK glyphs plus word tokens."""
     return len(re.findall(r"[\u3400-\u9fff]|[A-Za-z0-9]+", text))
 
+
+def script_content(outline: list[dict], narrative: dict) -> dict:
+    return {"narrative_contract": narrative, "segments": outline}
+
+
+def validate_script(outline: list[dict], narrative: dict) -> list[dict]:
+    issues = []
+    for field in ("central_question", "throughline", "ending_answer"):
+        if not isinstance(narrative.get(field), str) or not narrative[field].strip():
+            issues.append({"field": f"narrative_contract.{field}", "reason": "missing"})
+    for index, entry in enumerate(outline):
+        sid = entry["segment_id"]
+        for field in ("narration", "input_state", "output_state", "purpose"):
+            if not isinstance(entry.get(field), str) or not entry[field].strip():
+                issues.append({"segment_id": sid, "field": field, "reason": "missing"})
+        # State handoffs are explicit references. Semantic adequacy is checked by
+        # a separate full-script reviewer, never inferred from string overlap.
+        if index and entry.get("input_from") != outline[index-1].get("segment_id"):
+            issues.append({"segment_id": sid, "field": "input_from", "reason": "broken_handoff"})
+        beats = entry.get("visual_beats")
+        if not isinstance(beats, list) or not beats:
+            issues.append({"segment_id": sid, "field": "visual_beats", "reason": "missing"})
+            continue
+        end = 0.0
+        for beat in beats:
+            if not isinstance(beat, dict):
+                issues.append({"segment_id": sid, "reason": "invalid_visual_beat"})
+                continue
+            start, stop = beat.get("start_fraction"), beat.get("end_fraction")
+            valid = (type(start) in (int, float) and type(stop) in (int, float)
+                     and math.isfinite(start) and math.isfinite(stop) and 0 <= start < stop <= 1
+                     and abs(start-end) < .001)
+            if not valid:
+                issues.append({"segment_id": sid, "reason": "invalid_beat_coverage"})
+            else:
+                end = float(stop)
+            labels = beat.get("on_screen_text")
+            if not isinstance(labels, list) or any(not isinstance(s, str) for s in labels):
+                issues.append({"segment_id": sid, "reason": "invalid_screen_text"})
+            elif (len(labels) > 4 or sum(map(text_units, labels)) > MAX_SCREEN_UNITS
+                  or any(text_units(s) > MAX_LABEL_UNITS for s in labels)):
+                issues.append({"segment_id": sid, "reason": "screen_text_over_budget"})
+            if not isinstance(beat.get("action"), str) or not beat["action"].strip():
+                issues.append({"segment_id": sid, "reason": "missing_visual_action"})
+        if abs(end-1) > .001:
+            issues.append({"segment_id": sid, "reason": "incomplete_beat_coverage"})
+    return issues
+
+
+def require_script_audit(audit: dict, candidate: dict, *, phase: str) -> dict:
+    if audit.get("candidate_sha256") != fingerprint(candidate):
+        raise ValueError(f"{phase}:audit_version_mismatch")
+    checks = audit.get("evidence_checks")
+    required = {"mathematics", "claim_scope", "continuity", "spoken_language", "visual_load"}
+    by_name = {c.get("name"): c for c in checks or [] if isinstance(c, dict)}
+    if not required.issubset(by_name):
+        raise ValueError(f"{phase}:audit_coverage_missing")
+    for name in required:
+        check = by_name[name]
+        if check.get("status") != "ok" or not isinstance(check.get("evidence"), str) or not check["evidence"].strip():
+            raise ValueError(f"{phase}:audit_blocked:{name}")
+    if audit.get("return_recommendation_if_needed", {}).get("should_return") is not False:
+        raise ValueError(f"{phase}:return_recommended_or_unknown")
+    # The auditor must cite the actual adjacent narration, not merely say
+    # 'has bridge'. Verify quoted spans; the LLM supplies the semantic judgment.
+    pairs = audit.get("continuity_pairs")
+    segments = candidate["segments"]
+    expected = {(a["segment_id"], b["segment_id"]): (a, b) for a, b in zip(segments, segments[1:])}
+    if not isinstance(pairs, list) or len(pairs) != len(expected):
+        raise ValueError(f"{phase}:continuity_coverage_missing")
+    seen = set()
+    for pair in pairs:
+        if not isinstance(pair,dict):
+            raise ValueError(f'{phase}:invalid_continuity_pair')
+        key = (pair.get("from_segment"), pair.get("to_segment"))
+        if key not in expected or key in seen:
+            raise ValueError(f"{phase}:invalid_continuity_pair")
+        seen.add(key)
+        left, right = expected[key]
+        if (pair.get("status") != "ok" or not pair.get("reason")
+                or not pair.get("from_quote") or pair["from_quote"] not in left["narration"]
+                or not pair.get("to_quote") or pair["to_quote"] not in right["narration"]):
+            raise ValueError(f"{phase}:unsupported_continuity_claim")
+    return {"phase": phase, "candidate_sha256": fingerprint(candidate), "status": "pass", "audit": audit}
+
+
+def require_preproduction(script: dict, plan=None) -> None:
+    content = script_content(script.get("script_outline", []), script.get("narrative_contract", {}))
+    quality = script.get("production_quality", {})
+    if quality.get("version") != PRODUCTION_VERSION or quality.get("script_sha256") != fingerprint(content):
+        raise ValueError("preproduction_required:rerun_plan")
+    if quality.get('policy_sha256') != policy_fingerprint():
+        raise ValueError('production_policy_changed:rerun_plan')
+    if plan is not None and quality.get('source_sha256') != source_fingerprint(plan):
+        raise ValueError('production_source_changed:rerun_plan')
+    if validate_script(content["segments"], content["narrative_contract"]):
+        raise ValueError("preproduction_contract_invalid:rerun_plan")
+    # The first audit applies to the pre-edit baseline. The final audit must
+    # cover the exact edited candidate; changed prose invalidates its receipt.
+    first = quality.get("mathematical_audit", {})
+    if first.get("status") != "pass" or not first.get("candidate_sha256"):
+        raise ValueError("mathematical_audit_required:rerun_plan")
+    final = quality.get("final_audit", {})
+    require_script_audit(final.get("audit", {}), content, phase="final_audit")
+
+
+
+
+
+
+def require_audio_timing(plan, script: dict) -> None:
+    timing_path=Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
+    if not timing_path.is_file():
+        raise RuntimeError('audio_timing_required:rerun_plan')
+    timing = json.loads(timing_path.read_text(encoding="utf-8"))
+    if timing.get("script_sha256") != fingerprint(script_content(script["script_outline"],script["narrative_contract"])):
+        raise ValueError("audio_script_version_mismatch:rerun_plan")
+    audio = timing.get("audio_quality", {})
+    if audio.get("status") != "pass" or audio.get("version") != PRODUCTION_VERSION:
+        raise ValueError("audio_quality_required:rerun_plan")
+    expected = {s["segment_id"] for s in script["script_outline"] if s.get("narration", "").strip()}
+    if set(audio.get("segments", {})) != expected or set(timing.get("segments", {})) != expected:
+        raise ValueError("audio_quality_coverage_mismatch")
+    for sid, measurement in audio["segments"].items():
+        if (measurement.get("status") != "pass" or measurement.get("wav_sha256") !=
+                hashlib.sha256(Path(timing["segments"][sid]["audio_path"]).read_bytes()).hexdigest()):
+            raise ValueError("audio_quality_version_mismatch")
+        if abs(measurement.get('duration_seconds',-1)-timing['segments'][sid].get('duration_seconds',-2))>.001:
+            raise ValueError('audio_timing_measurement_mismatch')

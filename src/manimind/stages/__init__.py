@@ -19,6 +19,10 @@ class StageInput:
     source_manifest: str
     segment_id: str | None = None
     force: bool = False
+    script_only: bool = False
+    script_draft: str | None = None
+    use_prepared_script: bool = False
+    replan_visuals: bool = False
 
 
 @dataclass(slots=True)

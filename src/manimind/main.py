@@ -184,6 +184,10 @@ def _configure_parser() -> argparse.ArgumentParser:
     )
     rerun_parser.add_argument("manifest", type=Path)
     rerun_parser.add_argument("runner_name", type=str)
+    rerun_parser.add_argument("--script-only", action="store_true",help="仅 plan：完成通稿、数学审核、Humanizer 与复核，停在配音之前")
+    rerun_parser.add_argument('--script-draft', type=str, default=None, help='仅plan：以未审JSON草稿继续；仍须数学审查、编辑与复核')
+    rerun_parser.add_argument('--use-prepared-script', action='store_true', help='仅plan：核验现有正式稿并配音，不重写已认可的文字')
+    rerun_parser.add_argument('--replan-visuals', action='store_true', help='仅plan：锁定已认可旁白，只重排视觉并复审')
     rerun_parser.add_argument(
         "--segment",
         type=str,
@@ -250,7 +254,7 @@ def _configure_parser() -> argparse.ArgumentParser:
         "--tts-provider",
         type=str,
         default="powershell_sapi",
-        help="TTS provider: powershell_sapi | command | f5_tts | remote_speech | noop",
+        help="TTS provider: powershell_sapi | command | f5_tts | remote_speech | elevenlabs | pocket_tts | noop",
     )
 
     role_exec_parser = subparsers.add_parser(
@@ -457,6 +461,10 @@ def main() -> None:
                 session_id=args.session_id,
                 source_manifest=str(args.manifest),
                 runner_name=args.runner_name,
+                script_only=args.script_only,
+                script_draft=args.script_draft,
+                use_prepared_script=args.use_prepared_script,
+                replan_visuals=args.replan_visuals,
                 segment_id=args.segment,
             )
         except (ValueError, RuntimeError, PermissionError) as exc:
