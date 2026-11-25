@@ -356,6 +356,41 @@ def test_pocket_repartition_never_accepts_two_failed_budgets(pocket_runtime, mon
     assert not list(tmp_path.rglob('*.receipt.json'))
 
 
+def test_pocket_clauses_share_decoding_baseline_and_preserve_reference_state(tmp_path,monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    import numpy as np
+    from manimind import pocket_worker
+    from production_fixtures import write_voice
+    seeds,calls=[],[]
+    rate=16000
+    samples=.15*np.sin(2*np.pi*220*np.arange(20000)/rate)
+    tensor=SimpleNamespace(detach=lambda:tensor,cpu=lambda:tensor,numpy=lambda:samples)
+    state={'voice':'fixed-reference'}
+    def generate(current,text,**kwargs):
+        calls.append((current,text,kwargs));return tensor
+    model=SimpleNamespace(sample_rate=rate,get_state_for_audio_prompt=lambda _:state,generate_audio=generate)
+    demo=SimpleNamespace(load=lambda:model,normalize_tn=lambda s:s,normalize_punct_width=None,
+        _trim_prompt=lambda path:path,_trim_edge_silence=lambda signal,sr:signal,_longest_interior_silence=lambda *_:0)
+    def write(path,signal,sr,**kwargs):
+        with wave.open(str(path),'wb') as stream:
+            stream.setnchannels(1);stream.setsampwidth(2);stream.setframerate(sr)
+            stream.writeframes((np.asarray(signal)*32767).astype('<i2').tobytes())
+    monkeypatch.setitem(sys.modules,'torch',SimpleNamespace(manual_seed=seeds.append))
+    monkeypatch.setitem(sys.modules,'soundfile',SimpleNamespace(write=write))
+    monkeypatch.setitem(sys.modules,'demo',demo)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delenv('MANIMIND_POCKET_CHUNK_CACHE_DIR',raising=False)
+    monkeypatch.setenv('MANIMIND_POCKET_GENERATION_REVISION','0')
+    monkeypatch.setattr(pocket_worker,'_generation_pieces',lambda *_:['声音有结构。','声音有结构。'])
+    reference=write_voice(tmp_path/'reference.wav','声音有结构。',duration=1.25)
+    text=tmp_path/'script.txt';text.write_text('声音有结构。声音有结构。',encoding='utf-8')
+    pocket_worker.synthesize(str(tmp_path),reference,str(text),str(tmp_path/'voice.wav'))
+    assert seeds==[1729,1729]
+    assert all(current is state and kwargs=={'copy_state':True} for current,_,kwargs in calls)
+    assert state=={'voice':'fixed-reference'}
+
+
 def test_pocket_keeps_unmergeable_short_clause_within_token_limit():
     from types import SimpleNamespace
     from manimind.pocket_worker import _generation_pieces

@@ -60,7 +60,10 @@ def audit_reply(candidate):
     return {'summary':'fixture audit','decision':'pending_human_confirmation','risk_notes':[], 'must_check':[],
             'candidate_sha256':fingerprint(candidate),
             'evidence_checks':[{'name':name,'status':'ok','evidence':'checked fixture source and complete narration'}
-                               for name in ['mathematics','claim_scope','continuity','spoken_language','visual_load']],
+                               for name in ['mathematics','claim_scope','continuity','spoken_language','language_consistency','visual_load']],
+            'language_checks':[{'segment_id':row['segment_id'],'status':'ok',
+                'first_quote':row['narration'][:1],'last_quote':row['narration'][-1:],
+                'evidence':'fixture reads within-segment and cross-segment register, viewpoint and terms'} for row in rows],
             'continuity_pairs':[{'from_segment':a['segment_id'],'to_segment':b['segment_id'],
                 'from_quote':a['narration'],'to_quote':b['narration'],'reason':'the second uses the established result','status':'ok'}
                 for a,b in zip(rows,rows[1:])],

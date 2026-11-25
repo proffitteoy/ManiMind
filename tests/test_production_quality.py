@@ -52,6 +52,58 @@ def test_old_trial_cannot_satisfy_new_production_gate():
         require_preproduction({'script_outline':candidate()['segments']})
 
 
+def test_language_register_is_a_required_gate_with_bound_sentence_quotes():
+    draft=candidate()
+    draft['segments'][0]['narration']='先把两次采样排成一个点。您瞧这结果绝绝子！'
+    audit=audit_reply(draft)
+    audit['language_checks'][0].update(status='block',first_quote='先把两次采样',last_quote='绝绝子',
+        evidence='客观讲解突然切换为敬称和夸张口号，须整稿统一语体。')
+    with pytest.raises(ValueError,match='language_consistency_blocked'):
+        require_script_audit(audit,draft,phase='final')
+    audit['language_checks'][0]['status']='ok'
+    audit['language_checks'][0]['last_quote']='先把两次采样'
+    with pytest.raises(ValueError,match='language_consistency_blocked'):
+        require_script_audit(audit,draft,phase='final')
+
+
+def test_legacy_math_audit_is_not_a_new_language_approval():
+    draft=candidate();audit=audit_reply(draft)
+    audit['evidence_checks']=[c for c in audit['evidence_checks'] if c['name']!='language_consistency']
+    audit.pop('language_checks')
+    require_script_audit(audit,draft,phase='legacy',require_language=False)
+    with pytest.raises(ValueError,match='audit_coverage_missing'):
+        require_script_audit(audit,draft,phase='current')
+
+
+def test_adjacent_loudness_jump_is_detected_from_waveform_not_receipt_scores(tmp_path):
+    import numpy as np
+    import wave
+    original=Path(write_voice(tmp_path/'voice.wav','声音有结构。',duration=1.25))
+    with wave.open(str(original),'rb') as stream:
+        rate=stream.getframerate();raw=stream.readframes(stream.getnframes())
+    low=(np.frombuffer(raw,dtype='<i2').astype(float)*.15).astype('<i2').tobytes()
+    with wave.open(str(original),'wb') as stream:
+        stream.setnchannels(1);stream.setsampwidth(2);stream.setframerate(rate);stream.writeframes(low+raw)
+    report=inspect_wav(original,'声音有结构。声音有结构。',chunks=[
+        {'text':'声音有结构。','duration_seconds':1.25,'quality':{'pitch_median_hz':220}},
+        {'text':'声音有结构。','duration_seconds':1.25,'quality':{'pitch_median_hz':220}}])
+    assert 'adjacent_loudness_drift' in report['issues']
+    assert report['adjacent_checks'][0]['loudness_db']>10
+
+
+def test_same_average_voice_cannot_hide_different_reference_identities(tmp_path):
+    from manimind.audio_quality import check_production_audio
+    segments={};outline=[]
+    for sid,reference in [('a','speaker-one'),('b','speaker-two')]:
+        path=Path(write_voice(tmp_path/f'{sid}.wav','声音有结构。',duration=1.25))
+        path.with_suffix('.receipt.json').write_text(json.dumps({'provider':'pocket_tts',
+            'inputs':{'reference_sha256':reference,'model_files':{'model':'fixed'}},
+            'chunks':[{'text':'声音有结构。','duration_seconds':1.25}]}),encoding='utf-8')
+        segments[sid]={'audio_path':str(path)};outline.append({'segment_id':sid,'narration':'声音有结构。'})
+    report=check_production_audio(segments,outline)
+    assert 'mixed_voice_identity' in report['issues'] and report['status']=='block'
+
+
 def test_changed_rules_invalidate_preproduction(monkeypatch):
     draft=candidate()
     audit=audit_reply(draft)

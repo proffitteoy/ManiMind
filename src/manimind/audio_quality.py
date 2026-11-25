@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 import wave
 
@@ -10,10 +11,33 @@ from .production_quality import PRODUCTION_VERSION, text_units
 
 # Conservative initial operating limits, not perceptual quality scores.
 # One profile applies to every take/chunk in a production.
-SPEECH_POLICY = {"version": PRODUCTION_VERSION, "min_units_per_second": 2.5,
+SPEECH_POLICY = {"version": 3, "min_units_per_second": 2.5,
                  "max_units_per_second": 6.5, "max_rate_ratio": 1.6,
                  "max_pitch_window_ratio": 1.75, "min_reference_pitch_ratio": .65,
-                 "max_reference_pitch_ratio": 1.5, "max_clipped_fraction": .001}
+                 "max_reference_pitch_ratio": 1.5, "max_clipped_fraction": .001,
+                 'max_adjacent_pitch_semitones':6.0,'max_adjacent_loudness_db':6.0,
+                 'max_adjacent_rate_ratio':1.4}
+
+
+def compare_delivery(left: dict, right: dict) -> dict:
+    """Detect register jumps; never flatten Mandarin tones or alter samples."""
+    issues,metrics=[],{}
+    first,second=left.get('pitch_median_hz'),right.get('pitch_median_hz')
+    if first and second:
+        metrics['pitch_semitones']=abs(12*math.log2(second/first))
+        if metrics['pitch_semitones']>SPEECH_POLICY['max_adjacent_pitch_semitones']:
+            issues.append('adjacent_pitch_drift')
+    first,second=left.get('active_rms_dbfs'),right.get('active_rms_dbfs')
+    if first is not None and second is not None:
+        metrics['loudness_db']=abs(second-first)
+        if metrics['loudness_db']>SPEECH_POLICY['max_adjacent_loudness_db']:
+            issues.append('adjacent_loudness_drift')
+    first,second=left.get('normalized_articulation_rate'),right.get('normalized_articulation_rate')
+    if first and second:
+        metrics['rate_ratio']=max(first,second)/min(first,second)
+        if metrics['rate_ratio']>SPEECH_POLICY['max_adjacent_rate_ratio']:
+            issues.append('adjacent_rate_drift')
+    return {'status':'block' if issues else 'ok' if metrics else 'unknown','issues':issues,**metrics}
 
 
 def inspect_wav(path: Path, text: str = "", *, reference: Path | None = None, chunks: list[dict] | None = None,
@@ -35,6 +59,7 @@ def inspect_wav(path: Path, text: str = "", *, reference: Path | None = None, ch
     signal, hz = values[::step], sr/step
     frame_size, hop = int(.05*hz), int(.05*hz)
     pitches, pitch_windows = [], {}
+    pitch_track,active_track=[],[]
     voiced_frames = 0
     active_seconds = 0.0
     for offset in range(0, len(signal)-frame_size+1, hop):
@@ -43,6 +68,7 @@ def inspect_wav(path: Path, text: str = "", *, reference: Path | None = None, ch
         if rms < .008:
             continue
         active_seconds += .05
+        active_track.append(((offset+frame_size/2)/hz,rms))
         frame -= np.mean(frame)
         # Normalized autocorrelation with an overlap-energy denominator.
         size = 1 << (2*frame_size-1).bit_length()
@@ -62,6 +88,7 @@ def inspect_wav(path: Path, text: str = "", *, reference: Path | None = None, ch
         chosen = next(i for i in local if corr[i] >= max(.65, .92*best))
         pitch = float(hz/lags[chosen])
         pitches.append(pitch)
+        pitch_track.append(((offset+frame_size/2)/hz,pitch))
         pitch_windows.setdefault(int(offset/hz), []).append(pitch)
         voiced_frames += 1
     windows = [float(np.median(p)) for p in pitch_windows.values() if len(p)>=3]
@@ -123,6 +150,32 @@ def inspect_wav(path: Path, text: str = "", *, reference: Path | None = None, ch
         issues.append('calibrated_speaking_rate_drift')
     if rate_ratio is not None and rate_ratio>SPEECH_POLICY['max_rate_ratio']:
         issues.append('unstable_speaking_rate')
+    active_rms_dbfs=20*math.log10(max(1e-12,float(np.sqrt(np.mean([r*r for _,r in active_track]))))) if active_track else None
+    delivery_units=[]
+    if chunks:
+        cursor=0
+        for index,chunk in enumerate(chunks):
+            size=chunk.get('sample_count',round(chunk['duration_seconds']*sr))
+            if type(size) is not int or size<=0 or cursor+size>len(values)+len(chunks):
+                issues.append('chunk_sample_coverage_mismatch');break
+            start,end=cursor/sr,min(len(values),cursor+size)/sr
+            local_pitch=[pitch for t,pitch in pitch_track if start<=t<end]
+            local_rms=[r for t,r in active_track if start<=t<end]
+            scale=chunk.get('quality',{}).get('target_rate_scale',1.0)
+            if type(scale) not in (int,float) or not math.isfinite(scale) or not 0<scale<=1:
+                issues.append('chunk_target_scale_invalid');break
+            if not local_pitch or not local_rms:
+                issues.append('chunk_voice_unmeasurable')
+            delivery_units.append({'chunk_index':index,'start_seconds':start,'end_seconds':end,
+                'pitch_median_hz':float(np.median(local_pitch)) if local_pitch else None,
+                'active_rms_dbfs':20*math.log10(max(1e-12,float(np.sqrt(np.mean(np.square(local_rms)))))) if local_rms else None,
+                'normalized_articulation_rate':text_units(chunk['text'])/scale/(len(local_rms)*.05) if local_rms else None})
+            cursor+=size
+        if abs(cursor-len(values))>len(chunks):
+            issues.append('chunk_sample_coverage_mismatch')
+    adjacent=[{'from_chunk':a['chunk_index'],'to_chunk':b['chunk_index'],**compare_delivery(a,b)}
+              for a,b in zip(delivery_units,delivery_units[1:])]
+    issues=list(dict.fromkeys([*issues,*(issue for pair in adjacent for issue in pair['issues'])]))
     return {"version":PRODUCTION_VERSION,"status":"block" if issues else "pass","issues":issues,
             "wav_sha256":hashlib.sha256(path.read_bytes()).hexdigest(),"duration_seconds":duration,
             "active_seconds":round(active_seconds,3),"clipped_fraction":clipped,
@@ -133,6 +186,7 @@ def inspect_wav(path: Path, text: str = "", *, reference: Path | None = None, ch
             "articulation_rate_units_per_second":articulation_rate,
             "reference_articulation_rate_units_per_second":reference_articulation_rate,
             "speech_kind":speech_kind,"target_rate_scale":target_scale,"normalized_articulation_rate":normalized_rate,
+            'active_rms_dbfs':active_rms_dbfs,'delivery_units':delivery_units,'adjacent_checks':adjacent,
             "pitch_coverage_seconds":round(voiced_frames*.05,3),
             "rate_coverage":"timed_synthesis_chunks" if chunks else "segment_average_only",
             "policy":SPEECH_POLICY,"limitation":"Acoustic diagnostics only; ASR and human listening remain separate."}
@@ -150,15 +204,38 @@ def check_production_audio(segments: dict[str, dict], outline: list[dict], *, re
         receipt_data=json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
         chunks=receipt_data.get('chunks')
         reports[sid] = inspect_wav(path,text,reference=reference,chunks=chunks)
+        provider=receipt_data.get('provider')
+        inputs=receipt_data.get('inputs',{})
+        identity=None
+        if provider=='pocket_tts' and inputs.get('reference_sha256') and inputs.get('model_files'):
+            identity={'provider':provider,'reference_sha256':inputs['reference_sha256'],'model_files':inputs['model_files']}
+        elif provider=='elevenlabs' and receipt_data.get('voice_id'):
+            identity={'provider':provider,'voice_id':receipt_data['voice_id'],'model':receipt_data.get('request',{}).get('model_id')}
+        elif provider=='remote_speech' and receipt_data.get('requests'):
+            identities={(r.get('model'),r.get('voice')) for r in receipt_data['requests']}
+            identity={'provider':provider,'model_voices':sorted(identities)}
+        reports[sid]['voice_identity']=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest() if identity else None
         if receipt_data.get('provider')=='pocket_tts' and not chunks:
             reports[sid]['issues'].append('timed_synthesis_chunks_missing')
             reports[sid]['status']='block'
     rates = [r['normalized_articulation_rate'] for r in reports.values() if r['normalized_articulation_rate']]
     pitches = [r['pitch_median_hz'] for r in reports.values() if r['pitch_median_hz']]
+    sequence=[{'segment_id':sid,**unit} for sid,report in reports.items()
+              for unit in (report['delivery_units'] or [report])]
+    adjacent=[{'from_segment':a['segment_id'],'to_segment':b['segment_id'],
+               'from_chunk':a.get('chunk_index'),'to_chunk':b.get('chunk_index'),**compare_delivery(a,b)}
+              for a,b in zip(sequence,sequence[1:])]
     issues = []
+    voices={r['voice_identity'] for r in reports.values() if r['voice_identity']}
+    if len(voices)>1:
+        issues.append('mixed_voice_identity')
+    issues.extend(sorted({issue for pair in adjacent for issue in pair['issues']}))
     if rates and max(rates)/min(rates)>SPEECH_POLICY['max_rate_ratio']:
         issues.append('cross_segment_rate_drift')
     if pitches and max(pitches)/min(pitches)>SPEECH_POLICY['max_reference_pitch_ratio']:
         issues.append('cross_segment_pitch_drift')
     return {'version':PRODUCTION_VERSION,'status':'pass' if reports and not issues and all(r['status']=='pass' for r in reports.values()) else 'block',
-            'segments':reports,'issues':issues,'human_listening':'pending'}
+            'segments':reports,'issues':issues,'adjacent_checks':adjacent,'policy':dict(SPEECH_POLICY),
+            'voice_identity_known_segments':sum(r['voice_identity'] is not None for r in reports.values()),
+            'listening_required':['pronunciation','sentence_flow','voice_consistency','prosody'],
+            'human_listening':'pending'}

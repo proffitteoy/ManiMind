@@ -47,7 +47,7 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
     import numpy as np
     sys.path.insert(0,model_dir)
     import demo
-    from .audio_quality import SPEECH_POLICY, inspect_wav
+    from .audio_quality import SPEECH_POLICY, inspect_wav, compare_delivery
     from .production_quality import text_units
     model = demo.load()
     text = demo.normalize_tn(Path(text_file).read_text(encoding='utf-8')).replace('\n','').replace('\r','').replace('\t','')
@@ -82,15 +82,20 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
                 signal,sr = sf.read(cached,dtype='float32')
                 if sr != model.sample_rate or record['quality']['status'] != 'pass':
                     raise RuntimeError('pocket_chunk_cache_invalid')
+                if records and compare_delivery(records[-1]['quality'],record['quality'])['status']=='block':
+                    raise RuntimeError('pocket_cached_delivery_drift')
                 audio_parts.append(signal)
                 records.append({**record,'cached':True})
                 cache_hits+=1
                 continue
             for attempt in range(attempts):
-                seed = 1729 + int(os.environ.get('MANIMIND_POCKET_GENERATION_REVISION','0'))*100003 + index*16 + attempt
+                # Same decoding baseline across clauses; an arbitrary clause
+                # index must not choose a different delivery or invalidate a
+                # text-keyed chunk cache. Explicit revisions still get a new take.
+                seed = 1729 + int(os.environ.get('MANIMIND_POCKET_GENERATION_REVISION','0'))*100003 + attempt
                 torch.manual_seed(seed)
                 generations+=1
-                signal = model.generate_audio(state,piece).detach().cpu().numpy().squeeze()
+                signal = model.generate_audio(state,piece,copy_state=True).detach().cpu().numpy().squeeze()
                 signal = demo._trim_edge_silence(signal, model.sample_rate)
                 sf.write(temporary,signal,model.sample_rate,subtype='PCM_16')
                 covered = {i for phrase in formula_phrases for match in re.finditer(re.escape(phrase), piece)
@@ -106,6 +111,11 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
                 if interior > 1.2:
                     check['issues'].append('long_interior_silence')
                     check['status'] = 'block'
+                if records:
+                    pair=compare_delivery(records[-1]['quality'],check)
+                    check['previous_delivery_check']=pair
+                    if pair['status']=='block':
+                        check['issues'].extend(pair['issues']);check['status']='block'
                 print(json.dumps({'chunk':index,'text':piece,'attempt':attempt,'seed':seed,'quality':check},ensure_ascii=False),flush=True)
                 if check['status'] != 'pass':
                     continue
