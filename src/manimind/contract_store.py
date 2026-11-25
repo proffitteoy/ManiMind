@@ -67,6 +67,8 @@ def _validate_schema(
     expected_type = schema.get("type")
     if isinstance(expected_type, str) and not _is_type(value, expected_type):
         return f"{path}.type_mismatch:expected_{expected_type}"
+    if isinstance(value, str) and 'maxLength' in schema and len(value) > schema['maxLength']:
+        return f"{path}.max_length_exceeded"
 
     if expected_type == "object":
         if not isinstance(value, dict):
@@ -90,6 +92,8 @@ def _validate_schema(
     if expected_type == "array":
         if not isinstance(value, list):
             return f"{path}.type_mismatch:expected_array"
+        if 'maxItems' in schema and len(value) > schema['maxItems']:
+            return f"{path}.max_items_exceeded"
         item_schema = schema.get("items")
         if isinstance(item_schema, dict):
             for idx, item in enumerate(value):

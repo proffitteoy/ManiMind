@@ -14,7 +14,7 @@ from .audio_timeline import timeline_path, validate_timeline
 from .bootstrap import sanitize_identifier
 from .main import _build_plan_model_from_manifest
 from .production_control import (LISTENING_CHECKS, _read, decide, load_control,
-                                 project_lock, rework_preview, save_timeline, status)
+                                 project_lock, rework_preview, retry_block_reason, save_timeline, status)
 from .runtime_store import _write_json
 
 PARTS = {'facts': '资料理解与方向', 'script': '完整讲稿', 'audio': '完整配音',
@@ -263,6 +263,8 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 print('最终成片已批准；输入“继续”导出正式交付。')
             else:
                 print(('这一部分未完成，已停下。' if current['status']=='blocked' else '准备开始：')+PARTS.get(current['action'], current['action']))
+                if 'truncated' in (current.get('error') or ''):
+                    print('原因：模型回答触及输出上限，被截断，尚未取得完整成果。')
             answer = read('继续 / 退出 / 修改意见 > ').strip()
             if answer.lower() in EXIT:
                 print('已停在这里。下次运行同一条启动命令即可恢复。')
@@ -271,6 +273,10 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 continue
             try:
                 if answer.lower() in CONTINUE:
+                    reason = retry_block_reason(plan, current)
+                    if reason:
+                        print(reason)
+                        continue
                     command = 'run-to-review'
                     if waiting and current['checkpoint'] == 'storyboard' and not current.get('samples_verified'):
                         command = 'samples'

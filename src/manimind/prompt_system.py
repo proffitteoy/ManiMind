@@ -190,11 +190,15 @@ def explorer_recipe() -> PromptRecipe:
             "`document_findings`, `formula_candidates`, `glossary_candidates`, "
             "`story_beats`, `risk_flags`, `source_highlights`。"
             "document_findings 为对象数组；其余字段均为字符串数组，不要嵌套对象或按类别分组。"
+            "当前documents仅一个原文区间：document_findings仅1项，给path、start_char、end_char、summary（不超过2000字）。"
+            "formula_candidates最多12条、每条400字；glossary_candidates最多12条、每条220字；"
+            "story_beats最多8条、每条200字；risk_flags与source_highlights分别最多8条、每条300字。"
         ),
         extra_rules=[
             "不要直接改写脚本或分镜，只给结构化发现。",
             "风险点要具体到术语、证明缺口、符号歧义或镜头负担。",
             "优先核对 documents 中的方法与实验正文；excerpt_truncated=true 时须标明未覆盖范围。",
+            "完整覆盖当前输入区间，但按视频目标提取必要结论，不逐式抄录或穷尽术语。重要条件与遗漏的证据需求须明确；不要将精简摘要说成全文数学审核。",
         ],
     )
 

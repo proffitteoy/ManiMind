@@ -9,11 +9,11 @@
     "source_highlights"
   ],
   "properties": {
-    "document_findings": { "type": "array" },
-    "formula_candidates": { "type": "array" },
-    "glossary_candidates": { "type": "array" },
-    "story_beats": { "type": "array" },
-    "risk_flags": { "type": "array" },
-    "source_highlights": { "type": "array" }
+    "document_findings": { "type": "array", "maxItems": 1, "items": {"type":"object", "properties":{"summary":{"type":"string","maxLength":2000}}} },
+    "formula_candidates": { "type": "array", "maxItems": 12, "items": {"type":"string", "maxLength":400} },
+    "glossary_candidates": { "type": "array", "maxItems": 12, "items": {"type":"string", "maxLength":220} },
+    "story_beats": { "type": "array", "maxItems": 8, "items": {"type":"string", "maxLength":200} },
+    "risk_flags": { "type": "array", "maxItems": 8, "items": {"type":"string", "maxLength":300} },
+    "source_highlights": { "type": "array", "maxItems": 8, "items": {"type":"string", "maxLength":300} }
   }
 }
