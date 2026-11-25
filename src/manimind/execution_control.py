@@ -1,0 +1,551 @@
+"""Durable request admission, shared attempt limits and exact-response reuse.
+
+The project ledger is authoritative across threads, processes and sessions.  A
+successful HTTP response is stored before parsing; an interrupted send remains
+unknown and retains its reservation.  No transport retries outside this module.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import datetime, timezone
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import sqlite3
+import time
+from typing import Any, Callable
+from functools import wraps
+
+
+class RequestBlocked(RuntimeError):
+    pass
+
+
+_task: ContextVar[dict | None] = ContextVar('request_task', default=None)
+
+# Input limits are UTF-8 bytes, deliberately not presented as measured tokens.
+PROFILES = {
+    'research': dict(input_bytes=300_000, output_tokens=8192, images=0, effort='low'),
+    'script': dict(input_bytes=240_000, output_tokens=16384, images=0, effort='low'),
+    'text_audit': dict(input_bytes=200_000, output_tokens=8192, images=0, effort='high'),
+    'audit': dict(input_bytes=200_000, output_tokens=8192, images=8, effort='high'),
+    'visual_audit': dict(input_bytes=160_000, output_tokens=4096, images=8, effort='low'),
+    'html': dict(input_bytes=100_000, output_tokens=8192, images=0, effort='low'),
+    'manim': dict(input_bytes=120_000, output_tokens=12288, images=0, effort='low'),
+    'svg': dict(input_bytes=100_000, output_tokens=8192, images=0, effort='low'),
+    'tts': dict(input_bytes=30_000, output_tokens=0, images=0, effort=None),
+}
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                    separators=(',', ':')).encode()).hexdigest()
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def current_task() -> dict | None:
+    return _task.get()
+
+
+def _revision(plan) -> Any:
+    path = Path(plan.runtime_layout.project_context_dir) / 'production-control.json'
+    state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    return state.get('revisions', {})
+
+
+def controlled_role(function):
+    """Scope initial generation and schema repair to the same durable allowance."""
+    @wraps(function)
+    def call(*args, **kwargs):
+        plan, session = kwargs['plan'], kwargs['session_id']
+        role = kwargs.get('role_id') or args[0].role_id
+        stage = kwargs['stage'].value
+        recipe = kwargs.get('recipe') or args[0].recipe
+        payload = kwargs.get('payload', {})
+        if not kwargs.get('role_id') and not (Path(plan.runtime_layout.project_context_dir)/'production-control.json').exists():
+            raise RequestBlocked('role_execution_requires_frozen_production_work')
+        phase = 'final' if payload.get('mathematical_audit') and payload.get('baseline') else 'initial'
+        paths = [plan.source_bundle.paper_path, *plan.source_bundle.note_paths,
+                 *(d.path for d in plan.source_bundle.documents)]
+        sources = {str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths if Path(p).is_file()}
+        # Candidate edits constitute a new audit task; transport/format repair
+        # of the same candidate remains in the original allowance.
+        deps = {'sources': sources, 'revision': _revision(plan),
+                'candidate': payload.get('candidate_sha256'),
+                'operation_key':payload.get('operation_key'),
+                'segments': [(s.id, s.narration, s.formulas) for s in plan.segments]}
+        profile=profile_for(role,stage,recipe.name)
+        if recipe.name=='visual-unit-review' and payload.get('requires_math_review'):
+            profile='audit'
+        with request_task(plan, session, task_id=kwargs.get('task_id', 'role-exec'), stage=stage,
+                          profile=profile, dependencies=deps,
+                          recipe=recipe.name + ':' + phase):
+            return function(*args, **kwargs)
+    return call
+
+
+def controlled_worker(function):
+    @wraps(function)
+    def call(*args, **kwargs):
+        plan, segment, task = kwargs['plan'], kwargs['segment'], kwargs['task']
+        shared = kwargs['shared_context']
+        shot = shared.get('_swiss_shot')
+        entry = next((s for s in shared.get('storyboard_outline', []) if s.get('segment_id') == segment.id), {})
+        target = shot['shot_id'] if shot else segment.id
+        # Do not hand every worker all other segments and routing briefs.
+        local = dict(shared)
+        local['storyboard_outline'] = [entry] if entry else []
+        if shot and entry.get('audio_timeline'):
+            entry=dict(entry)
+            timing=dict(entry['audio_timeline'])
+            start,end=shot['start_seconds'],shot['end_seconds']
+            timing.update(window_start_seconds=start,window_end_seconds=end,
+                timing_origin='segment seconds; subtract window_start_seconds for shot-local cues',
+                sentences=[s for s in timing['sentences'] if s['end_seconds']>start and s['start_seconds']<end],
+                bookmarks=[m for m in timing['bookmarks'] if start<=m['time_seconds']<=end])
+            entry['audio_timeline']=timing
+            local['storyboard_outline']=[entry]
+        local['swiss_shots'] = [s for s in shared.get('swiss_shots', []) if s['segment_id']==segment.id]
+        local['planner_brief'] = {'segment_priorities':[s for s in shared.get('planner_brief',{}).get('segment_priorities',[])
+                                                       if s.get('segment_id')==segment.id]}
+        formulas = entry.get('formulas',segment.formulas)
+        local['formula_catalog'] = [f for f in shared.get('formula_catalog',[]) if f.get('formula') in formulas]
+        if _revision(plan).get(target,0) or _revision(plan).get(segment.id,0):
+            kind=task.owner_role.removesuffix('_worker')
+            folder=Path(plan.runtime_layout.output_dir)/kind/segment.id
+            source=folder/shot['shot_id']/'slots.json' if shot else folder/('scene.py' if kind=='manim' else 'scene.svg')
+            if source.is_file():
+                local['_previous_source'] = source.read_text(encoding='utf-8-sig')[:24000]
+        kwargs['shared_context'] = local
+        if task.owner_role == 'html_worker' and shot is None:
+            return function(*args, **kwargs)
+        if shot and shared.get('_target_shot') and target!=shared['_target_shot']:
+            record=shared.get('_existing_shots',{}).get(target)
+            spec=shared.get('_existing_shot_specs',{}).get(target)
+            if spec!=shot or not record or not all(Path(p).is_file() and hashlib.sha256(Path(p).read_bytes()).hexdigest()==value
+                    for p,value in record['bindings'].items()):
+                raise RequestBlocked('unrelated_shot_changed_or_cache_missing:'+target)
+            from .worker_adapters import WorkerRunResult
+            quality=json.loads(Path(record['visual_report']).read_text(encoding='utf-8'))
+            return WorkerRunResult(task.owner_role,segment.id,'Reused unchanged physical shot',list(record['bindings']),
+                {'attempts':0,'visual_quality':quality,'shot_record':record,'cache_hit':True})
+        root = Path(plan.runtime_layout.project_context_dir)
+        timing_path = root / 'timing_manifest.json'
+        timing = json.loads(timing_path.read_text(encoding='utf-8')) if timing_path.exists() else {}
+        deps = {'entry': entry, 'shot': shot, 'facts': shared.get('research_summary'),
+                'formulas': shared.get('formula_catalog'), 'revision': [_revision(plan).get(segment.id,0),_revision(plan).get(target,0)],
+                'timing': timing.get('segments', {}).get(segment.id),
+                'rules': hashlib.sha256((Path(__file__).resolve().parents[2] / 'configs/visual-style.json').read_bytes()).hexdigest()}
+        with request_task(plan, kwargs['session_id'], task_id=task.id, stage='dispatch',
+                          profile=task.owner_role.removesuffix('_worker'), target=target,
+                          dependencies=deps, recipe='render'):
+            return function(*args, **kwargs)
+    return call
+
+
+def profile_for(role: str, stage: str = '', recipe: str = '') -> str:
+    if role == 'reviewer':
+        return 'visual_audit' if recipe=='visual-unit-review' else 'text_audit'
+    if role.endswith('_worker'):
+        return role.removesuffix('_worker')
+    return 'research' if stage == 'summarize' else 'script'
+
+
+@contextmanager
+def request_task(plan, session_id: str, *, task_id: str, stage: str,
+                 profile: str, dependencies: Any, target: str = '', recipe: str = ''):
+    root = Path(plan.runtime_layout.project_context_dir)
+    if (root/'stop-requested').exists():
+        raise RequestBlocked('execution_stop_requested')
+    policy_path = root / 'execution-policy.json'
+    policy = json.loads(policy_path.read_text(encoding='utf-8')) if policy_path.exists() else {}
+    resources = {**PROFILES[profile], **policy.get('profiles', {}).get(profile, {})}
+    for key,minimum in [('input_bytes',1),('output_tokens',0),('images',0)]:
+        value=resources.get(key)
+        if isinstance(value,bool) or not isinstance(value,int) or value<minimum:
+            raise RequestBlocked('invalid_execution_resource:'+key)
+    control_path = root / 'production-control.json'
+    if control_path.exists():
+        control = json.loads(control_path.read_text(encoding='utf-8'))
+        work = control.get('active_work')
+        if not work:
+            raise RequestBlocked('production_work_not_running')
+        if work:
+            allowed = work.get('allowed', [])
+            matched = next((row for row in allowed if row['stage'] == stage and row['task_id'] == task_id
+                            and row['profile'] == profile and target in row.get('targets', [target])
+                            and (not row.get('recipes') or recipe.split(':')[0] in row['recipes'])),None)
+            if matched is None:
+                raise RequestBlocked(f'unplanned_task:{stage}:{task_id}:{target}')
+            if matched.get('resources') != resources:
+                raise RequestBlocked('execution_policy_changed_during_work')
+            for name,sha in work.get('bindings',{}).items():
+                path=Path(name)
+                if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=sha:
+                    raise RequestBlocked('work_inputs_changed:'+name)
+        else:
+            matched = None
+    else:
+        work, matched = None, None
+    repo=Path(__file__).resolve().parents[2]
+    role=('reviewer' if profile in {'audit','text_audit','visual_audit'} else profile+'_worker' if profile in {'html','manim','svg'}
+          else 'lead' if task_id=='summarize.research' else 'explorer' if profile=='research' else 'coordinator')
+    prompt_paths=[repo/'src/manimind/prompt_system.py',repo/f'resources/prompts/roles/{role}.md',
+                  *list((repo/'resources/prompts/shared').glob('*.md'))]
+    version=digest({str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in prompt_paths if p.is_file()})
+    identity = {'task_id': task_id, 'stage': stage, 'target': target, 'prompt_version':version,
+                'recipe': recipe, 'dependencies': digest(dependencies)}
+    token = _task.set({'root': root, 'session_id': session_id, 'identity': identity,
+                       'profile': resources, 'policy': policy, 'plan': plan,
+                       'work':work, 'allowance':matched})
+    try:
+        yield
+    finally:
+        _task.reset(token)
+
+
+def _connect(root: Path) -> sqlite3.Connection:
+    root.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(root / 'request-ledger.sqlite3', timeout=30, isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.executescript('''
+      CREATE TABLE IF NOT EXISTS operations (
+        id TEXT PRIMARY KEY, identity TEXT NOT NULL, sends INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS attempts (
+        id INTEGER PRIMARY KEY, operation_id TEXT NOT NULL, request_hash TEXT NOT NULL,
+        session_id TEXT NOT NULL, status TEXT NOT NULL, reservation REAL,
+        reserved_input INTEGER NOT NULL, reserved_output INTEGER NOT NULL,
+        cost REAL, currency TEXT, response TEXT, usage TEXT, metadata TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS request_cache ON attempts(operation_id,request_hash,status);
+      CREATE TABLE IF NOT EXISTS work_operations (
+        work_id TEXT NOT NULL, slot TEXT NOT NULL, operation_id TEXT NOT NULL,
+        PRIMARY KEY(work_id,slot,operation_id));
+    ''')
+    return db
+
+
+def normalize_usage(raw: dict | None) -> dict:
+    raw = raw or {}
+    inputs = raw.get('input_tokens', raw.get('prompt_tokens'))
+    outputs = raw.get('output_tokens', raw.get('completion_tokens'))
+    in_details = raw.get('input_tokens_details') or raw.get('prompt_tokens_details') or {}
+    out_details = raw.get('output_tokens_details') or raw.get('completion_tokens_details') or {}
+    cached = raw.get('prompt_cache_hit_tokens', in_details.get('cached_tokens'))
+    reasoning = out_details.get('reasoning_tokens', raw.get('reasoning_tokens'))
+    counts=[inputs,outputs,cached,reasoning,raw.get('total_tokens'),raw.get('input_characters')]
+    valid=all(value is None or (isinstance(value,int) and not isinstance(value,bool) and value>=0) for value in counts)
+    valid=valid and not (cached is not None and inputs is not None and cached>inputs)
+    valid=valid and not (reasoning is not None and outputs is not None and reasoning>outputs)
+    return {'input_tokens': inputs, 'output_tokens': outputs, 'cached_tokens': cached,
+            'reasoning_tokens': reasoning, 'total_tokens': raw.get('total_tokens'),
+            'input_characters': raw.get('input_characters'), 'valid':valid, 'raw': raw}
+
+
+def _price(policy: dict, route: str, model: str, endpoint: str) -> dict | None:
+    # Include the actual endpoint: a reseller must never inherit direct pricing.
+    return policy.get('prices', {}).get(f'{endpoint}|{route}|{model}')
+
+
+def _cost(usage: dict, price: dict | None) -> float | None:
+    if usage.get('valid') is False:
+        return None
+    if price and price.get('unit') == 'characters':
+        units = usage.get('input_characters')
+        return units * price['input_per_million'] / 1_000_000 if units is not None else None
+    if price is None or usage.get('input_tokens') is None or usage.get('output_tokens') is None:
+        return None
+    cached = usage.get('cached_tokens')
+    if cached is None and price.get('cached_input_per_million',price['input_per_million']) != price['input_per_million']:
+        return None
+    cached = cached or 0
+    # Cached input is a subset of input; reasoning is a subset of output.
+    return ((usage['input_tokens'] - cached) * price['input_per_million']
+            + cached * price.get('cached_input_per_million', price['input_per_million'])
+            + usage['output_tokens'] * price['output_per_million']) / 1_000_000
+
+
+def request_reservation(limits: dict, text_bytes: int, image_count: int, price: dict | None) -> tuple[int, float | None]:
+    # UTF-8 bytes conservatively bound text tokens; provider-specific image
+    # expansion must be configured before claiming any monetary upper bound.
+    input_bound=text_bytes+256
+    image_bound=(price or {}).get('image_token_upper_bound')
+    if image_count and not image_bound:
+        return input_bound,None
+    input_bound+=image_count*int(image_bound or 0)
+    upper_price=({**price,'input_per_million':max(price['input_per_million'],price.get('cached_input_per_million',0)),
+                  'cached_input_per_million':max(price['input_per_million'],price.get('cached_input_per_million',0))}
+                 if price else None)
+    return input_bound,_cost({'input_tokens':input_bound,'input_characters':input_bound,
+                              'output_tokens':limits['output_tokens'],'cached_tokens':0},upper_price)
+
+
+def _valid_policy(policy: dict) -> None:
+    budget = policy.get('budget')
+    if budget is not None and (not isinstance(budget,dict) or isinstance(budget.get('amount'),bool)
+                   or not isinstance(budget.get('amount'), (int, float))
+                   or not math.isfinite(budget['amount']) or budget['amount'] < 0
+                   or not budget.get('currency')):
+        raise RequestBlocked('invalid_execution_budget')
+    for price in policy.get('prices', {}).values():
+        for name in ('input_per_million', 'output_per_million', 'cached_input_per_million'):
+            value = price.get(name, price.get('input_per_million') if name.startswith('cached') else None)
+            if isinstance(value,bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise RequestBlocked('invalid_execution_price')
+        if not price.get('currency'):
+            raise RequestBlocked('price_currency_required')
+        bound=price.get('image_token_upper_bound')
+        if bound is not None and (isinstance(bound,bool) or not isinstance(bound,int) or bound<=0):
+            raise RequestBlocked('invalid_image_token_upper_bound')
+
+
+def _log_attempt(scope: dict, payload: dict) -> None:
+    from .bootstrap import sanitize_identifier
+    from .runtime_store import _append_jsonl
+    layout = scope['plan'].runtime_layout
+    path = Path(layout.session_context_root) / sanitize_identifier(scope['session_id']) / 'requests.jsonl'
+    _append_jsonl(path, payload)
+
+
+def legacy_trace_index(root: Path, *, project_id: str | None = None, session_root: Path | None = None) -> dict:
+    """Snapshot visible pre-ledger traces, without pretending they are HTTP sends."""
+    path=root/'legacy-trace-index.json'
+    if path.exists():
+        return json.loads(path.read_text(encoding='utf-8'))
+    project_id=project_id or root.name
+    session_root=session_root or root.parent.parent/'sessions'
+    attributed,ambiguous=[],[]
+    if session_root.is_dir():
+        for folder in session_root.iterdir():
+            traces=folder/'traces'
+            if not traces.is_dir():continue
+            projects=set()
+            events=folder/'events.jsonl'
+            if events.is_file():
+                with events.open(encoding='utf-8-sig') as handle:
+                    for line in handle:
+                        try: event=json.loads(line)
+                        except json.JSONDecodeError:continue
+                        if event.get('project_id'):projects.add(event['project_id'])
+            for trace_path in traces.glob('*.json'):
+                try: trace=json.loads(trace_path.read_text(encoding='utf-8-sig'))
+                except (OSError,json.JSONDecodeError):continue
+                # New trace records always have this field, including failures
+                # before sending. They must not be imported a second time.
+                if 'request_metrics' in trace:continue
+                owner=trace.get('project_id')
+                reference={'path':str(trace_path),'sha256':hashlib.sha256(trace_path.read_bytes()).hexdigest()}
+                if owner==project_id or (owner is None and projects=={project_id}):
+                    attributed.append(reference)
+                elif owner is None and project_id in projects:
+                    ambiguous.append(reference)
+    result={'indexed_at':now(),'project_id':project_id,'unmetered_traces':attributed,
+            'unattributed_traces':ambiguous,'note':'Visible historical traces, not a count of HTTP sends or a zero-cost bill.'}
+    from .runtime_store import _write_json
+    _write_json(path,result)
+    return result
+
+
+def execute_request(*, payload: dict, route: str, endpoint: str,
+                    send: Callable[[], dict], response_usage: Callable[[dict], dict] | None = None) -> dict:
+    # Transport retries belong here, so every entry point uses the same durable
+    # allowance. Ambiguous failures must never purchase a second result.
+    for attempt in range(2):
+        try:
+            return _execute_request_once(payload=payload,route=route,endpoint=endpoint,
+                                         send=send,response_usage=response_usage)
+        except Exception as exc:
+            if attempt or not getattr(exc,'rejected',False) or not getattr(exc,'retryable',False):
+                raise
+            time.sleep(1)
+    raise AssertionError('unreachable')
+
+
+def _execute_request_once(*, payload: dict, route: str, endpoint: str,
+                          send: Callable[[], dict], response_usage: Callable[[dict], dict] | None) -> dict:
+    scope = current_task()
+    if scope is None:
+        raise RequestBlocked('request_task_context_required')
+    if (scope['root']/'stop-requested').exists():
+        raise RequestBlocked('execution_stop_requested')
+    policy, limits = scope['policy'], scope['profile']
+    _valid_policy(policy)
+    # Text and images are checked separately; base64 is not text context.
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+    image_count = encoded.count('"type":"input_image"') + encoded.count('"type":"image_url"')
+    import re
+    text_payload = re.sub(r'data:image/[^;]+;base64,[A-Za-z0-9+/=]+', '<image>', encoded)
+    text_bytes = len(text_payload.encode())
+    if text_bytes > limits['input_bytes'] or image_count > limits['images'] or len(encoded.encode()) > 8 * 1024 * 1024:
+        raise RequestBlocked('request_resource_limit')
+    model = str(payload.get('model') or payload.get('model_id') or 'tts')
+    planned=(scope.get('allowance') or {}).get('route')
+    if planned and planned!={'name':route,'model':model,'endpoint':endpoint}:
+        raise RequestBlocked('model_route_changed_during_work')
+    profile_identity = {k: v for k, v in limits.items() if k != 'images'}
+    operation = digest({'identity': scope['identity'], 'route': route, 'endpoint': endpoint,
+                        'model': model, 'profile': profile_identity})
+    # Session paths do not change semantic task identity or exact response reuse.
+    session_path = str(Path(scope['plan'].runtime_layout.session_context_root) / scope['session_id'])
+    canonical = encoded.replace(session_path.replace('\\', '\\\\'), '<session>').replace(session_path, '<session>')
+    request_hash = digest(canonical)
+    price = _price(policy, route, model, endpoint)
+    input_bound,reserve=request_reservation(limits,text_bytes,image_count,price)
+    budget = policy.get('budget')
+    db = _connect(scope['root'])
+    try:
+        db.execute('BEGIN IMMEDIATE')
+        cached = db.execute("SELECT * FROM attempts WHERE operation_id=? AND request_hash=? AND status='succeeded' ORDER BY id DESC LIMIT 1",
+                            (operation, request_hash)).fetchone()
+        if cached:
+            db.commit()
+            result = json.loads(cached['response'])
+            if 'cache_path' in result:
+                path=Path(result['cache_path'])
+                if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=result['sha256']:
+                    raise RequestBlocked('cached_response_missing_or_changed')
+                result=json.loads(path.read_text(encoding='utf-8'))
+            result['_control'] = {**json.loads(cached['metadata']), 'cache_hit': True, 'new_sends': 0}
+            return result
+        if scope.get('work'):
+            work_id = scope['work']['work_id']
+            slot = digest(scope['allowance'])
+            assigned = db.execute('SELECT 1 FROM work_operations WHERE work_id=? AND slot=? AND operation_id=?',
+                                  (work_id,slot,operation)).fetchone()
+            used = db.execute('SELECT count(*) FROM work_operations WHERE work_id=? AND slot=?',(work_id,slot)).fetchone()[0]
+            if not assigned and used >= scope['allowance']['max_operations']:
+                raise RequestBlocked('work_operation_limit')
+            db.execute('INSERT OR IGNORE INTO work_operations VALUES (?,?,?)',(work_id,slot,operation))
+        if db.execute("SELECT 1 FROM attempts WHERE operation_id=? AND status IN ('sent','unknown')", (operation,)).fetchone():
+            raise RequestBlocked('request_result_unknown_or_in_flight')
+        db.execute('INSERT OR IGNORE INTO operations(id,identity) VALUES (?,?)',
+                   (operation, json.dumps(scope['identity'], ensure_ascii=False)))
+        count = db.execute('SELECT sends FROM operations WHERE id=?', (operation,)).fetchone()['sends']
+        if count >= 2:
+            raise RequestBlocked('operation_send_limit:2')
+        if budget:
+            historical=legacy_trace_index(scope['root'],project_id=getattr(scope['plan'],'project_id',None),
+                                          session_root=Path(scope['plan'].runtime_layout.session_context_root))
+            if historical['unmetered_traces'] or historical['unattributed_traces']:
+                raise RequestBlocked('budget_has_unmetered_legacy_history')
+            if reserve is None or (image_count and not (price or {}).get('image_token_upper_bound')):
+                raise RequestBlocked('budget_requires_price_and_resource_bound')
+            if price['currency'] != budget['currency']:
+                raise RequestBlocked('budget_currency_mismatch')
+            rows = db.execute('SELECT status,cost,reservation,currency FROM attempts').fetchall()
+            if any(r['reservation'] is None or r['currency'] != budget['currency'] for r in rows):
+                raise RequestBlocked('budget_has_unpriced_history')
+            committed = sum(r['cost'] if r['cost'] is not None else (r['reservation'] or 0) for r in rows)
+            if committed + reserve > budget['amount'] + 1e-12:
+                raise RequestBlocked('project_budget_exceeded')
+        stamp = now()
+        attempt_id = db.execute('''INSERT INTO attempts(operation_id,request_hash,session_id,status,reservation,
+          reserved_input,reserved_output,currency,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)''',
+          (operation, request_hash, scope['session_id'], 'sent', reserve, input_bound, limits['output_tokens'],
+           (price or {}).get('currency'), stamp, stamp)).lastrowid
+        db.execute('UPDATE operations SET sends=sends+1 WHERE id=?', (operation,))
+        db.commit()
+        try:
+            response = send()
+        except BaseException as exc:
+            # Only a received, explicit rejection is known not to have produced
+            # an answer. Other failures remain ambiguous across process death.
+            rejected = getattr(exc, 'rejected', False)
+            status = 'rejected' if rejected else 'unknown'
+            meta = {'attempt_id': attempt_id, 'operation_id': operation, 'error_type':type(exc).__name__,
+                    'error_sha256':digest(str(exc)),
+                    'status': status, 'cache_hit': False, 'sends': count + 1}
+            exc.metadata = meta
+            db.execute('UPDATE attempts SET status=?,cost=?,metadata=?,updated_at=? WHERE id=?',
+                       (status, None, json.dumps(meta), now(), attempt_id))
+            _log_attempt(scope, {**meta,'error':str(exc)})
+            raise
+        raw_usage = response_usage(response) if response_usage else response.get('usage')
+        usage = normalize_usage(raw_usage)
+        cost = _cost(usage, price)
+        meta = {'attempt_id': attempt_id, 'operation_id': operation, 'cache_hit': False,
+                'sends': count + 1, 'new_sends': 1, 'usage': usage,
+                'cost': cost, 'currency': (price or {}).get('currency'),
+                'request_id': response.get('_request_id') or response.get('id'),
+                'model': response.get('model') or model, 'input_bytes': text_bytes,
+                'image_count': image_count, 'reserved_output': limits['output_tokens']}
+        from .runtime_store import _write_json
+        cache_root=scope['root'].parent.parent/'cache/request-responses'/digest(str(scope['root'].resolve()))[:16]
+        cache_path=cache_root/f'{digest([operation,request_hash])}.json'
+        _write_json(cache_path,response)
+        pointer={'cache_path':str(cache_path),'sha256':hashlib.sha256(cache_path.read_bytes()).hexdigest()}
+        db.execute('UPDATE attempts SET status=?,response=?,usage=?,cost=?,metadata=?,updated_at=? WHERE id=?',
+                   ('succeeded', json.dumps(pointer, ensure_ascii=False), json.dumps(usage), cost,
+                    json.dumps(meta), now(), attempt_id))
+        _log_attempt(scope, meta)
+        if scope.get('work'):
+            for name,sha in scope['work'].get('bindings',{}).items():
+                path=Path(name)
+                if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=sha:
+                    raise RequestBlocked('inputs_changed_during_request:'+name)
+        return {**response, '_control': meta}
+    finally:
+        if db.in_transaction:
+            db.rollback()
+        db.close()
+
+
+def _local_compute_summary(root: Path) -> dict:
+    path=root/'local-compute.jsonl'
+    jobs,cache_hits,cache_seconds,invalid={},0,0.0,0
+    if path.exists():
+        for line in path.read_text(encoding='utf-8').splitlines():
+            try:record=json.loads(line)
+            except json.JSONDecodeError:
+                invalid+=1
+                continue
+            if record['phase']=='cache_hit':
+                cache_hits+=1;cache_seconds+=record['elapsed_seconds']
+            else:
+                jobs[record['event_id']]=record
+    settled=[r for r in jobs.values() if r['phase']!='started']
+    return {'provider':'pocket_tts','jobs_started':len(jobs),'full_cache_hits':cache_hits,
+            'worker_runs_recorded':sum(r.get('worker_runs',0) for r in settled),
+            'model_generations_recorded':sum(r.get('model_generations',0) for r in settled),
+            'chunk_cache_hits':sum(r.get('chunk_cache_hits',0) for r in settled),
+            'unknown_generation_jobs':sum(r['phase']=='started' or not r.get('counts_known',False) for r in jobs.values()),
+            'elapsed_seconds_recorded':cache_seconds+sum(r['elapsed_seconds'] for r in settled),
+            'invalid_log_lines':invalid,'api_cost_applicable':False}
+
+
+def ledger_summary(root: Path) -> dict:
+    historical=legacy_trace_index(root)
+    legacy={'legacy_unmetered_traces':len(historical['unmetered_traces']),
+            'legacy_unattributed_traces':len(historical['unattributed_traces']),
+            'legacy_indexed_at':historical['indexed_at'],'local_compute':_local_compute_summary(root)}
+    path = root / 'request-ledger.sqlite3'
+    if not path.exists():
+        return {**legacy,'sends': 0, 'known_cost': {}, 'unknown_cost_attempts': 0, 'reserved_unknown': {}}
+    db = sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True)
+    db.row_factory = sqlite3.Row
+    try:
+        rows = db.execute('SELECT * FROM attempts').fetchall()
+    finally:
+        db.close()
+    known, reserved, tokens = {}, {}, {}
+    for row in rows:
+        currency = row['currency'] or 'unpriced'
+        if row['cost'] is not None:
+            known[currency] = known.get(currency, 0) + row['cost']
+        elif row['reservation'] is not None:
+            reserved[currency] = reserved.get(currency, 0) + row['reservation']
+        usage=json.loads(row['usage'] or '{}')
+        if usage.get('valid') is False:
+            continue
+        for key, value in usage.items():
+            if key not in {'raw','valid'} and isinstance(value,int) and not isinstance(value,bool):
+                tokens[key] = tokens.get(key, 0) + value
+    return {**legacy,'sends': len(rows), 'known_cost': known, 'reserved_unknown': reserved,
+            'unknown_cost_attempts': sum(r['cost'] is None for r in rows), 'token_usage': tokens,
+            'unresolved_sends': sum(r['status'] in {'sent', 'unknown'} for r in rows)}
