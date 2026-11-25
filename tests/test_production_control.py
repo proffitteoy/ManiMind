@@ -101,6 +101,29 @@ def test_audio_cannot_start_before_current_language_audit(plan,monkeypatch):
         advance(plan,'one','demo.json')
 
 
+def test_audio_failure_diagnostics_persist_without_reverting_script_approval(plan,monkeypatch):
+    from test_executor_review_flow import _install_executor_stubs
+    from manimind import executor as ex
+    _install_executor_stubs(monkeypatch)
+    for checkpoint in ('facts','script'):
+        assert advance(plan,'one','demo.json')['checkpoint']==checkpoint
+        decide(plan,'one',decision='approve')
+    approvals=load_control(plan)['approvals']
+    diagnostic={'segment_id':'s1','text':'声音有结构。','issues':['adjacent_pitch_drift']}
+    def fail(**kwargs):
+        exc=RuntimeError('pocket_tts_failed:s1:adjacent_pitch_drift')
+        exc.audio_diagnostic=diagnostic
+        raise exc
+    monkeypatch.setattr(ex,'_synthesize_and_build_timing',fail)
+    with pytest.raises(RuntimeError,match='adjacent_pitch_drift'):
+        advance(plan,'one','demo.json')
+    state=load_control(plan)
+    assert state['status']=='blocked' and state['action']=='audio'
+    assert state['approvals']==approvals
+    failure=json.loads(Path(state['error_ref']).read_text(encoding='utf-8'))
+    assert failure['audio_diagnostic']==diagnostic
+
+
 def test_work_list_counts_all_operations_and_respects_local_tts(plan,monkeypatch):
     monkeypatch.setenv('MANIMIND_TTS_PROVIDER','pocket_tts')
     write(plan,'narration.script',{'script_outline':[{'segment_id':'s1','narration':'你好。'}]})

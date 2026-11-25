@@ -247,3 +247,62 @@ def test_formula_spacing_compatibility_cannot_drop_or_reorder_formulas():
     for formulas in (['x'],['y','x'],['x','y','z']):
         with pytest.raises(ValueError,match='changed_protected_formulas'):
             preserve_formula_math(original,[{'segment_id':'s','formulas':formulas}])
+
+
+def test_constant_gain_matches_level_without_changing_samples_or_pitch(tmp_path):
+    import numpy as np
+    import wave
+    from manimind.audio_quality import match_wav_level
+    voice=Path(write_voice(tmp_path/'voice.wav','声音有结构。',duration=1.25))
+    with wave.open(str(voice),'rb') as stream:
+        before=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2').astype(float)
+    original=inspect_wav(voice,'声音有结构。')
+    target=original['active_rms_dbfs']-8
+    adjustment=match_wav_level(voice,target)
+    after=inspect_wav(voice,'声音有结构。')
+    with wave.open(str(voice),'rb') as stream:
+        values=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2').astype(float)
+    assert len(values)==len(before)
+    assert np.max(np.abs(values-before*10**(-8/20)))<=.5
+    assert after['active_rms_dbfs']==pytest.approx(target,abs=.01)
+    assert after['duration_seconds']==original['duration_seconds']
+    assert after['pitch_median_hz']==original['pitch_median_hz']
+    assert adjustment['source_wav_sha256']==original['wav_sha256']
+
+
+def test_level_matching_respects_gain_and_peak_limits_and_cannot_hide_clipping(tmp_path):
+    import numpy as np
+    import wave
+    from manimind.audio_quality import match_wav_level
+    voice=Path(write_voice(tmp_path/'voice.wav','声音有结构。',duration=1.25))
+    adjustment=match_wav_level(voice,0)
+    assert adjustment['applied_gain_db']<=12 and adjustment['limited']
+    with wave.open(str(voice),'rb') as stream:
+        params=stream.getparams()
+        values=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2')
+    assert np.max(np.abs(values.astype(float)))/32768<=10**(-1/20)+1/32768
+    with wave.open(str(voice),'wb') as stream:
+        stream.setparams(params);stream.writeframes(b'\xff\x7f'*params.nframes)
+    before=voice.read_bytes()
+    with pytest.raises(ValueError,match='cannot_repair_clipping'):
+        match_wav_level(voice,-18)
+    assert voice.read_bytes()==before
+
+
+def test_peak_limited_level_match_does_not_conceal_wrong_pitch(tmp_path):
+    import numpy as np
+    import wave
+    from manimind.audio_quality import match_wav_level
+    ref=Path(write_voice(tmp_path/'ref.wav','声音有结构。',pitch=220,duration=1.25))
+    voice=Path(write_voice(tmp_path/'voice.wav','声音有结构。',pitch=440,duration=1.25))
+    with wave.open(str(voice),'rb') as stream:
+        params=stream.getparams()
+        values=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2').astype(float)*3
+    with wave.open(str(voice),'wb') as stream:
+        stream.setparams(params);stream.writeframes(values.astype('<i2').tobytes())
+    adjustment=match_wav_level(voice,0)
+    assert adjustment['applied_gain_db']<12 and adjustment['limited']
+    with wave.open(str(voice),'rb') as stream:
+        values=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2').astype(float)
+    assert np.max(np.abs(values))/32768==pytest.approx(10**(-1/20),abs=1/32768)
+    assert 'reference_pitch_drift' in inspect_wav(voice,'声音有结构。',reference=ref)['issues']

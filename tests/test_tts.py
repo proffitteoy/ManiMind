@@ -356,7 +356,19 @@ def test_pocket_repartition_never_accepts_two_failed_budgets(pocket_runtime, mon
     assert not list(tmp_path.rglob('*.receipt.json'))
 
 
-def test_pocket_clauses_share_decoding_baseline_and_preserve_reference_state(tmp_path,monkeypatch):
+def test_pocket_failure_tracks_text_when_repartition_moves_the_failed_chunk():
+    from manimind.tts import pocket_failure_details
+    log='\n'.join([
+        json.dumps({'chunk':1,'text':'完整的目标句。','seed':1729,'quality':{'status':'block','issues':['adjacent_pitch_drift']}}),
+        'pocket_chunk_quality_failed:1',
+        json.dumps({'chunk':2,'text':'完整的目标句。','failure':'pocket_chunk_quality_failed'}),
+        'pocket_chunk_quality_failed:2'])
+    diagnostic=pocket_failure_details(log)
+    assert diagnostic['text']=='完整的目标句。' and diagnostic['chunk_index']==2
+
+
+@pytest.mark.parametrize('skip_seed', [None, 1729, 'all'])
+def test_pocket_clauses_share_decoding_baseline_and_preserve_reference_state(tmp_path,monkeypatch,skip_seed,capsys):
     import sys
     from types import SimpleNamespace
     import numpy as np
@@ -364,8 +376,9 @@ def test_pocket_clauses_share_decoding_baseline_and_preserve_reference_state(tmp
     from production_fixtures import write_voice
     seeds,calls=[],[]
     rate=16000
-    samples=.15*np.sin(2*np.pi*220*np.arange(20000)/rate)
-    tensor=SimpleNamespace(detach=lambda:tensor,cpu=lambda:tensor,numpy=lambda:samples)
+    samples=np.sin(2*np.pi*220*np.arange(20000)/rate)
+    tensor=SimpleNamespace(detach=lambda:tensor,cpu=lambda:tensor,
+                           numpy=lambda:samples*(.15 if len(calls)==1 else .05))
     state={'voice':'fixed-reference'}
     def generate(current,text,**kwargs):
         calls.append((current,text,kwargs));return tensor
@@ -375,20 +388,71 @@ def test_pocket_clauses_share_decoding_baseline_and_preserve_reference_state(tmp
     def write(path,signal,sr,**kwargs):
         with wave.open(str(path),'wb') as stream:
             stream.setnchannels(1);stream.setsampwidth(2);stream.setframerate(sr)
-            stream.writeframes((np.asarray(signal)*32767).astype('<i2').tobytes())
+            stream.writeframes(np.rint(np.asarray(signal)*32768).clip(-32768,32767).astype('<i2').tobytes())
+    def read(path,**kwargs):
+        with wave.open(str(path),'rb') as stream:
+            return np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2').astype(float)/32768,stream.getframerate()
     monkeypatch.setitem(sys.modules,'torch',SimpleNamespace(manual_seed=seeds.append))
-    monkeypatch.setitem(sys.modules,'soundfile',SimpleNamespace(write=write))
+    monkeypatch.setitem(sys.modules,'soundfile',SimpleNamespace(write=write,read=read))
     monkeypatch.setitem(sys.modules,'demo',demo)
     monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.delenv('MANIMIND_POCKET_CHUNK_CACHE_DIR',raising=False)
+    monkeypatch.setenv('MANIMIND_POCKET_CHUNK_CACHE_DIR',str(tmp_path/'chunks'))
+    monkeypatch.setenv('MANIMIND_POCKET_CHUNK_CACHE_KEY','offline-test')
     monkeypatch.setenv('MANIMIND_POCKET_GENERATION_REVISION','0')
-    monkeypatch.setattr(pocket_worker,'_generation_pieces',lambda *_:['声音有结构。','声音有结构。'])
+    pieces=['声音有结构。','几何有结构。']
+    monkeypatch.setenv('MANIMIND_POCKET_SKIP_TAKES',json.dumps(
+        [{'text':piece,'seed':seed} for piece in pieces
+         for seed in (range(1729,1735) if skip_seed=='all' else [skip_seed])] if skip_seed else []))
+    monkeypatch.setattr(pocket_worker,'_generation_pieces',lambda *_:pieces)
     reference=write_voice(tmp_path/'reference.wav','声音有结构。',duration=1.25)
-    text=tmp_path/'script.txt';text.write_text('声音有结构。声音有结构。',encoding='utf-8')
+    text=tmp_path/'script.txt';text.write_text(''.join(pieces),encoding='utf-8')
+    if skip_seed=='all':
+        with pytest.raises(RuntimeError,match='pocket_chunk_quality_failed:0'):
+            pocket_worker.synthesize(str(tmp_path),reference,str(text),str(tmp_path/'voice.wav'))
+        assert not calls and not (tmp_path/'voice.wav').exists()
+        assert '"model_generations": 0' in capsys.readouterr().out
+        return
     pocket_worker.synthesize(str(tmp_path),reference,str(text),str(tmp_path/'voice.wav'))
-    assert seeds==[1729,1729]
+    assert seeds==([1730,1730] if skip_seed else [1729,1729])
     assert all(current is state and kwargs=={'copy_state':True} for current,_,kwargs in calls)
     assert state=={'voice':'fixed-reference'}
+    from manimind.audio_quality import inspect_wav
+    report=inspect_wav(tmp_path/'voice.wav',''.join(pieces),chunks=[
+        {'text':piece,'duration_seconds':1.25} for piece in pieces])
+    assert report['status']=='pass' and report['adjacent_checks'][0]['loudness_db']<.1
+    before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (tmp_path/'chunks').iterdir()}
+    pocket_worker.synthesize(str(tmp_path),reference,str(text),str(tmp_path/'resumed.wav'))
+    assert len(calls)==2 and (tmp_path/'resumed.wav').read_bytes()==(tmp_path/'voice.wav').read_bytes()
+    assert before=={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (tmp_path/'chunks').iterdir()}
+    assert '"model_generations": 0, "chunk_cache_hits": 2' in capsys.readouterr().out
+
+
+def test_pocket_repartition_skips_identical_takes_and_preserves_failure_evidence(pocket_runtime,monkeypatch,tmp_path):
+    from types import SimpleNamespace
+    from manimind import tts
+    original=tts.subprocess.run
+    seen=[]
+    rows=[{'chunk':0,'text':'声音有结构。','seed':seed,
+           'quality':{'status':'block','issues':['adjacent_pitch_drift']}} for seed in range(1729,1735)]
+    def run(command,**kwargs):
+        if 'importlib.metadata' in command[2]:
+            return original(command,**kwargs)
+        skip=json.loads(kwargs['env']['MANIMIND_POCKET_SKIP_TAKES'])
+        seen.append(skip)
+        assert skip==([] if len(seen)==1 else [{'text':row['text'],'seed':row['seed']} for row in rows])
+        usage={'model_generations':6 if not skip else 0,'chunk_cache_hits':0}
+        return SimpleNamespace(returncode=1,stderr='pocket_chunk_quality_failed:0',stdout=
+            '\n'.join(json.dumps(row) for row in rows if not skip)+'\nMANIMIND_LOCAL_USAGE='+json.dumps(usage))
+    monkeypatch.setattr(tts.subprocess,'run',run)
+    with pytest.raises(RuntimeError,match='adjacent_pitch_drift') as failure:
+        build_tts_adapter('pocket_tts').synthesize(TTSJob('demo','声音有结构。',str(tmp_path/'voice.wav')))
+    assert len(seen)==2
+    diagnostic=failure.value.audio_diagnostic
+    assert diagnostic['text']=='声音有结构。' and diagnostic['distinct_takes']==6
+    assert Path(diagnostic['log_path']).is_file()
+    events=[json.loads(line) for line in (tmp_path/'local-compute.jsonl').read_text(encoding='utf-8').splitlines()]
+    assert events[-1]['model_generations']==6 and events[-1]['counts_known']
+    assert not list(tmp_path.rglob('*.receipt.json'))
 
 
 def test_pocket_keeps_unmergeable_short_clause_within_token_limit():

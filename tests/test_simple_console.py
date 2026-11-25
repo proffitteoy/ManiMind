@@ -228,3 +228,45 @@ def test_editor_reader_does_not_hide_real_math_change_behind_an_older_draft(plan
     assert candidate['script_outline'][0]['formulas']==['x^3']
     assert '本地公式保护' in diagnostic['summary']
     assert diagnostic['evidence_checks'][0]['status']=='block'
+
+
+@pytest.mark.parametrize('historical',[False,True])
+def test_blocked_audio_reader_needs_no_timeline_and_preserves_approvals(plan,tmp_path,monkeypatch,historical,capsys):
+    manifest=mount(plan,tmp_path,monkeypatch)
+    log=Path(plan.runtime_layout.output_dir)/'audio/pocket-tts/test.generation.log'
+    log.parent.mkdir(parents=True,exist_ok=True)
+    row={'chunk':1,'text':'画出来是一条一维曲线。','seed':1729,
+         'quality':{'status':'block','issues':['adjacent_loudness_drift'],
+                    'previous_delivery_check':{'loudness_db':8.7}}}
+    log.write_text(json.dumps(row,ensure_ascii=False),encoding='utf-8')
+    failure=tmp_path/'failure.json'
+    diagnostic={'chunk_index':1,'text':row['text'],'issues':row['quality']['issues'],
+                'quality':row['quality'],'segment_id':'s1','log_path':str(log)}
+    _write_json(failure,{'detail':'pocket_tts_failed:RuntimeError',
+                         **({} if historical else {'audio_diagnostic':diagnostic})})
+    state=load_control(plan)
+    state.update(status='blocked',action='audio',checkpoint='script',session_id='one',
+                 approvals=[{'checkpoint':'facts','binding':'facts'},{'checkpoint':'script','binding':'script'}],
+                 error='RuntimeError:pocket_tts_failed',error_ref=str(failure))
+    _write_json(state_path(plan),state)
+    before=state_path(plan).read_bytes()
+    opened=[]
+    ui.run_console(manifest,'one',read=lambda _:'退出',open_file=opened.append,
+                   run_part=lambda *args:pytest.fail('viewing failure cannot run TTS'))
+    assert len(opened)==1
+    page=Path(opened[0]).read_text(encoding='utf-8')
+    assert row['text'] in page and '响度差超过6 dB' in page and '8.70 dB' in page
+    assert '配音未完成，不能批准' in page and '第2个配音块' in page
+    assert state_path(plan).read_bytes()==before
+    assert '目标句：'+row['text'] in capsys.readouterr().out
+
+
+def test_audio_failure_reader_does_not_trust_changed_log(plan,tmp_path):
+    import hashlib
+    log=tmp_path/'generation.log';log.write_bytes(b'original')
+    failure=tmp_path/'failure.json'
+    _write_json(failure,{'audio_diagnostic':{'text':'旧测量。','issues':['adjacent_pitch_drift'],
+        'log_path':str(log),'log_sha256':hashlib.sha256(log.read_bytes()).hexdigest()}})
+    log.write_bytes(b'changed')
+    diagnostic=ui._audio_diagnostic(plan,{'error_ref':str(failure)})
+    assert '已缺失或改变' in diagnostic['detail'] and 'text' not in diagnostic

@@ -242,6 +242,40 @@ def _local_compute_event(job: TTSJob, payload: dict) -> None:
         'target':scope['identity']['target'] if scope else job.project_id,**payload})
 
 
+def pocket_failure_details(log: str) -> dict:
+    """Read bounded, structured candidate evidence, including historical logs."""
+    candidates, budget, failed = [], None, {}
+    for line in log.splitlines():
+        if line.startswith('CHUNK_BUDGET='):
+            budget = line.split('=', 1)[1]
+        if not line.startswith('{'):
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row,dict) and row.get('failure')=='pocket_chunk_quality_failed':
+            failed = {**row,'chunk_token_budget':budget}
+        if isinstance(row, dict) and isinstance(row.get('quality'), dict) and row['quality'].get('status') == 'block':
+            candidates.append({**row, 'chunk_token_budget': budget})
+    if not candidates:
+        return {}
+    failures = re.findall(r'pocket_chunk_quality_failed:(\d+)',log)
+    if failed.get('text'):
+        candidates = [row for row in candidates if row.get('text')==failed['text']]
+    elif failures:
+        candidates = [row for row in candidates if row.get('chunk')==int(failures[-1])]
+    if not candidates:
+        return {}
+    last = candidates[-1]
+    rows = [row for row in candidates if row.get('text') == last.get('text')]
+    return {'chunk_index': failed.get('chunk',last.get('chunk')), 'text': last.get('text'),
+            'issues': list(dict.fromkeys(issue for row in rows for issue in row['quality'].get('issues', []))),
+            'quality': last['quality'], 'failed_candidates': len(rows),
+            'distinct_takes': len({row.get('seed') for row in rows}),
+            'chunk_token_budget': failed.get('chunk_token_budget',last['chunk_token_budget'])}
+
+
 class PocketTTSAdapter:
     """在独立 Python 进程中调用已准备的中文模型，不在编排进程加载 PyTorch。"""
 
@@ -275,7 +309,7 @@ class PocketTTSAdapter:
             raise ValueError("pocket_tts_zh_requires_pocket_tts_3_0_2")
         with reference.open("rb") as stream:
             reference_sha = hashlib.file_digest(stream, "sha256").hexdigest()
-        from .audio_quality import SPEECH_POLICY, inspect_wav
+        from .audio_quality import SPEECH_POLICY, LEVEL_MATCH_POLICY, inspect_wav
         worker_path = Path(__file__).with_name("pocket_worker.py")
         quality_path = Path(__file__).with_name("audio_quality.py")
         pronunciation_path = Path(os.environ.get('MANIMIND_POCKET_PRONUNCIATION_FILE') or
@@ -299,6 +333,7 @@ class PocketTTSAdapter:
                   'adapter_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   'max_attempts':attempts,
                   "speech_policy": SPEECH_POLICY,
+                  'level_match_policy': LEVEL_MATCH_POLICY,
                   "orchestration_sha256": hashlib.sha256(worker_path.read_bytes()+quality_path.read_bytes()).hexdigest(),
                   "reference_sha256": reference_sha, "runtime_versions": versions,
                   "calibration_sha256": hashlib.sha256(calibration.read_bytes()).hexdigest(),
@@ -346,8 +381,11 @@ class PocketTTSAdapter:
         _local_compute_event(job,{'phase':'started','event_id':event_id,'request_sha256':request_sha})
         try:
             logs = []
+            attempted = set()
             for chunk_budget in inputs['chunk_token_budgets']:
                 env['MANIMIND_POCKET_CHUNK_TOKENS'] = str(chunk_budget)
+                env['MANIMIND_POCKET_SKIP_TAKES'] = json.dumps(
+                    [{'text':text,'seed':seed} for text,seed in sorted(attempted)], ensure_ascii=False)
                 metrics['worker_runs']+=1
                 previous_counts_known=metrics['counts_known']
                 metrics['counts_known']=False
@@ -362,10 +400,27 @@ class PocketTTSAdapter:
                     metrics['counts_known']=previous_counts_known
                 logs.append(f'CHUNK_BUDGET={chunk_budget}\n{result.stdout}\n{result.stderr}')
                 target.with_suffix(".generation.log").write_text('\n'.join(logs), encoding="utf-8")
+                for line in result.stdout.splitlines():
+                    if line.startswith('{'):
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(row,dict) and 'quality' in row and isinstance(row.get('text'),str) and type(row.get('seed')) is int:
+                            attempted.add((row['text'],row['seed']))
                 if result.returncode == 0 or 'pocket_chunk_quality_failed:' not in result.stderr:
                     break
             if result.returncode != 0:
-                raise RuntimeError("pocket_tts_generation_failed:" + result.stderr[-1600:])
+                diagnostic = pocket_failure_details('\n'.join(logs)) if 'pocket_chunk_quality_failed:' in result.stderr else {}
+                if not diagnostic:
+                    diagnostic['detail'] = result.stderr[-1600:]
+                diagnostic['log_path'] = str(target.with_suffix('.generation.log'))
+                diagnostic['log_sha256'] = hashlib.sha256(target.with_suffix('.generation.log').read_bytes()).hexdigest()
+                diagnostic['request_sha256'] = request_sha
+                failure = RuntimeError('pocket_tts_generation_failed:' +
+                    (','.join(diagnostic.get('issues', [])) or result.stderr[-1600:]))
+                failure.audio_diagnostic = diagnostic
+                raise failure
             with wave.open(str(pending), "rb") as audio:
                 if audio.getnchannels() != 1 or audio.getsampwidth() != 2 or audio.getnframes() <= 0:
                     raise RuntimeError("pocket_tts_requires_nonempty_mono_pcm16")
