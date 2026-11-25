@@ -254,6 +254,7 @@ def _configure_parser() -> argparse.ArgumentParser:
     review_parser.add_argument('--shot',default=None)
     review_parser.add_argument('--binding',default=None)
     review_parser.add_argument('--timing-only',action='store_true',help='退回音频时只修正时间标记，保留WAV')
+    review_parser.add_argument('--listened',action='store_true',help='已完整试听并确认发音、句间连贯、音色一致与自然语调；仅批准音频时使用')
     review_parser.add_argument("--must-fix", type=str, default=None)
     review_parser.add_argument("--should-keep", type=str, default=None)
     review_parser.add_argument("--prompt-patch", type=str, default=None)
@@ -576,6 +577,7 @@ def main() -> None:
                 prompt_patch=args.prompt_patch,
                 target_roles=target_roles or None,
                 checkpoint=args.checkpoint,segment_id=args.segment,shot_id=args.shot,binding=args.binding,timing_only=args.timing_only,
+                listening_checks=({key:True for key in ('pronunciation','sentence_flow','voice_consistency','prosody')} if args.listened else None),
             )
         except (ValueError, RuntimeError) as exc:
             raise SystemExit(str(exc)) from exc

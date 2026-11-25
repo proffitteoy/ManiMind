@@ -32,6 +32,7 @@ class ReviewDecisionRequest(BaseModel):
     shot_id: str | None = None
     binding: str | None = None
     timing_only: bool = False
+    listening_checks: dict[str,bool] | None = None
 
 
 @router.post("/review/decision")
@@ -57,6 +58,7 @@ def submit_review_decision(request: ReviewDecisionRequest) -> dict[str, Any]:
             checkpoint=request.checkpoint,segment_id=request.segment_id,
             shot_id=request.shot_id,binding=request.binding,
             timing_only=request.timing_only,
+            listening_checks=request.listening_checks,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

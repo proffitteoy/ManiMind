@@ -17,6 +17,7 @@ from .models import PipelineStage, SegmentModality, TaskStatus
 from .runtime_store import _write_json, load_execution_task_snapshot, persist_plan_snapshot
 
 CHECKPOINTS = ('facts', 'script', 'audio', 'storyboard', 'batch', 'final')
+LISTENING_CHECKS = ('pronunciation','sentence_flow','voice_consistency','prosody')
 
 
 def state_path(plan) -> Path:
@@ -400,6 +401,8 @@ def locked_delivery(function):
 
 def require_prior_approvals(plan, state: dict) -> None:
     for approval in state['approvals']:
+        if approval['checkpoint']=='audio' and any(approval.get('listening_checks',{}).get(key) is not True for key in LISTENING_CHECKS):
+            raise RuntimeError('audio_listening_confirmation_required')
         actual = checkpoint_binding(plan,approval['checkpoint'],
             None if approval['checkpoint']=='storyboard' else approval.get('targets') or None)
         if actual != approval['binding']:
@@ -464,7 +467,7 @@ def _wait(plan, state: dict, checkpoint: str, next_action: str, targets=None) ->
 
 def _existing_script(plan, session, cfg) -> bool:
     from .production_quality import (require_preproduction, require_script_audit, script_content,
-                                     fingerprint, source_fingerprint, policy_fingerprint, validate_script)
+                                     fingerprint, source_fingerprint, policy_fingerprint, validate_script, NARRATION_PROFILE)
     from .executor import _call_json_role, _relevant_documents
     from .prompt_system import script_audit_recipe
     script = _read(plan, 'narration.script')
@@ -478,7 +481,8 @@ def _existing_script(plan, session, cfg) -> bool:
         # an old receipt. Never manufacture an approval by rewriting its hash.
         candidate = script_content(script['script_outline'], script['narrative_contract'])
         require_script_audit(script.get('production_quality', {}).get('final_audit', {}).get('audit', {}),
-                             candidate, phase='legacy_script')
+                             script.get('production_quality',{}).get('audited_script',candidate),
+                             phase='legacy_script',require_language=False)
         if validate_script(candidate['segments'], candidate['narrative_contract']):
             return False
         audit, _ = _call_json_role(plan=plan, session_id=session, cfg=cfg, role_id='reviewer',
@@ -487,6 +491,7 @@ def _existing_script(plan, session, cfg) -> bool:
                      'documents':_relevant_documents(plan,candidate)}, prompt_cache=PromptSectionCache())
         receipt = require_script_audit(audit, candidate, phase='current_script')
         script['production_quality'].update(script_sha256=fingerprint(candidate), policy_sha256=policy_fingerprint(),
+            narration_profile=dict(NARRATION_PROFILE),
             source_sha256=source_fingerprint(plan), mathematical_audit=receipt, final_audit=receipt)
         _write(plan, 'narration.script', script)
         return True
@@ -604,6 +609,8 @@ def advance(plan, session_id: str, source_manifest: str) -> dict:
                 return _wait(plan,state,'script','audio')
             if action == 'audio':
                 script = _read(plan,'narration.script')
+                from .production_quality import require_preproduction
+                require_preproduction(script,plan)
                 try:
                     if state.get('redo_audio'):
                         raise RuntimeError('explicit_audio_return')
@@ -620,7 +627,11 @@ def advance(plan, session_id: str, source_manifest: str) -> dict:
                 master_key=digest([(sid,row['wav_sha256']) for sid,row in timing['audio_quality']['segments'].items()])
                 state['audio_master']=_join_locked_audio(plan,[s.id for s in plan.segments],
                     Path(plan.runtime_layout.output_dir)/'audio/master'/f'{master_key}.wav')
-                state['preview']={'audio':state['audio_master']}
+                from .production_quality import NARRATION_PROFILE
+                provider=timing.get('tts_provider','unknown')
+                state['preview']={'audio':state['audio_master'],'narration_profile':dict(NARRATION_PROFILE),
+                    'voice_control':{'provider':provider,'text_direction_supported':provider=='remote_speech',
+                        'note':'Pocket通过固定参考音频和声学筛选控制声音；文字反馈不是该模型的语调指令。自然语调仍须完整试听。'}}
                 state['redo_audio'] = False
                 task = next(t for t in plan.execution_tasks if t.id=='plan.storyboard')
                 if task.status != TaskStatus.COMPLETED:
@@ -708,7 +719,7 @@ def rework_preview(plan, checkpoint: str, segment_id: str | None = None, shot_id
 
 def decide(plan, session_id: str, *, decision: str, checkpoint: str | None = None,
            reason: str = '', segment_id: str | None = None, shot_id: str | None = None,
-           binding: str | None = None, timing_only: bool = False) -> dict:
+           binding: str | None = None, timing_only: bool = False, listening_checks: dict | None = None) -> dict:
     from .audio_timeline import validate_timeline
     with project_lock(plan):
         state = load_control(plan)
@@ -724,6 +735,11 @@ def decide(plan, session_id: str, *, decision: str, checkpoint: str | None = Non
                 raise ValueError('checkpoint_artifacts_changed')
             if checkpoint == 'audio':
                 validate_timeline(plan,_read(plan,'narration.script'))
+                if any((listening_checks or {}).get(key) is not True for key in LISTENING_CHECKS):
+                    raise ValueError('audio_listening_confirmation_required:pronunciation,sentence_flow,voice_consistency,prosody')
+            if checkpoint=='script':
+                from .production_quality import require_preproduction
+                require_preproduction(_read(plan,'narration.script'),plan)
             if checkpoint=='storyboard' and not state.get('samples_verified'):
                 raise ValueError('representative_samples_required')
             if checkpoint == 'facts':
@@ -734,6 +750,8 @@ def decide(plan, session_id: str, *, decision: str, checkpoint: str | None = Non
                         ex._complete_task(plan,session_id,task_id,owner)
             state['approvals'].append({'checkpoint':checkpoint,'binding':actual,'targets':state.get('targets',[]),
                                       'session_id':session_id,'approved_at':now()})
+            if checkpoint=='audio':
+                state['approvals'][-1]['listening_checks']={key:True for key in LISTENING_CHECKS}
             if checkpoint=='storyboard':
                 approval=state['approvals'][-1]
                 approval['binding']=checkpoint_binding(plan,'storyboard')
