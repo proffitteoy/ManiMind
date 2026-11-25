@@ -778,6 +778,10 @@ def decide(plan, session_id: str, *, decision: str, checkpoint: str | None = Non
             if not reason.strip():
                 raise ValueError('return_feedback_required')
             rework_preview(plan,checkpoint,segment_id,shot_id)
+            active = {'repair':'batch','samples':'storyboard','delivery':'final'}.get(state['action'],state['action'])
+            available = {current, active, *(a['checkpoint'] for a in state['approvals'])}
+            if checkpoint not in available:
+                raise ValueError('checkpoint_not_available:'+checkpoint)
             target = shot_id or segment_id or checkpoint
             state['revisions'][target] = state['revisions'].get(target,0)+1
             from .bootstrap import sanitize_identifier

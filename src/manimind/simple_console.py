@@ -1,0 +1,305 @@
+"""Plain checkpoint conversation; production runs only in bounded CLI children."""
+from __future__ import annotations
+
+import html
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import unicodedata
+
+from .audio_timeline import timeline_path, validate_timeline
+from .bootstrap import sanitize_identifier
+from .main import _build_plan_model_from_manifest
+from .production_control import (LISTENING_CHECKS, _read, decide, load_control,
+                                 project_lock, rework_preview, save_timeline, status)
+from .runtime_store import _write_json
+
+PARTS = {'facts': '资料理解与方向', 'script': '完整讲稿', 'audio': '完整配音',
+         'storyboard': '分镜与代表样片', 'batch': '本批画面', 'final': '最终成片',
+         'samples': '代表样片', 'repair': '局部修改', 'delivery': '正式交付'}
+CONTINUE = {'继续', 'c', 'continue'}
+EXIT = {'退出', 'q', 'quit', 'exit'}
+
+
+def _spoken_key(text):
+    return ''.join(c for c in unicodedata.normalize('NFKC', text)
+                   if not c.isspace() and c not in ',，。！？!?；;：:、“”‘’「」『』（）()')
+
+
+def _measured_spans(span):
+    """Map only exact lexical matches to actual chunk boundaries, never interpolate."""
+    from .tts import pocket_spoken_text
+    receipt_path = Path(span['audio_path']).with_suffix('.receipt.json')
+    receipt = json.loads(receipt_path.read_text(encoding='utf-8')) if receipt_path.exists() else {}
+    pronunciations = receipt.get('inputs', {}).get('pronunciations', {})
+    text = span['narration']
+    chunks = span.get('chunks', [])
+    if not chunks or _spoken_key(pocket_spoken_text(text, pronunciations)) != _spoken_key(''.join(c['text'] for c in chunks)):
+        return []
+    # One range may contain several clauses. It is labelled as a measured TTS
+    # block in the review page, not as forced sentence/keyword alignment.
+    ends = {len(text), *(m.end() for m in re.finditer(r'[，。！？；,:;!?]+', text))}
+    prefixes = {_spoken_key(pocket_spoken_text(text[:end], pronunciations)): end for end in ends}
+    written, start_sample, spoken, result = 0, 0, '', []
+    for chunk in chunks:
+        spoken += chunk['text']
+        end = prefixes.get(_spoken_key(spoken))
+        if end is not None and end > written:
+            result.append({'text': text[written:end], 'start_seconds': start_sample/span['sample_rate'],
+                           'end_seconds': chunk['end_sample']/span['sample_rate'], 'source': 'tts_chunk'})
+            written, start_sample = end, chunk['end_sample']
+    return result if written == len(text) else []
+
+
+def prepare_audio_review(plan):
+    """Fill verifiable measured ranges before showing them; never approve on open."""
+    with project_lock(plan):
+        state = load_control(plan)
+        if state['status'] != 'waiting_for_human' or state.get('checkpoint') != 'audio':
+            return
+        from .production_control import checkpoint_binding
+        if checkpoint_binding(plan, 'audio') != state['binding']:
+            raise ValueError('当前音频或时间范围已改变，请先提交修改意见，不沿用旧批准。')
+        path = timeline_path(plan)
+        timeline = json.loads(path.read_text(encoding='utf-8'))
+        changed = False
+        for span in timeline['segments'].values():
+            if not span.get('sentences'):
+                measured = _measured_spans(span)
+                if measured:
+                    span.update(sentences=measured, confirmed=False)
+                    changed = True
+        if changed:
+            validate_timeline(plan, _read(plan, 'narration.script'), require_confirmed=False, timeline=timeline)
+            _write_json(path, timeline)
+            state['binding'] = checkpoint_binding(plan, 'audio')
+            _write_json(Path(plan.runtime_layout.project_context_dir)/'production-control.json', state)
+
+
+def review_page(plan, current):
+    """Disposable local reader; no execution controls, scripts or external assets."""
+    checkpoint = current.get('checkpoint', current['action'])
+    label = PARTS.get(checkpoint, checkpoint)
+    esc = lambda value: html.escape(str(value))
+    body = [f'<h1>{esc(label)}</h1>', '<p>复查后回到终端：输入“继续”，或直接写修改意见。也可以退出，之后再继续。</p>']
+    def link(path, title):
+        if path and Path(path).is_file():
+            uri = esc(Path(path).resolve().as_uri())
+            body.append(f'<p><a href="{uri}">{esc(title)}</a></p>')
+    if checkpoint == 'facts':
+        def readable(value):
+            if isinstance(value, dict):
+                return '<dl>'+''.join(f'<dt>{esc(k)}</dt><dd>{readable(v)}</dd>' for k,v in value.items())+'</dl>'
+            if isinstance(value, list):
+                return '<ul>'+''.join('<li>'+readable(v)+'</li>' for v in value)+'</ul>'
+            return esc(value)
+        body.append(readable(_read(plan, 'research.summary')))
+        for path in [plan.source_bundle.paper_path, *plan.source_bundle.note_paths]:
+            link(path, Path(path).name)
+    elif checkpoint in {'script', 'storyboard'}:
+        payload = _read(plan, 'narration.script' if checkpoint == 'script' else 'storyboard.master')
+        for index, row in enumerate(payload.get('script_outline', []), 1):
+            sid = row['segment_id']
+            body.extend([f'<h2>第{index}段 · {esc(sid)}</h2>', f'<p>{esc(row.get("narration", ""))}</p>'])
+            if checkpoint == 'storyboard':
+                choices = [c for c in payload.get('media_choices', []) if c['segment_id'] == sid]
+                for choice in choices:
+                    body.append(f'<p>画面工具：{esc(choice["renderer"])}；{esc(choice.get("reason", ""))}</p>')
+                for beat in row.get('visual_beats', []):
+                    body.append(f'<p>{esc(beat.get("start_seconds", ""))}–{esc(beat.get("end_seconds", ""))}秒：{esc(beat.get("action", ""))}</p>')
+                for shot in payload.get('swiss_shots', []):
+                    if shot['segment_id'] == sid:
+                        body.append(f'<p>镜头 {esc(shot["shot_id"])}：{esc(shot.get("title", ""))}</p>')
+    if checkpoint == 'audio':
+        body.append('<p>请完整试听，检查发音、句间连贯、音色及语调；核对下列实测范围。输入“继续”即确认这些内容。范围来自实际TTS块，不声称词级对齐。</p>')
+        audio = current.get('audio_master')
+        if audio:
+            body.append(f'<audio controls src="{esc(Path(audio).resolve().as_uri())}"></audio>')
+            link(audio, '用本地播放器打开完整音轨')
+        timeline = json.loads(timeline_path(plan).read_text(encoding='utf-8'))
+        for index, segment in enumerate(plan.segments, 1):
+            span = timeline['segments'][segment.id]
+            body.append(f'<h2>第{index}段 · {esc(segment.title)}</h2>')
+            link(span['audio_path'], '打开本段音频')
+            body.append(f'<p>{esc(span["narration"])}</p>')
+            for number, mark in enumerate(span['sentences'], 1):
+                body.append(f'<p>范围{number}：{mark["start_seconds"]:.3f}–{mark["end_seconds"]:.3f}秒 · {esc(mark["text"])}</p>')
+            if not span['sentences']:
+                body.append('<p>未获得可验证的文字时间边界，不能猜测对齐。可回终端输入“第N段 时间：0-3.5 | 3.5-7”，每个范围对应上文的一句（句号/问号/感叹号分句），秒数须来自试听。</p>')
+    video = current.get('preview', {}).get('video')
+    if video:
+        body.append(f'<video controls style="max-width:100%" src="{esc(Path(video).resolve().as_uri())}"></video>')
+        link(video, '用本地播放器打开视频')
+    if current.get('targets'):
+        body.append('<p>本轮段落：'+esc('、'.join(current['targets']))+'</p>')
+    folder = Path(plan.runtime_layout.output_dir)/'review'
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder/f'{checkpoint}.html'
+    path.write_text('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>'+esc(label)+'</title><body style="max-width:960px;margin:40px auto;padding:20px;font:18px/1.7 sans-serif">'+''.join(body)+'</body></html>', encoding='utf-8')
+    return path
+
+
+def _target(plan, current, feedback, read):
+    matches = [s.id for index,s in enumerate(plan.segments, 1)
+               if s.id in feedback or s.title in feedback or f'第{index}段' in feedback]
+    numbers = '一二三四五六七八九'
+    matches += [s.id for i,s in enumerate(plan.segments) if i < len(numbers) and f'第{numbers[i]}段' in feedback]
+    matches = list(dict.fromkeys(matches))
+    if len(matches) > 1:
+        raise ValueError('一次只修改一个明确段落，请分别描述。')
+    if matches:
+        return matches[0]
+    targets = current.get('targets', [])
+    if len(targets) == 1:
+        return targets[0]
+    options = targets or [s.id for s in plan.segments]
+    print('要改哪一段：'+'；'.join(f'{i}. {sid}' for i,sid in enumerate(options,1)))
+    choice = read('段落编号（退出可稍后处理）> ').strip()
+    if choice in EXIT:
+        return None
+    if choice.isdigit() and 1 <= int(choice) <= len(options):
+        return options[int(choice)-1]
+    raise ValueError('未识别段落，未提交修改。')
+
+
+def _confirm_audio(plan, binding):
+    from .production_control import checkpoint_binding, state_path
+    with project_lock(plan):
+        state = load_control(plan)
+        actual = checkpoint_binding(plan, 'audio')
+        if (state['status'] != 'waiting_for_human' or state.get('checkpoint') != 'audio'
+                or state['binding'] != binding or actual != binding):
+            raise ValueError('成果已改变，请重新打开当前音频复查。')
+        timeline = validate_timeline(plan, _read(plan, 'narration.script'), require_confirmed=False)
+        for sid, span in timeline['segments'].items():
+            if not span['sentences']:
+                raise ValueError('没有可信时间范围：'+sid+'。请先按审阅页说明输入实测时间；程序不会猜测。')
+            span['confirmed'] = True
+        validate_timeline(plan, _read(plan, 'narration.script'), timeline=timeline)
+        _write_json(timeline_path(plan), timeline)
+        state['binding'] = checkpoint_binding(plan, 'audio')
+        _write_json(state_path(plan), state)
+        return state['binding']
+
+
+def _time_feedback(plan, sid, feedback):
+    if '时间：' not in feedback and '时间:' not in feedback:
+        return False
+    span = json.loads(timeline_path(plan).read_text(encoding='utf-8'))['segments'][sid]
+    texts = re.findall(r'.+?(?:[。！？!?]+|$)', span['narration'], re.S)
+    raw = re.split(r'时间[：:]', feedback, maxsplit=1)[1]
+    ranges = re.findall(r'(\d+(?:\.\d+)?)\s*[-到–]\s*(\d+(?:\.\d+)?)', raw)
+    if len(texts) != len(ranges):
+        raise ValueError(f'本段有{len(texts)}句，需要相同数量的实测时间范围。')
+    marks = [{'text': text, 'start_seconds': float(a), 'end_seconds': float(b), 'source': 'human'}
+             for text,(a,b) in zip(texts,ranges)]
+    save_timeline(plan, sid, marks, span.get('bookmarks', []), False)
+    return True
+
+
+def _run_part(plan, manifest, session_id, command):
+    folder = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    log = folder/'console-execution.log'
+    print('正在处理这一部分，完成后会停下。')
+    with log.open('a', encoding='utf-8') as output:
+        flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else 0
+        child = subprocess.Popen([sys.executable, '-m', 'manimind.main', command, str(manifest),
+                                  '--session-id', session_id], stdout=output, stderr=output, creationflags=flags)
+        try:
+            result = child.wait()
+        except KeyboardInterrupt:
+            stop = Path(plan.runtime_layout.project_context_dir)/'stop-requested'
+            stop.parent.mkdir(parents=True, exist_ok=True)
+            stop.write_text('Stop admitting new requests.', encoding='utf-8')
+            print('已请求停止新增任务；在途请求结算后停止。重新打开可查看当前状态。')
+            raise
+    if result:
+        print(f'这一部分没有完成，已停下。诊断记录：{log}')
+
+
+def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, run_part=None):
+    read = read or input
+    if open_file is None:
+        open_file = os.startfile if os.name == 'nt' else lambda p: None
+    run_part = run_part or _run_part
+    manifest = manifest.resolve()
+    plan = _build_plan_model_from_manifest(manifest)
+    print('ManiMind：做完一部分就停下。输入“继续”往下做，直接打字提出修改，输入“退出”稍后再来。')
+    shown = None
+    try:
+        while True:
+            current = status(plan)
+            if current['status'] == 'running':
+                print('上一轮尚在执行或被中断；不会自动购买新请求。请先查看会话诊断。')
+                return
+            waiting = current['status'] == 'waiting_for_human'
+            if waiting:
+                try:
+                    prepare_audio_review(plan)
+                except (OSError,ValueError,RuntimeError) as exc:
+                    print('音频复查暂不能继续：'+str(exc))
+                    return
+                current = status(plan)
+                page = review_page(plan, current)
+                signature = (current.get('binding'), current.get('samples_verified'), page.read_bytes())
+                if signature != shown:
+                    print(f'已完成：{PARTS[current["checkpoint"]]}。执行程序已停止，等待你复查。\n本地成果：{page}')
+                    try:
+                        open_file(str(page))
+                    except OSError:
+                        print('请双击上面的文件在本地打开。')
+                    shown = signature
+                if current['checkpoint'] == 'audio':
+                    print('输入“继续”表示已完整试听，认可发音、句间连贯、音色、语调及显示的实测时间范围。')
+            elif current['status'] == 'complete':
+                from .models import TaskStatus
+                if any(t.id == 'package.delivery' and t.status == TaskStatus.COMPLETED for t in plan.execution_tasks):
+                    print('全部完成。成果目录：'+plan.runtime_layout.output_dir)
+                    return
+                print('最终成片已批准；输入“继续”导出正式交付。')
+            else:
+                print(('这一部分未完成，已停下。' if current['status']=='blocked' else '准备开始：')+PARTS.get(current['action'], current['action']))
+            answer = read('继续 / 退出 / 修改意见 > ').strip()
+            if answer.lower() in EXIT:
+                print('已停在这里。下次运行同一条启动命令即可恢复。')
+                return
+            if not answer:
+                continue
+            try:
+                if answer.lower() in CONTINUE:
+                    command = 'run-to-review'
+                    if waiting and current['checkpoint'] == 'storyboard' and not current.get('samples_verified'):
+                        command = 'samples'
+                    elif waiting:
+                        binding = current['binding']
+                        if current['checkpoint'] == 'audio':
+                            binding = _confirm_audio(plan, binding)
+                        decide(plan, session_id, decision='approve', binding=binding,
+                               listening_checks={key:True for key in LISTENING_CHECKS} if current['checkpoint']=='audio' else None)
+                    if load_control(plan)['status'] == 'complete':
+                        command = 'finalize'
+                    run_part(plan, manifest, session_id, command)
+                else:
+                    checkpoint = current.get('checkpoint') if waiting else current['action']
+                    checkpoint = {'repair':'batch', 'samples':'storyboard', 'delivery':'final'}.get(checkpoint, checkpoint)
+                    sid = _target(plan, current, answer, read) if checkpoint in {'audio','batch','final'} else None
+                    if checkpoint in {'audio','batch','final'} and sid is None:
+                        return
+                    if checkpoint == 'audio' and _time_feedback(plan, sid, answer):
+                        print('时间已保存。请复查后输入继续。')
+                        continue
+                    master = _read(plan, 'storyboard.master')
+                    shots = [s['shot_id'] for s in master.get('swiss_shots', []) if s['shot_id'] in answer and s['segment_id']==sid]
+                    shot = shots[0] if len(shots)==1 else None
+                    rework_preview(plan, checkpoint, sid, shot)
+                    print('本轮修改：'+(shot or sid or PARTS[checkpoint])+('；保留讲稿和音轨。' if checkpoint in {'batch','final'} else '。'))
+                    decide(plan, session_id, decision='return', checkpoint=checkpoint, reason=answer, segment_id=sid, shot_id=shot)
+                    run_part(plan, manifest, session_id, 'run-to-review')
+            except (ValueError, RuntimeError, OSError) as exc:
+                print('已停下，未继续执行：'+str(exc))
+    except (EOFError, KeyboardInterrupt):
+        print('\n已退出；检查点和已完成成果保留。')
