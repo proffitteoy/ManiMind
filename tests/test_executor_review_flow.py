@@ -572,6 +572,30 @@ def test_failed_preproduction_audit_never_calls_tts(prepared_review, monkeypatch
         executor.run_plan_stage(plan=prepared_review, session_id='session-1', cfg=object(), prompt_cache=None)
 
 
+def test_language_only_preflight_return_reaches_existing_editor_without_extra_repair(prepared_review,monkeypatch):
+    from manimind import executor
+    original=executor._call_json_role
+    calls=[]
+    def call(**kwargs):
+        recipe=kwargs['recipe'].name;calls.append(recipe)
+        reply,meta=original(**kwargs)
+        if recipe=='script-preflight' and not kwargs['payload'].get('baseline'):
+            for check in reply['evidence_checks']:
+                if check['name'] in {'spoken_language','language_consistency'}:
+                    check.update(status='block',evidence='制作指令不得直接读入旁白。')
+            reply['return_recommendation_if_needed']['should_return']=True
+        if recipe=='humanizer-editorial':
+            assert kwargs['payload']['mathematical_audit']['editorial_pending']
+            assert kwargs['payload']['documents']
+        return reply,meta
+    monkeypatch.setattr(executor,'_call_json_role',call)
+    monkeypatch.setattr(executor,'_synthesize_and_build_timing',lambda **_:pytest.fail('script stop must not synthesize'))
+    result=executor.run_plan_stage(plan=prepared_review,session_id='session-1',cfg=object(),prompt_cache=None,synthesize_audio=False)
+    assert result['script_prepared']
+    assert calls.count('humanizer-editorial')==1 and calls.count('script-preflight')==2
+    assert 'script-repair' not in calls
+
+
 def test_source_changes_invalidate_preproduction(prepared_review):
     from manimind.production_quality import require_preproduction
     from manimind.artifact_store import output_path_for_key
@@ -648,6 +672,8 @@ def test_preproduction_repair_is_reviewed_again_before_editor(prepared_review, m
         result, meta = original(**kwargs)
         if kwargs['recipe'].name == 'script-preflight' and calls.count('script-preflight') == 1:
             result['return_recommendation_if_needed']['should_return'] = True
+            next(c for c in result['evidence_checks'] if c['name']=='mathematics').update(
+                status='block',evidence='数学条件需要定向修正后重审。')
         return result, meta
 
     monkeypatch.setattr(executor, '_call_json_role', reject_first)

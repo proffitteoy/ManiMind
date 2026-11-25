@@ -75,6 +75,21 @@ def test_legacy_math_audit_is_not_a_new_language_approval():
         require_script_audit(audit,draft,phase='current')
 
 
+def test_language_return_goes_to_editor_but_cannot_be_final_approval():
+    draft=candidate();audit=audit_reply(draft)
+    for check in audit['evidence_checks']:
+        if check['name'] in {'spoken_language','language_consistency'}:
+            check.update(status='block',evidence='制作指令混进了口播，需编辑。')
+    audit['return_recommendation_if_needed']['should_return']=True
+    receipt=require_script_audit(audit,draft,phase='mathematical_audit',mathematical_only=True)
+    assert receipt['scope']=='mathematics_and_claim_scope' and receipt['editorial_pending']
+    with pytest.raises(ValueError,match='audit_blocked'):
+        require_script_audit(audit,draft,phase='final_audit')
+    next(c for c in audit['evidence_checks'] if c['name']=='claim_scope')['status']='block'
+    with pytest.raises(ValueError,match='audit_blocked:claim_scope'):
+        require_script_audit(audit,draft,phase='mathematical_audit',mathematical_only=True)
+
+
 def test_adjacent_loudness_jump_is_detected_from_waveform_not_receipt_scores(tmp_path):
     import numpy as np
     import wave

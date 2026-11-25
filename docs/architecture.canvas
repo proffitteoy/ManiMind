@@ -238,7 +238,7 @@
                       "width":  800,
                       "height":  240,
                       "color":  "3",
-                      "text":  "# 制作质量v2\n\nexecutor: 事实 → 通稿/数学与全文语体审核/编辑复核 → 人批准 → 配音试听 → 锁定音轨与句子/关键词时间轴 → 分镜/样片 → 分批制作 → 最终审核\nproduction_quality.py: 文本/来源/规则SHA门禁\naudio_quality.py + pocket_worker.py: 实测分块速度/音高/响度、相邻漂移/声音身份、合格候选\nvisual_quality.py + frame-ocr.ps1: 真实帧OCR/色板；人工完整视听\nscript-only停在配音前，plan.storyboard未完成；失败不得批准与finalize\n预审退回 → coordinator定向返修一次 → 重新数学审查；仍不通过就阻断\n显式script-draft只作为未审输入；不继承旧回执，当前来源下重审/编辑/复核\n已认可稿：锁定旁白/公式 → Swiss视觉重排与复审 → 配音续跑；规则变化只复审、不改稿\n发声速度与停顿分测；发音字典绑定声音回执；真实帧失败进入限定修复\nREVIEW按容量发送真实关键帧图片与SHA、必要源码最多24000字符；未变逐镜审核复用，最终短摘要汇总\n显式配置渲染器优先于全局PATH；视频末尾按WAV对齐，差异超1秒阻断\nAI门禁通过 → review-cut MP4，不伪造人工批准；正式finalize仍须人工审核"
+                      "text":  "# 制作质量v2\n\nexecutor: 事实 → 通稿/数学范围预审 → 语言编辑 → 完整数学与语体复审 → 人批准 → 配音试听 → 锁定音轨与句子/关键词时间轴 → 分镜/样片 → 分批制作 → 最终审核\nproduction_quality.py: 文本/来源/规则SHA门禁\naudio_quality.py + pocket_worker.py: 实测分块速度/音高/响度、相邻漂移/声音身份、合格候选\nvisual_quality.py + frame-ocr.ps1: 真实帧OCR/色板；人工完整视听\nscript-only停在配音前，plan.storyboard未完成；失败不得批准与finalize\n预审退回 → coordinator定向返修一次 → 重新数学审查；仍不通过就阻断\n显式script-draft只作为未审输入；不继承旧回执，当前来源下重审/编辑/复核\n已认可稿：锁定旁白/公式 → Swiss视觉重排与复审 → 配音续跑；规则变化只复审、不改稿\n发声速度与停顿分测；发音字典绑定声音回执；真实帧失败进入限定修复\nREVIEW按容量发送真实关键帧图片与SHA、必要源码最多24000字符；未变逐镜审核复用，最终短摘要汇总\n显式配置渲染器优先于全局PATH；视频末尾按WAV对齐，差异超1秒阻断\nAI门禁通过 → review-cut MP4，不伪造人工批准；正式finalize仍须人工审核"
                   },
                   {
                       "id":  "node-shared-design",
@@ -250,7 +250,7 @@
                       "color":  "5",
                       "text":  "# 固定规则与统一画面\n\nHumanizer 2.0.2：理解 → 编辑 → 重审\nresources/skills/swiss-shot-demos：完整skill/四份references/原母版/按需diagram图型\nconfigs/visual-style.json：纸灰/炭黑/橙、字体/网格/动效\n实测WAV → coordinator选型表 → HTML worker插槽 → 固定母版+cue/tws导出桥接\nswiss_production.py：连续时长、母版与证据校验、index总览\n真实MP4四关键帧+逐秒OCR/色板+浏览器零错误 → reviewer逐镜四问 → 既有人工门禁\n失败返回worker一次；缺表/少帧/旧自由HTML拒绝\n上游整库仅作runtime/cache只读参考；不接入吉祥物、其他风格或NC图表库"
                   },
-                  {"id": "node-terminal-control", "type": "text", "x": -880, "y": 660, "width": 300, "height": 220, "color": "4", "text": "# simple_console.py / console.py\n\n- 默认文字交互；--panel可选高级面板\n- 每部分子进程退出；继续 / 退出 / 文字返工\n- 自动打开本地稿件 / 音频 / 视频成果页\n- 句子/关键词标记\n- 有界CLI子进程\n- 退出停止新增请求"},
+                  {"id": "node-terminal-control", "type": "text", "x": -880, "y": 660, "width": 300, "height": 220, "color": "4", "text": "# simple_console.py / console.py\n\n- 默认文字交互；--panel可选高级面板\n- 每部分子进程退出；继续 / 退出 / 文字返工\n- 自动打开本地稿件 / 音频 / 视频成果页；退回稿按SHA展示问题\n- 句子/关键词标记\n- 有界CLI子进程\n- 退出停止新增请求"},
                   {"id": "node-production-control", "type": "text", "x": 770, "y": 560, "width": 800, "height": 240, "color": "4", "text": "# production_control.py\n\n- 六类持久化人工停点；批次默认两个段落\n- 分镜批准前必须有代表样片\n- 项目OS写锁；退出/换会话不重置批准\n- 冻结目标、配方、直接依赖和累计资源上限；相同失败清单不原样重试\n- 文本 / 音轨 / 镜头 / 批次分开失效；音频四项听审与时间标记分别确认\n- 项目只保存反馈指纹引用，正文在会话目录\n- audio_timeline：实测采样 + 人工句子/关键词 → 节拍/切点/字幕\n- review_evidence：真实图片、容量合并、未变镜头审核复用"},
                   {"id": "node-request-control", "type": "text", "x": 770, "y": 850, "width": 800, "height": 240, "color": "1", "text": "# execution_control.py\n\n- 所有模型与付费TTS统一准入\n- SQLite事务先预留，后发送，再结算\n- 每任务两次实际发送；HTTP/JSON/代码修复共用\n- 跨进程防重复；未知结果不自动重发、不释放预留\n- 原始usage与请求ID；缓存/推理子集不重复计价\n- 输出上界含推理+正文；truncated结算保留，原样恢复零发送阻断\n- 项目金额预算可选，价格必须属于实际渠道\n- 项目账本只存依赖哈希/统计/响应指针；旧追踪快照单列\n- Pocket本地生成/缓存/耗时单记local-compute，不计API费\n- runtime/cache：响应与原文技术缓存；会话：请求诊断"}
               ],
