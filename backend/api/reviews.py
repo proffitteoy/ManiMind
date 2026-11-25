@@ -27,6 +27,11 @@ class ReviewDecisionRequest(BaseModel):
     should_keep: str | None = None
     prompt_patch: str | None = None
     target_roles: list[str] | None = None
+    checkpoint: str | None = None
+    segment_id: str | None = None
+    shot_id: str | None = None
+    binding: str | None = None
+    timing_only: bool = False
 
 
 @router.post("/review/decision")
@@ -36,6 +41,8 @@ def submit_review_decision(request: ReviewDecisionRequest) -> dict[str, Any]:
         manifest_path=request.manifest_path,
     )
     plan = build_plan_from_manifest_payload(payload)
+    from manimind.production_control import ensure_control
+    ensure_control(plan)
     load_execution_task_snapshot(plan)
     try:
         result = apply_human_review_decision(
@@ -47,6 +54,9 @@ def submit_review_decision(request: ReviewDecisionRequest) -> dict[str, Any]:
             should_keep=request.should_keep,
             prompt_patch=request.prompt_patch,
             target_roles=request.target_roles,
+            checkpoint=request.checkpoint,segment_id=request.segment_id,
+            shot_id=request.shot_id,binding=request.binding,
+            timing_only=request.timing_only,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -59,6 +69,19 @@ def submit_review_decision(request: ReviewDecisionRequest) -> dict[str, Any]:
         "current_stage": plan.current_stage.value,
         "execution_tasks": [task.to_dict() for task in plan.execution_tasks],
     }
+
+
+@router.post('/review/rework-plan')
+def preview_rework(request: ReviewDecisionRequest) -> dict:
+    from manimind.production_control import rework_preview,load_control,sync_routes
+    payload=resolve_manifest_payload(manifest=request.manifest,manifest_path=request.manifest_path)
+    plan=build_plan_from_manifest_payload(payload)
+    load_execution_task_snapshot(plan)
+    sync_routes(plan)
+    try:
+        return rework_preview(plan,request.checkpoint or load_control(plan).get('checkpoint'),request.segment_id,request.shot_id)
+    except (ValueError,RuntimeError) as exc:
+        raise HTTPException(status_code=400,detail=str(exc)) from exc
 
 
 @router.get("/{project_id}/review-return")

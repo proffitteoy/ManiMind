@@ -171,6 +171,22 @@ def _configure_parser() -> argparse.ArgumentParser:
         help="按最小闭环把流程推进到 review 阶段",
     )
     run_parser.add_argument("manifest", type=Path)
+    for name, help_text in [('console','交互式制作终端'),('work-plan','离线工作清单'),('rework-plan','离线预览返工目标与影响'),('production-status','持久化制作状态'),('samples','生成当前分镜代表样片')]:
+        control_parser = subparsers.add_parser(name,help=help_text)
+        control_parser.add_argument('manifest',type=Path)
+        control_parser.add_argument('--session-id',default=DEFAULT_SESSION_ID)
+        if name=='work-plan':
+            control_parser.add_argument('--all',action='store_true')
+            control_parser.add_argument('--output',type=Path)
+        if name=='rework-plan':
+            control_parser.add_argument('--checkpoint',required=True,choices=['facts','script','audio','storyboard','batch','final'])
+            control_parser.add_argument('--segment')
+            control_parser.add_argument('--shot')
+    timeline_parser = subparsers.add_parser('timeline-update',help='导入人工句子/关键词时间标记JSON')
+    timeline_parser.add_argument('manifest',type=Path)
+    timeline_parser.add_argument('segment_id')
+    timeline_parser.add_argument('timeline_json',type=Path)
+    timeline_parser.add_argument('--session-id',default=DEFAULT_SESSION_ID)
     run_parser.add_argument(
         "--session-id",
         type=str,
@@ -191,6 +207,7 @@ def _configure_parser() -> argparse.ArgumentParser:
     rerun_parser.add_argument('--script-draft', type=str, default=None, help='仅plan：以未审JSON草稿继续；仍须数学审查、编辑与复核')
     rerun_parser.add_argument('--use-prepared-script', action='store_true', help='仅plan：核验现有正式稿并配音，不重写已认可的文字')
     rerun_parser.add_argument('--replan-visuals', action='store_true', help='仅plan：锁定已认可旁白，只重排视觉并复审')
+    rerun_parser.add_argument('--shot',default=None,help='只返工指定HTML物理镜头，须同时指定--segment')
     rerun_parser.add_argument(
         "--segment",
         type=str,
@@ -232,6 +249,11 @@ def _configure_parser() -> argparse.ArgumentParser:
         help="人工审核对应的会话标识",
     )
     review_parser.add_argument("--reason", type=str, default=None)
+    review_parser.add_argument('--checkpoint',choices=['facts','script','audio','storyboard','batch','final'])
+    review_parser.add_argument('--segment',default=None)
+    review_parser.add_argument('--shot',default=None)
+    review_parser.add_argument('--binding',default=None)
+    review_parser.add_argument('--timing-only',action='store_true',help='退回音频时只修正时间标记，保留WAV')
     review_parser.add_argument("--must-fix", type=str, default=None)
     review_parser.add_argument("--should-keep", type=str, default=None)
     review_parser.add_argument("--prompt-patch", type=str, default=None)
@@ -291,6 +313,39 @@ def _configure_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = _configure_parser()
     args = parser.parse_args()
+
+    if args.command in {'console','work-plan','rework-plan','production-status','samples','timeline-update'}:
+        from .production_control import status, work_list, full_work_list, samples, save_timeline, rework_preview, sync_routes
+        plan = _build_plan_model_from_manifest(args.manifest)
+        load_execution_task_snapshot(plan)
+        sync_routes(plan)
+        if args.command=='console':
+            import importlib.util
+            import sys
+            if importlib.util.find_spec('textual') is None:
+                from .bootstrap import repo_root
+                cached = repo_root()/'runtime/cache/console-deps'
+                if cached.is_dir():
+                    sys.path.insert(0,str(cached))
+            from .console import run_console
+            run_console(args.manifest,args.session_id)
+            return
+        if args.command=='work-plan':
+            result = full_work_list(plan) if args.all else work_list(plan)
+            if args.output:
+                from .runtime_store import _write_json
+                _write_json(args.output,result)
+        elif args.command=='rework-plan':
+            result=rework_preview(plan,args.checkpoint,args.segment,args.shot)
+        elif args.command=='samples':
+            result = samples(plan,args.session_id,str(args.manifest))
+        elif args.command=='timeline-update':
+            payload = json.loads(args.timeline_json.read_text(encoding='utf-8-sig'))
+            result = save_timeline(plan,args.segment_id,payload['sentences'],payload.get('bookmarks',[]),payload.get('confirmed',False))
+        else:
+            result = status(plan)
+        print(json.dumps(result,ensure_ascii=False,indent=2))
+        return
 
     if args.command == "bootstrap":
         print(json.dumps(ensure_workspace(), ensure_ascii=False, indent=2))
@@ -469,6 +524,7 @@ def main() -> None:
                 use_prepared_script=args.use_prepared_script,
                 replan_visuals=args.replan_visuals,
                 segment_id=args.segment,
+                shot_id=args.shot,
             )
         except (ValueError, RuntimeError, PermissionError) as exc:
             raise SystemExit(str(exc)) from exc
@@ -505,6 +561,8 @@ def main() -> None:
 
     if args.command == "human-review":
         plan = _build_plan_model_from_manifest(args.manifest)
+        from .production_control import ensure_control
+        ensure_control(plan)
         load_execution_task_snapshot(plan)
         target_roles = [item.strip() for item in args.target_roles.split(",") if item.strip()]
         try:
@@ -517,6 +575,7 @@ def main() -> None:
                 should_keep=args.should_keep,
                 prompt_patch=args.prompt_patch,
                 target_roles=target_roles or None,
+                checkpoint=args.checkpoint,segment_id=args.segment,shot_id=args.shot,binding=args.binding,timing_only=args.timing_only,
             )
         except (ValueError, RuntimeError) as exc:
             raise SystemExit(str(exc)) from exc
@@ -534,6 +593,8 @@ def main() -> None:
 
     if args.command == "finalize":
         plan = _build_plan_model_from_manifest(args.manifest)
+        from .production_control import ensure_control
+        ensure_control(plan)
         try:
             result = finalize_delivery(
                 plan=plan,
@@ -593,6 +654,8 @@ def main() -> None:
             )
             return
 
+        from .production_control import ensure_control
+        ensure_control(plan)
         result = executor.execute(
             plan=plan,
             session_id=args.session_id,
