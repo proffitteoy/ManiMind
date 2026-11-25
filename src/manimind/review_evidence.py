@@ -181,7 +181,7 @@ def compact_final_payload(plan, script: dict, evidence: list[dict], audits: list
     preparation_checks={c.get('name'):c for c in receipt.get('audit',{}).get('evidence_checks',[])}
     preparation = {'candidate_sha256':receipt.get('candidate_sha256'),'status':receipt.get('status'),
                    'checks':[{'name':name,**check_summary(preparation_checks.get(name),240)}
-                             for name in ('mathematics','claim_scope','continuity','spoken_language','visual_load')]}
+                             for name in ('mathematics','claim_scope','continuity','spoken_language','language_consistency','visual_load')]}
     summaries = []
     for audit in audits:
         summary = {k:audit[k] for k in ('unit_id','binding','status')}

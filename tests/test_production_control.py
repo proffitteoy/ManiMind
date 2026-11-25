@@ -6,7 +6,7 @@ import pytest
 from test_execution_control import plan
 from manimind.artifact_store import output_path_for_key
 from manimind.production_control import (advance, decide, load_control, state_path, status,
-    save_timeline, require_delivery_approval, work_list, full_work_list, project_lock, rework_preview)
+    save_timeline, require_delivery_approval, work_list, full_work_list, project_lock, rework_preview, LISTENING_CHECKS)
 from manimind.runtime_store import _write_json
 from manimind.audio_timeline import validate_timeline, timeline_path
 
@@ -56,12 +56,14 @@ def test_all_six_checkpoints_resume_and_use_locked_audio(plan,monkeypatch):
                 sid=row['segment_id'];duration=timeline['segments'][sid]['duration_seconds']
                 save_timeline(plan,sid,[{'text':row['narration'],'start_seconds':0,'end_seconds':duration,'source':'human'}],[],True)
             validate_timeline(plan,script)
+            with pytest.raises(ValueError,match='listening_confirmation_required'):
+                decide(plan,'one',decision='approve')
         if checkpoint=='storyboard':
             from manimind.production_control import samples
             with pytest.raises(ValueError,match='samples_required'):
                 decide(plan,'one',decision='approve')
             samples(plan,'one','demo.json')
-        decide(plan,'one',decision='approve')
+        decide(plan,'one',decision='approve',listening_checks={key:True for key in LISTENING_CHECKS} if current['checkpoint']=='audio' else None)
     assert seen==['facts','script','audio','storyboard','batch','final']
     require_delivery_approval(plan)
     state=load_control(plan)
@@ -81,6 +83,22 @@ def test_all_six_checkpoints_resume_and_use_locked_audio(plan,monkeypatch):
 def test_no_delivery_without_checkpoint_history(plan):
     with pytest.raises(RuntimeError,match='checkpoints_required'):
         require_delivery_approval(plan)
+
+
+def test_old_audio_approval_does_not_imply_heard_sentence_flow_or_prosody(plan):
+    from manimind.production_control import require_prior_approvals
+    with pytest.raises(RuntimeError,match='listening_confirmation_required'):
+        require_prior_approvals(plan,{'approvals':[{'checkpoint':'audio','binding':'old'}]})
+
+
+def test_audio_cannot_start_before_current_language_audit(plan,monkeypatch):
+    from manimind import executor as ex
+    state=load_control(plan);state.update(status='ready',action='audio')
+    _write_json(state_path(plan),state)
+    write(plan,'narration.script',{'script_outline':[],'narrative_contract':{}})
+    monkeypatch.setattr(ex,'_synthesize_and_build_timing',lambda **_:pytest.fail('TTS must wait for language audit'))
+    with pytest.raises(ValueError,match='preproduction_required'):
+        advance(plan,'one','demo.json')
 
 
 def test_work_list_counts_all_operations_and_respects_local_tts(plan,monkeypatch):
@@ -133,7 +151,7 @@ def test_interrupted_storyboard_keeps_first_request_inputs_stable_for_response_r
             for row in script['script_outline']:
                 duration=timeline['segments'][row['segment_id']]['duration_seconds']
                 save_timeline(plan,row['segment_id'],[{'text':row['narration'],'start_seconds':0,'end_seconds':duration,'source':'human'}],[],True)
-        decide(plan,'one',decision='approve')
+        decide(plan,'one',decision='approve',listening_checks={key:True for key in LISTENING_CHECKS} if current['checkpoint']=='audio' else None)
     paths=[output_path_for_key(plan,'one',f'{plan.project_id}.{key}') for key in ('narration.script','storyboard.master')]
     before=[path.read_bytes() for path in paths]
     generate=ex._call_json_role

@@ -107,6 +107,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\check-prerequisites.ps1
 - `samples <manifest>`：在分镜检查点显式生成代表样片。
 - `human-review <manifest> approve|return --checkpoint facts|script|audio|storyboard|batch|final`：批准或退回当前产物；视觉退回须指定 `--segment`，HTML可再指定 `--shot`。
 - `timeline-update <manifest> <segment_id> <json>`：导入实测分块或人工句子/关键词标记；`human-review ... return --checkpoint audio --timing-only` 只退回时间标记，不重做声音。
+- 音频批准需完整试听，确认发音、句间连贯、音色与语调；CLI使用`human-review ... approve --checkpoint audio --listened`，终端分别勾选四项。确认时间轴不等于确认声音自然。
 
 生产质量 v2 的完整顺序、状态失效规则和验证限制见 [制作质量流程](docs/制作质量流程.md)。历史试制的“文件存在/时长接近”不能满足新门禁。
 

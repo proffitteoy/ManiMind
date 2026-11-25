@@ -286,7 +286,10 @@ class PocketTTSAdapter:
         attempts = int(os.environ.get('MANIMIND_POCKET_ATTEMPTS','6'))
         if not 1 <= attempts <= 12:
             raise ValueError('pocket_attempts_must_be_between_1_and_12')
-        inputs = {"adapter_version": 3, "max_chunk_tokens": 40, "soft_chunk_tokens":26,
+        inputs = {"adapter_version": 4, "max_chunk_tokens": 40, "soft_chunk_tokens":26,
+                  'seed_policy':'shared-voice-baseline-v1','supports_text_instructions':False,
+                  'requested_instructions_sha256':hashlib.sha256(job.instructions.encode()).hexdigest(),
+                  'delivery_control':'reference conditioning plus acoustic rejection; human listening required',
                   'generation_revision':job.generation_revision,
                   "chunk_token_budgets": [32, 40],
                   "clause_merge_below_tokens":16, "text": job.script_text.strip(), "model_files": model_files,

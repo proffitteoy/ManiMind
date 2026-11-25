@@ -945,6 +945,7 @@ def _synthesize_and_build_timing(
     返回 timing_manifest dict，如果 TTS 不可用则返回空 dict。
     """
     from .tts import TTSJob, build_tts_adapter
+    from .production_quality import NARRATION_PROFILE
 
     tts_provider = os.environ.get("MANIMIND_TTS_PROVIDER", "powershell_sapi").strip()
     try:
@@ -993,8 +994,9 @@ def _synthesize_and_build_timing(
             voice="default",
             language="zh",
             generation_revision=control.get('revisions',{}).get('audio:'+seg_id,0),
-            instructions=next((f['reason'] for f in reversed(active_feedback(plan))
-                               if f['checkpoint']=='audio' and f['target'] in {seg_id,'audio'}),'')[:2000],
+            instructions=(NARRATION_PROFILE['delivery']+
+                '\n本段反馈：'+next((f['reason'] for f in reversed(active_feedback(plan))
+                    if f['checkpoint']=='audio' and f['target'] in {seg_id,'audio'}),'无'))[:2000],
         )
         try:
             from .execution_control import request_task
@@ -1664,7 +1666,7 @@ def run_plan_stage(
     }
     from .prompt_system import continuous_script_recipe, humanizer_edit_recipe, script_audit_recipe, script_repair_recipe
     from .production_quality import (PRODUCTION_VERSION, fingerprint, script_content, policy_fingerprint, source_fingerprint,
-                                     validate_script, require_script_audit)
+                                     validate_script, require_script_audit, NARRATION_PROFILE)
     source_sha, policy_sha = source_fingerprint(plan),policy_fingerprint()
     source_documents = _relevant_documents(plan,coordinator_payload)
     treatment, _ = ({'full_narration':'\n\n'.join(row['narration'] for row in draft['script_outline']),
@@ -1765,6 +1767,7 @@ def run_plan_stage(
     if source_sha != source_fingerprint(plan) or policy_sha != policy_fingerprint():
         raise ValueError('inputs_changed_during_script_preparation')
     production_quality = {"version": PRODUCTION_VERSION, "script_sha256": fingerprint(candidate),
+                          'narration_profile':dict(NARRATION_PROFILE),
                           "policy_sha256": policy_sha,
                           "source_sha256": source_sha,
                           "mathematical_audit": math_receipt, "final_audit": final_receipt,

@@ -11,10 +11,10 @@ import sys
 from textual import work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, VerticalScroll
-from textual.widgets import Button, Footer, Header, Input, Select, Static, TextArea
+from textual.widgets import Button, Checkbox, Footer, Header, Input, Select, Static, TextArea
 
 from .main import _build_plan_model_from_manifest
-from .production_control import status, decide, save_timeline, load_control, rework_preview
+from .production_control import status, decide, save_timeline, load_control, rework_preview, LISTENING_CHECKS
 
 
 class ProductionConsole(App):
@@ -26,6 +26,7 @@ class ProductionConsole(App):
     #work, #artifacts { width: 1fr; height: 1fr; }
     #feedback { height: 4; }
     #timeline { height: 12; }
+    #listening-checks { height: 3; }
     #actions, #advanced-actions { height: 3; }
     #actions Button, #advanced-actions Button { min-width: 12; margin-right: 1; }
     #error, #impact { height: auto; padding: 0 1; }
@@ -55,6 +56,9 @@ class ProductionConsole(App):
         yield TextArea(placeholder='描述必须修改的问题及需要保留的内容',id='feedback')
         yield Static('音频检查点：编辑当前段句子/关键词时间JSON；保存后再试听确认。',id='timeline-label')
         yield TextArea(id='timeline')
+        with Horizontal(id='listening-checks'):
+            for key,label in zip(LISTENING_CHECKS,('已核对发音','句间连贯','音色一致','语调自然')):
+                yield Checkbox(label,id='listen-'+key)
         with Horizontal(id='actions'):
             yield Button('继续',id='continue',variant='primary')
             yield Button('返工',id='return')
@@ -87,6 +91,10 @@ class ProductionConsole(App):
             editing=current.get('checkpoint')=='audio' and current['status']=='waiting_for_human'
             self.query_one('#timeline').display=editing
             self.query_one('#timeline-label').display=editing
+            self.query_one('#listening-checks').display=editing
+            if editing and getattr(self,'listening_binding',None)!=current['binding']:
+                for key in LISTENING_CHECKS:self.query_one('#listen-'+key,Checkbox).value=False
+                self.listening_binding=current['binding']
             self.query_one('#summary',Static).update(
                 f"阶段：{current.get('checkpoint',current['action'])}  状态：{current['status']}  "
                 f"新账本发送：{current['costs']['sends']}  未知费用尝试：{current['costs']['unknown_cost_attempts']}  "
@@ -133,7 +141,7 @@ class ProductionConsole(App):
         checkpoint={'repair':'batch','samples':'storyboard','delivery':'final'}.get(checkpoint,checkpoint)
         try:
             preview=rework_preview(self.plan,checkpoint,
-                self.selected_segment() if checkpoint in {'batch','final'} else None,
+                self.selected_segment() if checkpoint in {'audio','batch','final'} else None,
                 self.query_one('#shot',Input).value.strip() or None)
             target=preview['physical_shot'] or ', '.join(preview['segment_targets'])
             totals=preview['work_list']['totals']
@@ -209,7 +217,7 @@ class ProductionConsole(App):
                 visual = checkpoint in {'batch','final'}
                 decide(self.plan,self.session_id,decision='return',checkpoint=checkpoint,
                     reason=self.query_one('#feedback',TextArea).text,
-                    segment_id=self.selected_segment() if visual else None,
+                    segment_id=self.selected_segment() if visual or checkpoint=='audio' else None,
                     shot_id=self.query_one('#shot',Input).value.strip() or None)
                 self.execute_child('run-to-review')
             elif button=='continue':
@@ -217,7 +225,8 @@ class ProductionConsole(App):
                     self.execute_child('samples')
                     return
                 if current['status']=='waiting_for_human':
-                    decide(self.plan,self.session_id,decision='approve')
+                    decide(self.plan,self.session_id,decision='approve',listening_checks={
+                        key:self.query_one('#listen-'+key,Checkbox).value for key in LISTENING_CHECKS})
                 self.execute_child('finalize' if load_control(self.plan)['status']=='complete' else 'run-to-review')
             self.refresh_state()
         except (OSError,ValueError,RuntimeError) as exc:

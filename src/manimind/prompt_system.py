@@ -159,6 +159,10 @@ def build_prompt_bundle(
     )
     # Stable, reusable rules precede paths, project metadata and human feedback.
     sections = build_recipe_sections(packet, recipe)
+    if recipe.name in {'continuous-script','coordinator-storyboard','humanizer-editorial','script-preflight','script-repair'}:
+        from .production_quality import NARRATION_PROFILE
+        sections.append(section('production.narration-profile',lambda:
+            '全片统一语言与讲述基准（逐句及跨段核对）：\n'+json.dumps(NARRATION_PROFILE,ensure_ascii=False)))
     if role_id in {"planner", "coordinator", "html_worker", "svg_worker", "manim_worker", "reviewer"}:
         sections.append(section("production.visual-style", lambda:
             "统一视觉规范（覆盖草稿中的其他美术建议；内容事实不变）：\n" +
@@ -291,6 +295,7 @@ def humanizer_edit_recipe() -> PromptRecipe:
         deliverable="修订后的完整脚本与分镜 JSON", task_brief="先读本稿数学审核，再通读整片；修复割裂、抽象空话、拗口术语和重复铺垫，保留数学条件、公式与来源范围。",
         response_contract="返回 narrative_contract、script_outline、storyboard_master、handoff_notes、editorial_changes。script_outline 的 segment_id 顺序、formulas、input_from 必须保持；保留 input_state/output_state/purpose/visual_beats。旁白统一写 narration。",
         extra_rules=[guide, "视频适配：按全片论证修订，不逐段制造 hook；原技能的文章独立公式块预算改为单个视觉节拍的阅读预算，必要推导不删。",
+                     "逐句连读全稿，对照统一语言基准修正人称、语体、术语称呼、句法节奏和句尾语气的突然切换；相邻句应像同一个人继续解释。保留必要的强调和自然变化，不把每句改成同一模板。",
                      "正文直接谈对象和因果关系，不把内部字段、审核条目、‘信息互补的可能’式概括当成解释。",
                      "屏幕标注与口播分工；每屏至多 4 条短标注，总阅读单位至多 70、单条至多 26；公式按操作分步展示。",
                      "视觉统一遵守共享 Swiss 规范；编辑时只按其预算调整标注和节拍，不另选主题。"],
@@ -303,7 +308,9 @@ def script_audit_recipe() -> PromptRecipe:
         deliverable="绑定当前稿件指纹的审核 JSON",
         task_brief="回查原文核对数学、条件与归属，并逐对通读相邻段落；明确指出前段取得什么、后段为何需要承接它，不能仅检查有没有连接词。",
         response_contract="JSON 含 summary、decision=pending_human_confirmation、risk_notes、must_check、candidate_sha256（输入原值）、evidence_checks 和 continuity_pairs、return_recommendation_if_needed。evidence_checks 必须分别有 name=mathematics/claim_scope/continuity/spoken_language/visual_load，status=ok|block|missing，evidence=具体核验理由。continuity_pairs 完整覆盖相邻段，每项含 from_segment/to_segment/from_quote/to_quote/reason/status；引文必须逐字来自实际旁白。退回建议含 should_return bool。",
+        # Keep this in the existing audit, without adding another paid round.
         extra_rules=["布尔自评、hook/bridge 字段存在和术语重合都不能证明连贯；拿不出正文依据就标 block。",
+                     "evidence_checks另须有language_consistency。逐句对照全片语言基准检查人称、语体、术语、句法节奏和句尾语气；language_checks完整覆盖每段，每项含segment_id、status=ok|block、first_quote、last_quote（分别逐字引用本段首句和末句的片段，各不超过80字符）、evidence。证据说明段内及与前后句的具体一致性或跳变；不能只检查段落是否衔接。",
                      "口播要能顺畅连续说出；检查指代不明、抽象名词堆叠、重复开场、孤立边界声明。",
                      "对剪辑友好不等于一屏放满字；检查 visual_beats 每个时段的短标注数量和动作，长解释放在旁白。",
                      "这是配音和渲染之前的预审，不因尚未生成的音频或OCR报告缺失而阻断；visual_load只审核当前分镜计划，实际帧检查留在渲染后。",

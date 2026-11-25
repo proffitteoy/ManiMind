@@ -11,6 +11,12 @@ from typing import Any
 PRODUCTION_VERSION = 2
 MAX_SCREEN_UNITS = 70
 MAX_LABEL_UNITS = 26
+NARRATION_PROFILE = {
+    'register':'自然、克制的中文科学讲解；全片由同一位讲述者连续解释。',
+    'viewpoint':'以客观陈述为主，需要共同操作时统一用“我们”；不在你、您、大家和论文腔之间切换。',
+    'terminology':'同一概念保持同一名称、简称和读法，首次解释后沿用，不逐句更换同义称呼。',
+    'delivery':'语气平稳且有自然重音，按因果与语义停连；保留汉语声调、正常问句和必要强调，不逐句重新开场或播报式收尾。',
+}
 
 
 def policy_files() -> list[Path]:
@@ -34,6 +40,7 @@ def policy_fingerprint() -> str:
     from dataclasses import asdict
     from .prompt_system import script_audit_recipe, humanizer_edit_recipe
     return fingerprint({'version':'text-policy-v3','audit':asdict(script_audit_recipe()),
+                        'narration_profile':NARRATION_PROFILE,
                         'editor':asdict(humanizer_edit_recipe()),
                         'files':{str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
                                  for p in paths if p.is_file()}})
@@ -110,11 +117,13 @@ def validate_script(outline: list[dict], narrative: dict) -> list[dict]:
     return issues
 
 
-def require_script_audit(audit: dict, candidate: dict, *, phase: str) -> dict:
+def require_script_audit(audit: dict, candidate: dict, *, phase: str, require_language: bool = True) -> dict:
     if audit.get("candidate_sha256") != fingerprint(candidate):
         raise ValueError(f"{phase}:audit_version_mismatch")
     checks = audit.get("evidence_checks")
     required = {"mathematics", "claim_scope", "continuity", "spoken_language", "visual_load"}
+    if require_language:
+        required.add('language_consistency')
     by_name = {c.get("name"): c for c in checks or [] if isinstance(c, dict)}
     if not required.issubset(by_name):
         raise ValueError(f"{phase}:audit_coverage_missing")
@@ -144,6 +153,21 @@ def require_script_audit(audit: dict, candidate: dict, *, phase: str) -> dict:
                 or not pair.get("from_quote") or pair["from_quote"] not in left["narration"]
                 or not pair.get("to_quote") or pair["to_quote"] not in right["narration"]):
             raise ValueError(f"{phase}:unsupported_continuity_claim")
+    if require_language:
+        language=audit.get('language_checks',[])
+        by_segment={c.get('segment_id'):c for c in language if isinstance(c,dict)}
+        if len(language)!=len(segments) or set(by_segment)!={s['segment_id'] for s in segments}:
+            raise ValueError(f'{phase}:language_coverage_missing')
+        for segment in segments:
+            item=by_segment[segment['segment_id']]
+            sentences=[s for s in re.split(r'(?<=[。！？!?])\s*',segment['narration']) if s.strip()]
+            if not sentences:
+                raise ValueError(f'{phase}:language_empty_narration')
+            if (item.get('status')!='ok' or not str(item.get('evidence','')).strip()
+                or any(not isinstance(item.get(key),str) or not item[key].strip() or len(item[key])>80
+                       or item[key] not in sentence for key,sentence in
+                       [('first_quote',sentences[0]),('last_quote',sentences[-1])])):
+                raise ValueError(f'{phase}:language_consistency_blocked:{segment["segment_id"]}')
     return {"phase": phase, "candidate_sha256": fingerprint(candidate), "status": "pass", "audit": audit}
 
 
@@ -213,6 +237,9 @@ def require_audio_timing(plan, script: dict) -> None:
     audio = timing.get("audio_quality", {})
     if audio.get("status") != "pass" or audio.get("version") != PRODUCTION_VERSION:
         raise ValueError("audio_quality_required:rerun_plan")
+    from .audio_quality import SPEECH_POLICY
+    if audio.get('policy')!=SPEECH_POLICY:
+        raise ValueError('audio_quality_policy_changed:recheck_audio')
     expected = {s["segment_id"] for s in script["script_outline"] if s.get("narration", "").strip()}
     if set(audio.get("segments", {})) != expected or set(timing.get("segments", {})) != expected:
         raise ValueError("audio_quality_coverage_mismatch")
