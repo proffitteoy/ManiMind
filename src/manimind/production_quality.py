@@ -117,12 +117,13 @@ def validate_script(outline: list[dict], narrative: dict) -> list[dict]:
     return issues
 
 
-def require_script_audit(audit: dict, candidate: dict, *, phase: str, require_language: bool = True) -> dict:
+def require_script_audit(audit: dict, candidate: dict, *, phase: str, require_language: bool = True,
+                         mathematical_only: bool = False) -> dict:
     if audit.get("candidate_sha256") != fingerprint(candidate):
         raise ValueError(f"{phase}:audit_version_mismatch")
     checks = audit.get("evidence_checks")
-    required = {"mathematics", "claim_scope", "continuity", "spoken_language", "visual_load"}
-    if require_language:
+    required = {"mathematics", "claim_scope"} if mathematical_only else {"mathematics", "claim_scope", "continuity", "spoken_language", "visual_load"}
+    if require_language and not mathematical_only:
         required.add('language_consistency')
     by_name = {c.get("name"): c for c in checks or [] if isinstance(c, dict)}
     if not required.issubset(by_name):
@@ -131,6 +132,11 @@ def require_script_audit(audit: dict, candidate: dict, *, phase: str, require_la
         check = by_name[name]
         if check.get("status") != "ok" or not isinstance(check.get("evidence"), str) or not check["evidence"].strip():
             raise ValueError(f"{phase}:audit_blocked:{name}")
+    if mathematical_only:
+        # This is permission to edit the mathematically checked baseline,
+        # never a language approval or permission to synthesize speech.
+        return {"phase": phase, "candidate_sha256": fingerprint(candidate), "status": "pass",
+                "scope": "mathematics_and_claim_scope", "editorial_pending": True, "audit": audit}
     if audit.get("return_recommendation_if_needed", {}).get("should_return") is not False:
         raise ValueError(f"{phase}:return_recommended_or_unknown")
     # The auditor must cite the actual adjacent narration, not merely say

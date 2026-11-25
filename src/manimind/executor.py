@@ -1721,7 +1721,7 @@ def run_plan_stage(
             task_id="plan.storyboard", recipe=script_audit_recipe(), payload=audit_input, prompt_cache=prompt_cache,
         )
         try:
-            math_receipt = require_script_audit(math_audit, baseline, phase="mathematical_audit")
+            math_receipt = require_script_audit(math_audit, baseline, phase="mathematical_audit", mathematical_only=True)
             break
         except ValueError as exc:
             if attempt == 1 or repair_requested:
@@ -1740,11 +1740,15 @@ def run_plan_stage(
             coordinator_outputs.update(repaired)
     coordinator_payload.update(continuous_script='\n\n'.join(row['narration'] for row in storyboard_outline),
                                narrative_contract=narrative)
+    # Select sources for the actual repaired candidate and outstanding audit
+    # questions; the original planning query may omit newly named numbers.
+    source_documents = _relevant_documents(plan, {'candidate':baseline, 'audit':math_audit})
     edited, editor_meta = _call_json_role(
         cfg=cfg, plan=plan, session_id=session_id, role_id="coordinator", stage=PipelineStage.PLAN,
         task_id="plan.storyboard", recipe=humanizer_edit_recipe(),
         payload={**coordinator_payload, "candidate": baseline, "mathematical_audit": math_receipt,
-                 "instruction": "整片通读后编辑；语义切分可以保留，禁止逐段重复启动主题。"},
+                 "documents": source_documents,
+                 "instruction": "整片通读后编辑；语义切分可以保留，禁止逐段重复启动主题。必须处理mathematical_audit.audit内的口播与术语退回；把条件讲给观众听，不把‘必须注明’‘不能写成’‘叙事参考’等制作指令读进旁白。未核实数值先回原文确认，否则删去数值而保留真实结论范围。"},
         prompt_cache=prompt_cache,
     )
     edited_outline = _normalize_storyboard_outline(plan, edited.get("script_outline"))
@@ -1761,6 +1765,7 @@ def run_plan_stage(
         cfg=cfg, plan=plan, session_id=session_id, role_id="reviewer", stage=PipelineStage.PLAN,
         task_id="plan.storyboard", recipe=script_audit_recipe(),
         payload={**audit_input, "candidate": candidate, "candidate_sha256": fingerprint(candidate),
+                 "documents": source_documents,
                  "baseline": baseline, "mathematical_audit": math_receipt}, prompt_cache=prompt_cache,
     )
     final_receipt = require_script_audit(final_audit, candidate, phase="final_audit")
