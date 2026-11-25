@@ -1,0 +1,147 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from test_execution_control import plan
+from test_production_control import write
+from manimind import simple_console as ui
+from manimind.production_control import advance, load_control, state_path
+from manimind.runtime_store import _write_json
+
+
+def mount(plan, tmp_path, monkeypatch):
+    manifest = tmp_path/'manifest.json'
+    manifest.write_text('{}', encoding='utf-8')
+    monkeypatch.setattr(ui, '_build_plan_model_from_manifest', lambda path: plan)
+    return manifest
+
+
+def test_wait_exit_and_reopen_never_start_production(plan, tmp_path, monkeypatch):
+    manifest = mount(plan, tmp_path, monkeypatch)
+    for key in ('research.summary','formula.catalog','glossary'):
+        write(plan, key, {'summary':'可复查的事实。'})
+    advance(plan, 'one', str(manifest))
+    before = state_path(plan).read_bytes()
+    opened = []
+    for _ in range(2):
+        ui.run_console(manifest, 'one', read=lambda _: '退出', open_file=opened.append,
+                       run_part=lambda *args: pytest.fail('waiting/exit must not execute'))
+    assert state_path(plan).read_bytes() == before
+    assert len(opened) == 2
+    assert '可复查的事实。' in Path(opened[0]).read_text(encoding='utf-8')
+
+
+def test_continue_stops_after_exactly_one_part_and_next_input_can_exit(plan, tmp_path, monkeypatch):
+    manifest = mount(plan, tmp_path, monkeypatch)
+    for key in ('research.summary','formula.catalog','glossary'):
+        write(plan, key, {'summary':'已有事实。'})
+    calls = []
+    answers = iter(['继续','退出'])
+    def run(p, path, session, command):
+        calls.append(command)
+        advance(p, session, str(path))
+    ui.run_console(manifest, 'one', read=lambda _: next(answers), open_file=lambda _:None, run_part=run)
+    assert calls == ['run-to-review']
+    assert load_control(plan)['checkpoint'] == 'facts'
+    assert not load_control(plan)['approvals']
+
+
+def test_natural_feedback_targets_one_segment_and_preserves_upstream_approvals(plan, tmp_path, monkeypatch):
+    manifest = mount(plan, tmp_path, monkeypatch)
+    state = load_control(plan)
+    state.update(status='waiting_for_human', checkpoint='batch', action='batch', next_action='batch',
+                 targets=['s1','s2'], binding='fixture',
+                 approvals=[{'checkpoint':'facts','binding':'facts'}, {'checkpoint':'script','binding':'script'},
+                            {'checkpoint':'audio','binding':'audio'}, {'checkpoint':'storyboard','binding':'visual'}])
+    _write_json(state_path(plan),state)
+    answers = iter(['第二段标签太小，其余保留','退出'])
+    calls = []
+    ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=lambda _:None,
+                   run_part=lambda *args:calls.append(args[-1]))
+    result = load_control(plan)
+    assert calls == ['run-to-review']
+    assert result['action'] == 'repair' and result['targets'] == ['s2']
+    assert len(result['approvals']) == 4
+    feedback = json.loads(Path(result['feedback'][0]['path']).read_text(encoding='utf-8'))
+    assert feedback['reason'] == '第二段标签太小，其余保留'
+
+
+def test_ambiguous_multi_segment_feedback_does_not_start_rework(plan, tmp_path, monkeypatch):
+    manifest = mount(plan, tmp_path, monkeypatch)
+    state = load_control(plan)
+    state.update(status='waiting_for_human',checkpoint='batch',action='batch',next_action='batch',targets=['s1','s2'])
+    _write_json(state_path(plan),state)
+    answers = iter(['标签太小','退出'])
+    ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=lambda _:None,
+                   run_part=lambda *args:pytest.fail('ambiguous scope must not execute'))
+    assert not load_control(plan)['feedback']
+
+
+def test_real_tts_boundaries_map_pronunciation_and_punctuation_without_guessing(tmp_path):
+    path = tmp_path/'voice.wav'
+    path.with_suffix('.receipt.json').write_text(json.dumps({'inputs':{'pronunciations':{'TopNN':'拓扑网络'}}}),encoding='utf-8')
+    span = {'audio_path':str(path),'narration':'TopNN，补充信息。','sample_rate':100,
+            'chunks':[{'text':'拓扑网络,','start_sample':0,'end_sample':125},
+                      {'text':'补充信息。','start_sample':125,'end_sample':450}]}
+    marks = ui._measured_spans(span)
+    assert [(s['text'],s['start_seconds'],s['end_seconds']) for s in marks] == [
+        ('TopNN，',0,1.25), ('补充信息。',1.25,4.5)]
+    span['chunks'][0]['text'] = '不同的文字'
+    assert ui._measured_spans(span) == []
+
+
+def test_missing_or_changed_audio_never_acquires_approval(plan, tmp_path, monkeypatch):
+    from manimind.audio_timeline import timeline_path, narration_identity
+    from manimind.production_control import checkpoint_binding
+    from production_fixtures import write_voice
+    script = {'script_outline':[{'segment_id':'s1','narration':'可信事实。','formulas':[]}], 'narrative_contract':{}}
+    write(plan,'narration.script',script)
+    timeline = {'narration_sha256':narration_identity(script),'segments':{'s1':{
+        'audio_path':write_voice(tmp_path/'voice.wav','可信事实。',duration=1.25),
+        'sentences':[], 'bookmarks':[], 'narration':'可信事实。', 'duration_seconds':1.25, 'confirmed':False}}}
+    import hashlib
+    span = timeline['segments']['s1']
+    span['wav_sha256'] = hashlib.sha256(Path(span['audio_path']).read_bytes()).hexdigest()
+    _write_json(timeline_path(plan),timeline)
+    state = load_control(plan)
+    state.update(status='waiting_for_human',checkpoint='audio',action='audio',next_action='storyboard')
+    state['binding'] = checkpoint_binding(plan,'audio')
+    _write_json(state_path(plan),state)
+    with pytest.raises(ValueError,match='没有可信时间范围'):
+        ui._confirm_audio(plan,state['binding'])
+    assert not load_control(plan)['approvals']
+    span['sentences'] = [{'text':'可信事实。','start_seconds':0,'end_seconds':1.25,'source':'tts_chunk'}]
+    _write_json(timeline_path(plan),timeline)
+    state['binding'] = checkpoint_binding(plan,'audio')
+    _write_json(state_path(plan),state)
+    before = state['binding']
+    new_binding = ui._confirm_audio(plan,before)
+    assert new_binding != before
+    assert json.loads(timeline_path(plan).read_text(encoding='utf-8'))['segments']['s1']['confirmed']
+    with pytest.raises(ValueError,match='成果已改变'):
+        ui._confirm_audio(plan,before)
+    assert not load_control(plan)['approvals']  # explicit decide still required
+
+
+@pytest.mark.parametrize('written,spoken',[('1.5。','15。'),('-1。','1。')])
+def test_punctuation_matching_cannot_change_numbers_or_signs(tmp_path,written,spoken):
+    span = {'audio_path':str(tmp_path/'voice.wav'),'narration':written,'sample_rate':100,
+            'chunks':[{'text':spoken,'start_sample':0,'end_sample':100}]}
+    assert ui._measured_spans(span) == []
+
+
+def test_review_reader_escapes_source_html_and_has_no_remote_resources(plan):
+    write(plan,'research.summary',{'summary':'<script>bad()</script>'})
+    path = ui.review_page(plan,{'action':'facts','checkpoint':'facts','targets':[]})
+    text = path.read_text(encoding='utf-8')
+    assert '&lt;script&gt;' in text and '<script>' not in text
+    assert 'https://' not in text and 'http://' not in text
+
+
+def test_unavailable_audio_actions_cannot_jump_a_new_project_past_research(plan):
+    from manimind.production_control import decide
+    with pytest.raises(ValueError,match='checkpoint_not_available'):
+        decide(plan,'one',decision='return',checkpoint='audio',timing_only=True,reason='修正时间')
+    assert not state_path(plan).exists()
+    assert not list(Path(plan.runtime_layout.session_context_root).rglob('feedback-*.json'))

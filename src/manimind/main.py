@@ -175,6 +175,8 @@ def _configure_parser() -> argparse.ArgumentParser:
         control_parser = subparsers.add_parser(name,help=help_text)
         control_parser.add_argument('manifest',type=Path)
         control_parser.add_argument('--session-id',default=DEFAULT_SESSION_ID)
+        if name=='console':
+            control_parser.add_argument('--panel',action='store_true',help='使用高级Textual面板；默认逐部分停止、文字交互')
         if name=='work-plan':
             control_parser.add_argument('--all',action='store_true')
             control_parser.add_argument('--output',type=Path)
@@ -321,6 +323,10 @@ def main() -> None:
         load_execution_task_snapshot(plan)
         sync_routes(plan)
         if args.command=='console':
+            if not args.panel:
+                from .simple_console import run_console
+                run_console(args.manifest,args.session_id)
+                return
             import importlib.util
             import sys
             if importlib.util.find_spec('textual') is None:
