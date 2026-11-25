@@ -73,6 +73,42 @@ def script_content(outline: list[dict], narrative: dict) -> dict:
     return {"narrative_contract": narrative, "segments": outline}
 
 
+def preserve_formula_math(baseline: list[dict], edited: list[dict]) -> None:
+    """Ignore only TeX spacing tokens; keep the audited formula's exact bytes."""
+    spacing = {r'\ ',r'\,',r'\;',r'\:',r'\!',r'\quad',r'\qquad',r'\enspace',
+               r'\thinspace',r'\medspace',r'\thickspace'}
+    labels = re.compile(r'\\(?:text|textrm|textsf|texttt|textit|textbf|mbox|operatorname|mathrm|mathbf|mathsf|mathtt|mathit)\*?\s*\{')
+    def tokens(formula):
+        result=[];cursor=0
+        while True:
+            match=labels.search(formula,cursor)
+            end=match.start() if match else len(formula)
+            result.extend(t for t in re.findall(r'\\[A-Za-z]+|\\.|[^\\\s]',formula[cursor:end]) if t not in spacing)
+            if not match:
+                return result
+            depth=1;stop=match.end()
+            while stop<len(formula) and depth:
+                if formula[stop]=='\\':
+                    stop+=2;continue
+                if formula[stop]=='{':depth+=1
+                elif formula[stop]=='}':depth-=1
+                stop+=1
+            if depth:
+                return [('unparsed',formula)]
+            # Spaces inside labels/operators can change visible words; keep
+            # the entire balanced group literal rather than normalizing it.
+            result.append(('label',formula[match.start():stop]));cursor=stop
+    if [s['segment_id'] for s in baseline]!=[s['segment_id'] for s in edited]:
+        raise ValueError('humanizer_changed_segment_order')
+    for before,after in zip(baseline,edited):
+        left,right=before['formulas'],after['formulas']
+        if len(left)!=len(right) or any(tokens(a)!=tokens(b) for a,b in zip(left,right)):
+            raise ValueError('humanizer_changed_protected_formulas:'+before['segment_id'])
+    for before,after in zip(baseline,edited):
+        after['formulas']=list(before['formulas'])
+
+
+
 def validate_script(outline: list[dict], narrative: dict) -> list[dict]:
     issues = []
     for field in ("central_question", "throughline", "ending_answer"):
@@ -117,12 +153,13 @@ def validate_script(outline: list[dict], narrative: dict) -> list[dict]:
     return issues
 
 
-def require_script_audit(audit: dict, candidate: dict, *, phase: str, require_language: bool = True) -> dict:
+def require_script_audit(audit: dict, candidate: dict, *, phase: str, require_language: bool = True,
+                         mathematical_only: bool = False) -> dict:
     if audit.get("candidate_sha256") != fingerprint(candidate):
         raise ValueError(f"{phase}:audit_version_mismatch")
     checks = audit.get("evidence_checks")
-    required = {"mathematics", "claim_scope", "continuity", "spoken_language", "visual_load"}
-    if require_language:
+    required = {"mathematics", "claim_scope"} if mathematical_only else {"mathematics", "claim_scope", "continuity", "spoken_language", "visual_load"}
+    if require_language and not mathematical_only:
         required.add('language_consistency')
     by_name = {c.get("name"): c for c in checks or [] if isinstance(c, dict)}
     if not required.issubset(by_name):
@@ -131,6 +168,11 @@ def require_script_audit(audit: dict, candidate: dict, *, phase: str, require_la
         check = by_name[name]
         if check.get("status") != "ok" or not isinstance(check.get("evidence"), str) or not check["evidence"].strip():
             raise ValueError(f"{phase}:audit_blocked:{name}")
+    if mathematical_only:
+        # This is permission to edit the mathematically checked baseline,
+        # never a language approval or permission to synthesize speech.
+        return {"phase": phase, "candidate_sha256": fingerprint(candidate), "status": "pass",
+                "scope": "mathematics_and_claim_scope", "editorial_pending": True, "audit": audit}
     if audit.get("return_recommendation_if_needed", {}).get("should_return") is not False:
         raise ValueError(f"{phase}:return_recommended_or_unknown")
     # The auditor must cite the actual adjacent narration, not merely say

@@ -75,6 +75,21 @@ def test_legacy_math_audit_is_not_a_new_language_approval():
         require_script_audit(audit,draft,phase='current')
 
 
+def test_language_return_goes_to_editor_but_cannot_be_final_approval():
+    draft=candidate();audit=audit_reply(draft)
+    for check in audit['evidence_checks']:
+        if check['name'] in {'spoken_language','language_consistency'}:
+            check.update(status='block',evidence='制作指令混进了口播，需编辑。')
+    audit['return_recommendation_if_needed']['should_return']=True
+    receipt=require_script_audit(audit,draft,phase='mathematical_audit',mathematical_only=True)
+    assert receipt['scope']=='mathematics_and_claim_scope' and receipt['editorial_pending']
+    with pytest.raises(ValueError,match='audit_blocked'):
+        require_script_audit(audit,draft,phase='final_audit')
+    next(c for c in audit['evidence_checks'] if c['name']=='claim_scope')['status']='block'
+    with pytest.raises(ValueError,match='audit_blocked:claim_scope'):
+        require_script_audit(audit,draft,phase='mathematical_audit',mathematical_only=True)
+
+
 def test_adjacent_loudness_jump_is_detected_from_waveform_not_receipt_scores(tmp_path):
     import numpy as np
     import wave
@@ -198,3 +213,37 @@ def test_real_pixel_palette_check_rejects_an_unrelated_dark_theme(monkeypatch, c
     report = inspect_frame_palette(Path('actual-frame.png'), 'ffmpeg', profile)
     assert report['status'] == expected
     assert report['profile_id'] == profile['id']
+
+
+def test_editor_spacing_change_keeps_audited_formula_exactly():
+    from manimind.production_quality import preserve_formula_math
+    formula=r'h_{\mathrm{joint}}=[h_{\mathrm{GRU}}\in\mathbb{R}^6;\ \operatorname{MP}\in\mathbb{R}]\in\mathbb{R}^7'
+    proposed=formula.replace(r';\ ',r';\;')
+    before=[{'segment_id':'s','formulas':[formula]}]
+    edited=[{'segment_id':'s','formulas':[proposed],'narration':'新的口播。'}]
+    preserve_formula_math(before,edited)
+    assert edited[0]['formulas']==[formula] and edited[0]['narration']=='新的口播。'
+
+
+
+@pytest.mark.parametrize('before,after',[
+    (r'x^6',r'x^7'), (r'x-y',r'x+y'), (r'\alpha x',r'\alphax'),
+    (r'\operatorname{foo bar}(x)',r'\operatorname{foobar}(x)'),
+    (r'\text{a {b c}}',r'\text{a {bc}}'), (r'\text{a\{ b}',r'\text{a\{b}'),
+])
+def test_formula_spacing_compatibility_cannot_change_math_or_labels(before,after):
+    from manimind.production_quality import preserve_formula_math
+    original=[{'segment_id':'s','formulas':[before]}]
+    edited=[{'segment_id':'s','formulas':[after]}]
+    with pytest.raises(ValueError,match='changed_protected_formulas'):
+        preserve_formula_math(original,edited)
+    assert edited[0]['formulas']==[after]
+
+
+
+def test_formula_spacing_compatibility_cannot_drop_or_reorder_formulas():
+    from manimind.production_quality import preserve_formula_math
+    original=[{'segment_id':'s','formulas':['x','y']}]
+    for formulas in (['x'],['y','x'],['x','y','z']):
+        with pytest.raises(ValueError,match='changed_protected_formulas'):
+            preserve_formula_math(original,[{'segment_id':'s','formulas':formulas}])

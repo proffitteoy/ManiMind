@@ -79,9 +79,48 @@ def prepare_audio_review(plan):
             _write_json(Path(plan.runtime_layout.project_context_dir)/'production-control.json', state)
 
 
+def _pending_script(plan, current):
+    """Read the last candidate and matching audit; never create an approval."""
+    from .executor import _normalize_storyboard_outline
+    from .production_quality import fingerprint, script_content, preserve_formula_math
+    folder = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(current.get('session_id','manual-session'))/'script-preparation'
+    records = []
+    for path in sorted(folder.glob('*.json'), key=lambda p:p.stat().st_mtime, reverse=True):
+        try:
+            records.append(json.loads(path.read_text(encoding='utf-8')))
+        except (ValueError,OSError):
+            continue
+    for index,record in enumerate(records):
+        if record.get('recipe') not in {'coordinator-storyboard','script-repair','humanizer-editorial'}:
+            continue
+        draft = record.get('response',{})
+        formula_error = None
+        try:
+            rows = _normalize_storyboard_outline(plan,draft.get('script_outline'))
+            if record['recipe']=='humanizer-editorial':
+                previous=next((r['response'] for r in records[index+1:]
+                               if r.get('recipe') in {'script-repair','coordinator-storyboard'}),None)
+                if previous:
+                    try:
+                        preserve_formula_math(_normalize_storyboard_outline(plan,previous.get('script_outline')),rows)
+                    except ValueError as exc:
+                        formula_error = str(exc)
+            identity = fingerprint(script_content(rows,draft['narrative_contract']))
+        except (ValueError,KeyError,TypeError):
+            continue
+        audit = next((r['response'] for r in records if r.get('recipe')=='script-preflight'
+                      and r.get('response',{}).get('candidate_sha256')==identity), {})
+        if formula_error:
+            audit={'summary':'本地公式保护检查未通过，尚未进入最终模型审核。',
+                   'evidence_checks':[{'name':'protected_formulas','status':'block','evidence':formula_error}]}
+        return {**draft,'script_outline':rows}, audit
+    return {}, {}
+
+
+
 def review_page(plan, current):
     """Disposable local reader; no execution controls, scripts or external assets."""
-    checkpoint = current.get('checkpoint', current['action'])
+    checkpoint = current['action'] if current.get('status')=='blocked' else current.get('checkpoint', current['action'])
     label = PARTS.get(checkpoint, checkpoint)
     esc = lambda value: html.escape(str(value))
     body = [f'<h1>{esc(label)}</h1>', '<p>复查后回到终端：输入“继续”，或直接写修改意见。也可以退出，之后再继续。</p>']
@@ -101,6 +140,18 @@ def review_page(plan, current):
             link(path, Path(path).name)
     elif checkpoint in {'script', 'storyboard'}:
         payload = _read(plan, 'narration.script' if checkpoint == 'script' else 'storyboard.master')
+        if checkpoint=='script' and current.get('status')=='blocked':
+            draft,audit = _pending_script(plan,current)
+            payload = draft or payload
+            body.append('<h2>待修改草稿：尚未通过完整审核，不会开始配音</h2>')
+            if audit:
+                body.append('<p>'+esc(audit.get('summary',''))+'</p>')
+                for check in audit.get('evidence_checks',[]):
+                    if check.get('status')!='ok':
+                        body.append('<p><strong>退回原因：</strong>'+esc(check.get('evidence',''))+'</p>')
+                for check in audit.get('language_checks',[]):
+                    if check.get('status')!='ok':
+                        body.append('<p><strong>'+esc(check.get('segment_id',''))+'：</strong>'+esc(check.get('evidence',''))+'</p>')
         for index, row in enumerate(payload.get('script_outline', []), 1):
             sid = row['segment_id']
             body.extend([f'<h2>第{index}段 · {esc(sid)}</h2>', f'<p>{esc(row.get("narration", ""))}</p>'])
@@ -263,6 +314,16 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 print('最终成片已批准；输入“继续”导出正式交付。')
             else:
                 print(('这一部分未完成，已停下。' if current['status']=='blocked' else '准备开始：')+PARTS.get(current['action'], current['action']))
+                if current['status']=='blocked' and current['action']=='script':
+                    page = review_page(plan,current)
+                    signature = page.read_bytes()
+                    if signature != shown:
+                        print(f'讲稿审核退回，草稿和具体修改意见：{page}')
+                        try:
+                            open_file(str(page))
+                        except OSError:
+                            pass
+                        shown = signature
                 if 'truncated' in (current.get('error') or ''):
                     print('原因：模型回答触及输出上限，被截断，尚未取得完整成果。')
             answer = read('继续 / 退出 / 修改意见 > ').strip()
