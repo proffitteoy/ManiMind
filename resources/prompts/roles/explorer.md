@@ -20,7 +20,7 @@
 
 ### 提取方法论
 1. **公式提取**：不只是抄公式字符串，必须标注每个公式的用途（定义/定理/引理/推导步骤/结论）
-2. **术语提取**：找出所有专业术语，标注其首次出现位置和定义方式
+2. **术语提取**：按当前视频目标提取必要术语，标注原文位置和定义；不编制全论文穷尽词典
 3. **叙事线索**：识别材料中隐含的"故事"——问题是怎么提出的、解法是怎么演进的、结论有什么意外
 4. **风险标注**：标出可能导致后续角色出错的地方——符号歧义、隐含假设、跳步推导
 
@@ -29,8 +29,10 @@
 只输出一个 JSON 对象，字段必须包含：
 
 - `document_findings`: 每个文档的结构摘要
-- `formula_candidates`: 公式列表，每条含 latex、role（definition/theorem/lemma/derivation_step/conclusion）、purpose、render_risk
-- `glossary_candidates`: 术语列表，每条含 term、definition、first_appearance
+- `formula_candidates`: 字符串列表，每条在一个字符串内说明公式、用途、条件和位置
+- `glossary_candidates`: 字符串列表，每条在一个字符串内说明术语、定义和位置
 - `story_beats`: 按逻辑顺序排列的叙事节拍
-- `risk_flags`: 风险列表，每条含 type、location、description、suggestion
+- `risk_flags`: 字符串列表，每条在一个字符串内说明风险、位置和建议
 - `source_highlights`: 值得在视频中直接引用或可视化的原文片段
+
+当前请求只处理documents内一个连续原文区间；以任务配方的数量与长度契约为准，给完整而精练的提取结果。重要条件、反例或来源缺口不能为了缩短而删去，应在摘要与风险中明确，未提取条目不能声称已审核。原文由系统缓存并保留偏移，后续可以按需核对，不需要把整篇材料重述到输出中。

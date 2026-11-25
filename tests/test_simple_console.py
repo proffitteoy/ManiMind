@@ -145,3 +145,21 @@ def test_unavailable_audio_actions_cannot_jump_a_new_project_past_research(plan)
         decide(plan,'one',decision='return',checkpoint='audio',timing_only=True,reason='修正时间')
     assert not state_path(plan).exists()
     assert not list(Path(plan.runtime_layout.session_context_root).rglob('feedback-*.json'))
+
+
+def test_unchanged_truncated_work_stops_before_child_or_model_load(plan,tmp_path,monkeypatch):
+    from manimind.production_control import work_list
+    manifest=mount(plan,tmp_path,monkeypatch)
+    state=load_control(plan)
+    failure=tmp_path/'failure.json'
+    _write_json(failure,{'work':work_list(plan)})
+    state.update(status='blocked',error='LLMRequestError:output_truncated',error_ref=str(failure))
+    _write_json(state_path(plan),state)
+    before=state_path(plan).read_bytes()
+    monkeypatch.setattr('manimind.executor.load_llm_runtime_config',lambda:pytest.fail('must stop before loading model'))
+    with pytest.raises(RuntimeError,match='原样继续已拦截'):
+        advance(plan,'one',str(manifest))
+    answers=iter(['继续','退出'])
+    ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=lambda _:None,
+                   run_part=lambda *args:pytest.fail('must not start child'))
+    assert state_path(plan).read_bytes()==before

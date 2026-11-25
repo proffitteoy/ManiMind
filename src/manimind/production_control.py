@@ -565,6 +565,18 @@ def _visual_plan(plan, session, cfg) -> None:
                 task.status=TaskStatus.PENDING
 
 
+def retry_block_reason(plan, state: dict) -> str | None:
+    """An unchanged truncated work list needs a corrected contract, not replay."""
+    if state.get('status') != 'blocked' or 'truncated' not in state.get('error', ''):
+        return None
+    ref = state.get('error_ref')
+    if ref and Path(ref).is_file():
+        failure = json.loads(Path(ref).read_text(encoding='utf-8'))
+        if failure.get('work', {}).get('work_id') == work_list(plan)['work_id']:
+            return '输出已截断，原样继续已拦截；需要修正任务契约或输出额度后再执行。'
+    return None
+
+
 def advance(plan, session_id: str, source_manifest: str) -> dict:
     """Execute one frozen work list, then return without waiting on stdin."""
     from . import executor as ex
@@ -576,6 +588,9 @@ def advance(plan, session_id: str, source_manifest: str) -> dict:
             return status(plan)
         if state['status'] == 'running':
             raise RuntimeError('interrupted_work_requires_explicit_return')
+        reason = retry_block_reason(plan, state)
+        if reason:
+            raise RuntimeError(reason)
         (Path(plan.runtime_layout.project_context_dir)/'stop-requested').unlink(missing_ok=True)
         load_execution_task_snapshot(plan)
         sync_routes(plan)

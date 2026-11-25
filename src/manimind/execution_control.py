@@ -27,15 +27,17 @@ class RequestBlocked(RuntimeError):
 _task: ContextVar[dict | None] = ContextVar('request_task', default=None)
 
 # Input limits are UTF-8 bytes, deliberately not presented as measured tokens.
+# Output includes reasoning AND the answer. DeepSeek's documented thinking
+# default is 64K; 8K can be exhausted before any JSON answer is produced.
 PROFILES = {
-    'research': dict(input_bytes=300_000, output_tokens=8192, images=0, effort='low'),
-    'script': dict(input_bytes=240_000, output_tokens=16384, images=0, effort='low'),
-    'text_audit': dict(input_bytes=200_000, output_tokens=8192, images=0, effort='high'),
-    'audit': dict(input_bytes=200_000, output_tokens=8192, images=8, effort='high'),
-    'visual_audit': dict(input_bytes=160_000, output_tokens=4096, images=8, effort='low'),
-    'html': dict(input_bytes=100_000, output_tokens=8192, images=0, effort='low'),
-    'manim': dict(input_bytes=120_000, output_tokens=12288, images=0, effort='low'),
-    'svg': dict(input_bytes=100_000, output_tokens=8192, images=0, effort='low'),
+    'research': dict(input_bytes=300_000, output_tokens=65536, images=0, effort='low'),
+    'script': dict(input_bytes=240_000, output_tokens=32768, images=0, effort='low'),
+    'text_audit': dict(input_bytes=200_000, output_tokens=65536, images=0, effort='high'),
+    'audit': dict(input_bytes=200_000, output_tokens=65536, images=8, effort='high'),
+    'visual_audit': dict(input_bytes=160_000, output_tokens=16384, images=8, effort='low'),
+    'html': dict(input_bytes=100_000, output_tokens=16384, images=0, effort='low'),
+    'manim': dict(input_bytes=120_000, output_tokens=32768, images=0, effort='low'),
+    'svg': dict(input_bytes=100_000, output_tokens=16384, images=0, effort='low'),
     'tts': dict(input_bytes=30_000, output_tokens=0, images=0, effort=None),
 }
 
@@ -76,7 +78,10 @@ def controlled_role(function):
         sources = {str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths if Path(p).is_file()}
         # Candidate edits constitute a new audit task; transport/format repair
         # of the same candidate remains in the original allowance.
-        deps = {'sources': sources, 'revision': _revision(plan),
+        revisions = _revision(plan)
+        # Audio/visual feedback cannot create a newly purchasable facts task.
+        revision = {'facts':revisions.get('facts',0)} if stage=='summarize' else revisions
+        deps = {'sources': sources, 'revision': revision,
                 'candidate': payload.get('candidate_sha256'),
                 'operation_key':payload.get('operation_key'),
                 'segments': [(s.id, s.narration, s.formulas) for s in plan.segments]}
@@ -367,6 +372,11 @@ def execute_request(*, payload: dict, route: str, endpoint: str,
     raise AssertionError('unreachable')
 
 
+def response_truncated(response: dict) -> bool:
+    return response.get('status') == 'incomplete' or any(
+        c.get('finish_reason') == 'length' for c in response.get('choices', []))
+
+
 def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                           send: Callable[[], dict], response_usage: Callable[[dict], dict] | None) -> dict:
     scope = current_task()
@@ -401,7 +411,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
     db = _connect(scope['root'])
     try:
         db.execute('BEGIN IMMEDIATE')
-        cached = db.execute("SELECT * FROM attempts WHERE operation_id=? AND request_hash=? AND status='succeeded' ORDER BY id DESC LIMIT 1",
+        cached = db.execute("SELECT * FROM attempts WHERE operation_id=? AND request_hash=? AND status IN ('succeeded','truncated') ORDER BY id DESC LIMIT 1",
                             (operation, request_hash)).fetchone()
         if cached:
             db.commit()
@@ -411,7 +421,15 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                 if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=result['sha256']:
                     raise RequestBlocked('cached_response_missing_or_changed')
                 result=json.loads(path.read_text(encoding='utf-8'))
-            result['_control'] = {**json.loads(cached['metadata']), 'cache_hit': True, 'new_sends': 0}
+            metadata = {**json.loads(cached['metadata']), 'cache_hit': True, 'new_sends': 0}
+            if response_truncated(result):
+                # Also recognize responses written by older versions as HTTP
+                # successes. Keep usage/cost and stop before another purchase.
+                db.execute("UPDATE attempts SET status='truncated' WHERE id=?",(cached['id'],))
+                error = RequestBlocked('request_output_truncated_requires_changed_contract')
+                error.metadata = {**metadata,'truncated':True}
+                raise error
+            result['_control'] = metadata
             return result
         if scope.get('work'):
             work_id = scope['work']['work_id']
@@ -480,8 +498,10 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
         cache_path=cache_root/f'{digest([operation,request_hash])}.json'
         _write_json(cache_path,response)
         pointer={'cache_path':str(cache_path),'sha256':hashlib.sha256(cache_path.read_bytes()).hexdigest()}
+        truncated = response_truncated(response)
+        meta['truncated'] = truncated
         db.execute('UPDATE attempts SET status=?,response=?,usage=?,cost=?,metadata=?,updated_at=? WHERE id=?',
-                   ('succeeded', json.dumps(pointer, ensure_ascii=False), json.dumps(usage), cost,
+                   ('truncated' if truncated else 'succeeded', json.dumps(pointer, ensure_ascii=False), json.dumps(usage), cost,
                     json.dumps(meta), now(), attempt_id))
         _log_attempt(scope, meta)
         if scope.get('work'):

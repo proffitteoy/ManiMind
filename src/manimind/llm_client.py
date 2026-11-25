@@ -473,7 +473,8 @@ def _call_role_route(
     metadata = resp.get('_control', {})
     if resp.get('error'):
         raise LLMRequestError('provider_error:'+str(resp['error'])[:600],metadata=metadata)
-    if resp.get('status') == 'incomplete' or any(c.get('finish_reason') == 'length' for c in resp.get('choices', [])):
+    from .execution_control import response_truncated
+    if response_truncated(resp):
         raise LLMRequestError('output_truncated', metadata=metadata)
     if not text:
         raise LLMRequestError("empty_output_text", metadata=metadata)
