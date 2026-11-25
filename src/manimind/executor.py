@@ -1755,8 +1755,8 @@ def run_plan_stage(
     edited_narrative = edited.get("narrative_contract", narrative)
     if not isinstance(edited_narrative, dict):
         raise ValueError("edited_narrative_contract_invalid")
-    if [s['formulas'] for s in edited_outline] != [s['formulas'] for s in storyboard_outline]:
-        raise ValueError("humanizer_changed_protected_formulas")
+    from .production_quality import preserve_formula_math
+    preserve_formula_math(storyboard_outline, edited_outline)
     issues = validate_script(edited_outline, edited_narrative)
     if issues:
         raise ValueError("edited_script_contract_failed:" + json.dumps(issues, ensure_ascii=False))

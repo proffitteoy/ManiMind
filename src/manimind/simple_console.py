@@ -82,7 +82,7 @@ def prepare_audio_review(plan):
 def _pending_script(plan, current):
     """Read the last candidate and matching audit; never create an approval."""
     from .executor import _normalize_storyboard_outline
-    from .production_quality import fingerprint, script_content
+    from .production_quality import fingerprint, script_content, preserve_formula_math
     folder = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(current.get('session_id','manual-session'))/'script-preparation'
     records = []
     for path in sorted(folder.glob('*.json'), key=lambda p:p.stat().st_mtime, reverse=True):
@@ -90,19 +90,32 @@ def _pending_script(plan, current):
             records.append(json.loads(path.read_text(encoding='utf-8')))
         except (ValueError,OSError):
             continue
-    for record in records:
+    for index,record in enumerate(records):
         if record.get('recipe') not in {'coordinator-storyboard','script-repair','humanizer-editorial'}:
             continue
         draft = record.get('response',{})
+        formula_error = None
         try:
             rows = _normalize_storyboard_outline(plan,draft.get('script_outline'))
+            if record['recipe']=='humanizer-editorial':
+                previous=next((r['response'] for r in records[index+1:]
+                               if r.get('recipe') in {'script-repair','coordinator-storyboard'}),None)
+                if previous:
+                    try:
+                        preserve_formula_math(_normalize_storyboard_outline(plan,previous.get('script_outline')),rows)
+                    except ValueError as exc:
+                        formula_error = str(exc)
             identity = fingerprint(script_content(rows,draft['narrative_contract']))
         except (ValueError,KeyError,TypeError):
             continue
         audit = next((r['response'] for r in records if r.get('recipe')=='script-preflight'
                       and r.get('response',{}).get('candidate_sha256')==identity), {})
+        if formula_error:
+            audit={'summary':'本地公式保护检查未通过，尚未进入最终模型审核。',
+                   'evidence_checks':[{'name':'protected_formulas','status':'block','evidence':formula_error}]}
         return {**draft,'script_outline':rows}, audit
     return {}, {}
+
 
 
 def review_page(plan, current):
