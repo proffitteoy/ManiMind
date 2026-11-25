@@ -32,3 +32,17 @@ def test_source_windows_keep_citable_offsets_and_detect_cache_corruption(plan):
     cached=json.loads(cache.read_text(encoding='utf-8'));cached['documents'][0]['text']='corrupted cached text'
     cache.write_text(json.dumps(cached),encoding='utf-8')
     assert _load_sources(plan)['docs'][0].text==text
+
+
+def test_extraction_contract_bounds_answer_without_silently_slicing_it():
+    from manimind.contract_store import validate_role_output
+    reply={key:[] for key in ('document_findings','formula_candidates','glossary_candidates',
+                             'story_beats','risk_flags','source_highlights')}
+    reply['formula_candidates']=['公式、条件及原文位置']*12
+    assert validate_role_output('explorer',reply) is None
+    reply['formula_candidates'].append('不能悄悄切掉的第13项')
+    assert 'max_items_exceeded' in validate_role_output('explorer',reply)
+    assert len(reply['formula_candidates'])==13
+    reply['formula_candidates']=[]
+    reply['document_findings']=[{'summary':'内容'*1001}]
+    assert 'max_length_exceeded' in validate_role_output('explorer',reply)

@@ -89,7 +89,7 @@ def test_usage_subsets_are_not_double_billed(plan):
 
 
 def test_parallel_tasks_reserve_budget_before_sending(plan):
-    prices(plan,.018)
+    prices(plan,.036)
     sent=threading.Event();release=threading.Event()
     def run(index):
         with scope(plan,str(index)):
@@ -146,8 +146,68 @@ def test_parse_failure_still_preserves_usage_and_request_payload_controls(plan,m
         with pytest.raises(LLMRequestError) as error:
             generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='task')
     assert error.value.metadata['usage']['output_tokens']==10
-    assert captured[0]['max_tokens']==8192 and captured[0]['reasoning_effort']=='low'
+    assert captured[0]['max_tokens']==16384 and captured[0]['reasoning_effort']=='low'
     assert 'secret' not in json.dumps(ledger_summary(Path(plan.runtime_layout.project_context_dir)))
+
+
+def test_research_allows_reasoning_and_complete_answer_in_one_output_budget(plan,monkeypatch):
+    captured=[]
+    def send(req,timeout):
+        captured.append(json.loads(req.data))
+        return Response({'choices':[{'finish_reason':'stop','message':{'content':'{"complete":true}'}}],
+            'usage':{'prompt_tokens':20954,'completion_tokens':14000,
+                     'completion_tokens_details':{'reasoning_tokens':10000}}})
+    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    with request_task(plan,'one',task_id='explore.references',stage='summarize',profile='research',dependencies='paper'):
+        result,meta=generate_json_for_role(cfg=config(),role_id='explorer',instructions='rules',prompt='extract')
+    assert result=={'complete':True}
+    assert captured[0]['max_tokens']==65536 and captured[0]['reasoning_effort']=='low'
+    assert ledger_summary(Path(plan.runtime_layout.project_context_dir))['token_usage']['output_tokens']==14000
+
+
+@pytest.mark.parametrize('legacy_status',[False,True])
+def test_truncated_response_is_settled_but_never_rebought_on_resume(plan,monkeypatch,legacy_status):
+    import sqlite3
+    calls=[]
+    def send(req,timeout):
+        calls.append(1)
+        return Response({'choices':[{'finish_reason':'length','message':{'content':'{"unfinished":'}}],
+                         'usage':{'prompt_tokens':50,'completion_tokens':8192}})
+    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    with scope(plan):
+        with pytest.raises(LLMRequestError,match='output_truncated'):
+            generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='task')
+    db=sqlite3.connect(Path(plan.runtime_layout.project_context_dir)/'request-ledger.sqlite3')
+    if legacy_status:
+        db.execute("UPDATE attempts SET status='succeeded'");db.commit()
+    with scope(plan,session='reopened'):
+        with pytest.raises(RequestBlocked,match='truncated_requires_changed_contract') as error:
+            generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='task')
+    assert calls==[1] and error.value.metadata['new_sends']==0
+    assert error.value.metadata['usage']['output_tokens']==8192
+    assert db.execute('SELECT status FROM attempts').fetchone()[0]=='truncated'
+    db.close()
+    assert ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends']==1
+
+
+def test_unrelated_audio_revision_cannot_repurchase_research(plan,monkeypatch):
+    from types import SimpleNamespace
+    from manimind.execution_control import controlled_role
+    from manimind.models import PipelineStage
+    revisions={};calls=[]
+    monkeypatch.setattr('manimind.execution_control._revision',lambda _:revisions)
+    @controlled_role
+    def extract(**kwargs):
+        return request(lambda:calls.append(1) or {'usage':{'prompt_tokens':1,'completion_tokens':1}})
+    args=dict(plan=plan,session_id='one',role_id='explorer',stage=PipelineStage.SUMMARIZE,
+              task_id='explore.references',recipe=SimpleNamespace(name='explorer-findings'),payload={})
+    extract(**args)
+    revisions['audio']=3
+    result=extract(**{**args,'session_id':'reopened'})
+    assert result['_control']['cache_hit'] and calls==[1]
+    revisions['facts']=1
+    extract(**args)
+    assert calls==[1,1]
 
 
 def test_actual_images_sent_and_unsupported_route_blocks_before_http(plan,monkeypatch):
@@ -229,7 +289,7 @@ def test_process_death_keeps_committed_send_and_money_reservation(plan,tmp_path)
     import pickle
     import subprocess
     import sys
-    prices(plan,.018)
+    prices(plan,.036)
     snapshot=tmp_path/'plan.pickle'
     snapshot.write_bytes(pickle.dumps(plan))
     child="""
