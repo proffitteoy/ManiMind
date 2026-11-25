@@ -213,3 +213,37 @@ def test_real_pixel_palette_check_rejects_an_unrelated_dark_theme(monkeypatch, c
     report = inspect_frame_palette(Path('actual-frame.png'), 'ffmpeg', profile)
     assert report['status'] == expected
     assert report['profile_id'] == profile['id']
+
+
+def test_editor_spacing_change_keeps_audited_formula_exactly():
+    from manimind.production_quality import preserve_formula_math
+    formula=r'h_{\mathrm{joint}}=[h_{\mathrm{GRU}}\in\mathbb{R}^6;\ \operatorname{MP}\in\mathbb{R}]\in\mathbb{R}^7'
+    proposed=formula.replace(r';\ ',r';\;')
+    before=[{'segment_id':'s','formulas':[formula]}]
+    edited=[{'segment_id':'s','formulas':[proposed],'narration':'新的口播。'}]
+    preserve_formula_math(before,edited)
+    assert edited[0]['formulas']==[formula] and edited[0]['narration']=='新的口播。'
+
+
+
+@pytest.mark.parametrize('before,after',[
+    (r'x^6',r'x^7'), (r'x-y',r'x+y'), (r'\alpha x',r'\alphax'),
+    (r'\operatorname{foo bar}(x)',r'\operatorname{foobar}(x)'),
+    (r'\text{a {b c}}',r'\text{a {bc}}'), (r'\text{a\{ b}',r'\text{a\{b}'),
+])
+def test_formula_spacing_compatibility_cannot_change_math_or_labels(before,after):
+    from manimind.production_quality import preserve_formula_math
+    original=[{'segment_id':'s','formulas':[before]}]
+    edited=[{'segment_id':'s','formulas':[after]}]
+    with pytest.raises(ValueError,match='changed_protected_formulas'):
+        preserve_formula_math(original,edited)
+    assert edited[0]['formulas']==[after]
+
+
+
+def test_formula_spacing_compatibility_cannot_drop_or_reorder_formulas():
+    from manimind.production_quality import preserve_formula_math
+    original=[{'segment_id':'s','formulas':['x','y']}]
+    for formulas in (['x'],['y','x'],['x','y','z']):
+        with pytest.raises(ValueError,match='changed_protected_formulas'):
+            preserve_formula_math(original,[{'segment_id':'s','formulas':formulas}])

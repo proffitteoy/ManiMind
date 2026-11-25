@@ -189,3 +189,42 @@ def test_blocked_script_reader_shows_matching_draft_and_language_feedback(plan,t
     assert '不能把制作指令读进旁白' in text and plan.segments[0].narration in text
     assert '尚未通过完整审核' in text
     assert not load_control(plan)['approvals']
+
+
+def test_editor_reader_matches_final_audit_after_restoring_tex_spacing(plan,tmp_path):
+    import copy
+    from production_fixtures import coordinator_reply,audit_reply
+    from manimind.executor import _normalize_storyboard_outline
+    from manimind.production_quality import script_content
+    plan.segments[0].formulas=[r'x+y']
+    baseline=coordinator_reply({'script_outline':[{'segment_id':s.id,'narration':s.narration,'formulas':s.formulas}
+                                                  for s in plan.segments]}, {})
+    baseline['script_outline']=_normalize_storyboard_outline(plan,baseline['script_outline'])
+    editor=copy.deepcopy(baseline)
+    editor['script_outline'][0]['formulas']=[r'x\;+\ y']
+    audit=audit_reply(script_content(baseline['script_outline'],baseline['narrative_contract']))
+    folder=Path(plan.runtime_layout.session_context_root)/'one/script-preparation'
+    for name,recipe,payload in [('01','script-repair',baseline),('02','humanizer-editorial',editor),('03','script-preflight',audit)]:
+        _write_json(folder/(name+'.json'),{'recipe':recipe,'response':payload})
+    restored,matched=ui._pending_script(plan,{'session_id':'one'})
+    assert restored['script_outline'][0]['formulas']==[r'x+y']
+    assert matched['candidate_sha256']==audit['candidate_sha256']
+
+
+
+def test_editor_reader_does_not_hide_real_math_change_behind_an_older_draft(plan,tmp_path):
+    import copy
+    from production_fixtures import coordinator_reply
+    from manimind.executor import _normalize_storyboard_outline
+    plan.segments[0].formulas=['x^2']
+    baseline=coordinator_reply({'script_outline':[{'segment_id':s.id,'narration':s.narration,'formulas':s.formulas}
+                                                  for s in plan.segments]}, {})
+    baseline['script_outline']=_normalize_storyboard_outline(plan,baseline['script_outline'])
+    editor=copy.deepcopy(baseline);editor['script_outline'][0]['formulas']=['x^3']
+    folder=Path(plan.runtime_layout.session_context_root)/'one/script-preparation'
+    _write_json(folder/'01.json',{'recipe':'script-repair','response':baseline})
+    _write_json(folder/'02.json',{'recipe':'humanizer-editorial','response':editor})
+    candidate,diagnostic=ui._pending_script(plan,{'session_id':'one'})
+    assert candidate['script_outline'][0]['formulas']==['x^3']
+    assert '本地公式保护' in diagnostic['summary']
+    assert diagnostic['evidence_checks'][0]['status']=='block'
