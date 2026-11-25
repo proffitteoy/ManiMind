@@ -6,11 +6,11 @@ import pytest
 
 from manimind.artifact_store import output_path_for_key
 from manimind.bootstrap import build_runtime_layout
-from manimind.executor import run_to_review
+from production_fixtures import run_stages_to_review as run_to_review
 from manimind.models import RuntimeLayout, SegmentModality, SegmentSpec, SourceBundle
 from manimind.review_workflow import apply_human_review_decision
 from manimind.runtime import load_project_runtime
-from manimind.stage_orchestrator import rerun as rerun_stage
+from manimind.stage_orchestrator import _rerun_unattended as rerun_stage
 from manimind.trace_store import query_traces
 from manimind.worker_adapters import WorkerRunResult
 from manimind.workflow import build_project_plan

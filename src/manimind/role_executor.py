@@ -94,6 +94,9 @@ class RoleExecutor:
             allow_disallowed_stage=True,
         )
 
+    from .execution_control import controlled_role as _controlled_role
+
+    @_controlled_role
     def execute(
         self,
         *,
@@ -160,7 +163,8 @@ class RoleExecutor:
                     render_command=None,
                     render_exit_code=None,
                     duration_ms=int((time.perf_counter() - t0) * 1000),
-                    token_usage=None,
+                    token_usage=meta.get('token_usage'),
+                    request_metrics=meta.get('request'),
                     retry_count=0,
                     failure_reason=None,
                 ),
@@ -199,7 +203,8 @@ class RoleExecutor:
                     render_command=None,
                     render_exit_code=None,
                     duration_ms=int((time.perf_counter() - t0) * 1000),
-                    token_usage=None,
+                    token_usage=meta.get('token_usage'),
+                    request_metrics=meta.get('request'),
                     retry_count=0,
                     failure_reason=None,
                 ),

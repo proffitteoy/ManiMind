@@ -90,8 +90,18 @@ def apply_human_review_decision(
     should_keep: str | None = None,
     prompt_patch: str | None = None,
     target_roles: list[str] | None = None,
+    checkpoint: str | None = None,
+    segment_id: str | None = None,
+    shot_id: str | None = None,
+    binding: str | None = None,
+    _checkpoint_internal: bool = False,
+    timing_only: bool = False,
 ) -> dict[str, Any]:
     """应用人工审核决定：approve 或 return。"""
+    from .production_control import decide, state_path
+    if not _checkpoint_internal and (checkpoint or state_path(plan).exists()):
+        return decide(plan,session_id,decision=decision,checkpoint=checkpoint,
+                      reason=reason or must_fix or '',segment_id=segment_id,shot_id=shot_id,binding=binding,timing_only=timing_only)
     normalized = decision.strip().lower()
     _log_review(session_id, "decision", f"received decision={normalized}")
     if normalized not in {"approve", "approved", "return"}:

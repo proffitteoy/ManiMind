@@ -41,6 +41,7 @@ class RerunRequest(BaseModel):
     session_id: str = Field(default="manual-session")
     runner_name: str
     segment_id: str | None = None
+    shot_id: str | None = None
 
 
 class TraceQueryRequest(BaseModel):
@@ -83,6 +84,8 @@ def execute_finalize(request: FinalizeRequest) -> dict[str, Any]:
         manifest_path=request.manifest_path,
     )
     plan = build_plan_from_manifest_payload(payload)
+    from manimind.production_control import ensure_control
+    ensure_control(plan)
     try:
         result = finalize_delivery(
             plan=plan,
@@ -114,6 +117,7 @@ def execute_rerun(request: RerunRequest) -> dict[str, Any]:
             source_manifest=source_manifest,
             runner_name=request.runner_name,
             segment_id=request.segment_id,
+            shot_id=request.shot_id,
         )
     except (RuntimeError, ValueError, PermissionError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -145,6 +149,38 @@ def execute_trace_query(request: TraceQueryRequest) -> dict[str, Any]:
         "total": len(traces),
         "items": traces,
     }
+
+
+@router.post('/production/status')
+def production_status(request: RunToReviewRequest) -> dict:
+    from manimind.production_control import status
+    payload = resolve_manifest_payload(manifest=request.manifest,manifest_path=request.manifest_path)
+    return status(build_plan_from_manifest_payload(payload))
+
+
+@router.post('/production/work-plan')
+def production_work_plan(request: RunToReviewRequest) -> dict:
+    from manimind.production_control import full_work_list
+    payload = resolve_manifest_payload(manifest=request.manifest,manifest_path=request.manifest_path)
+    return full_work_list(build_plan_from_manifest_payload(payload))
+
+
+class TimelineRequest(RunToReviewRequest):
+    segment_id: str
+    sentences: list[dict]
+    bookmarks: list[dict] = Field(default_factory=list)
+    confirmed: bool = False
+
+
+@router.post('/production/timeline')
+def production_timeline(request: TimelineRequest) -> dict:
+    from manimind.production_control import save_timeline
+    payload = resolve_manifest_payload(manifest=request.manifest,manifest_path=request.manifest_path)
+    try:
+        return save_timeline(build_plan_from_manifest_payload(payload),request.segment_id,
+                             request.sentences,request.bookmarks,request.confirmed)
+    except (ValueError,RuntimeError) as exc:
+        raise HTTPException(status_code=409,detail=str(exc)) from exc
 
 
 @router.get("/{project_id}/events/stream")

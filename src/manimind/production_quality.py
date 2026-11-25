@@ -29,7 +29,14 @@ def policy_files() -> list[Path]:
 
 def policy_fingerprint() -> str:
     root = Path(__file__).resolve().parents[2]
-    return fingerprint({str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in policy_files()})
+    paths = [root/'resources/prompts/shared/anti-bad-script.md']
+    paths += list((root/'resources/skills/mathematician-humanizer').rglob('*.*'))
+    from dataclasses import asdict
+    from .prompt_system import script_audit_recipe, humanizer_edit_recipe
+    return fingerprint({'version':'text-policy-v3','audit':asdict(script_audit_recipe()),
+                        'editor':asdict(humanizer_edit_recipe()),
+                        'files':{str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+                                 for p in paths if p.is_file()}})
 
 
 def source_fingerprint(plan) -> str:
@@ -38,9 +45,11 @@ def source_fingerprint(plan) -> str:
     paths.update(Path(p) for p in plan.source_bundle.note_paths)
     paths.update(Path(d.path) for d in plan.source_bundle.documents)
     paths.update(output_path_for_key(plan,'unused',f'{plan.project_id}.{key}') for key in
-                 ['research.summary','glossary','formula.catalog','style.guide'])
-    return fingerprint({'source_bundle':plan.source_bundle.to_dict(),
-        'segments':[s.to_dict() for s in plan.segments],
+                 ['research.summary','glossary','formula.catalog'])
+    bundle = plan.source_bundle.to_dict()
+    bundle.pop('style_refs', None)
+    return fingerprint({'source_bundle':bundle,
+        'segments':[{k:v for k,v in s.to_dict().items() if k not in {'modality','html_motion_notes','requires_svg_motion'}} for s in plan.segments],
         'files':{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths)}})
 
 
@@ -155,7 +164,13 @@ def require_preproduction(script: dict, plan=None) -> None:
     if first.get("status") != "pass" or not first.get("candidate_sha256"):
         raise ValueError("mathematical_audit_required:rerun_plan")
     final = quality.get("final_audit", {})
-    require_script_audit(final.get("audit", {}), content, phase="final_audit")
+    audited = quality.get('audited_script', content)
+    if audited['narrative_contract'] != content['narrative_contract']:
+        raise ValueError('audited_narrative_changed')
+    from .audio_timeline import narration_identity
+    if narration_identity({'script_outline': audited['segments']}) != narration_identity(script):
+        raise ValueError('audited_narration_changed')
+    require_script_audit(final.get("audit", {}), audited, phase="final_audit")
 
 
 def require_media_quality(evidence: list[dict]) -> None:
@@ -191,7 +206,9 @@ def require_audio_timing(plan, script: dict) -> None:
     if not timing_path.is_file():
         raise RuntimeError('audio_timing_required:rerun_plan')
     timing = json.loads(timing_path.read_text(encoding="utf-8"))
-    if timing.get("script_sha256") != fingerprint(script_content(script["script_outline"],script["narrative_contract"])):
+    from .audio_timeline import narration_identity
+    if (timing.get('narration_sha256') != narration_identity(script)
+            and timing.get("script_sha256") != fingerprint(script_content(script["script_outline"],script["narrative_contract"]))):
         raise ValueError("audio_script_version_mismatch:rerun_plan")
     audio = timing.get("audio_quality", {})
     if audio.get("status") != "pass" or audio.get("version") != PRODUCTION_VERSION:

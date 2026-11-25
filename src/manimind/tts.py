@@ -12,9 +12,12 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 import wave
+import base64
+from types import SimpleNamespace
 from typing import Protocol
 
 
@@ -25,11 +28,27 @@ class TTSJob:
     output_path: str
     voice: str = "neutral"
     language: str = "zh-CN"
+    generation_revision: int = 0
+    instructions: str = ''
 
 
 class TTSAdapter(Protocol):
     def synthesize(self, job: TTSJob) -> str:
         """执行 TTS 并返回产物路径。"""
+
+
+def split_remote_text(text: str) -> list[str]:
+    pieces = []
+    text = text.strip()
+    while text:
+        end = min(len(text),600)
+        if end < len(text):
+            boundary = max(text.rfind(mark,0,end) for mark in '。！？；\n.!?; ')
+            if boundary > 300:
+                end = boundary+1
+        pieces.append(text[:end])
+        text = text[end:]
+    return pieces
 
 
 def pocket_spoken_text(text: str, pronunciations: dict[str, str]) -> str:
@@ -178,10 +197,56 @@ class _NoSpeechRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _audio_request(job: TTSJob, *, endpoint: str, payload: dict, route: str, opener,
+                   request, timeout: float) -> tuple[bytes, dict]:
+    from .execution_control import current_task, request_task, execute_request
+    parent = current_task()
+    if parent:
+        plan, session, target = parent['plan'], parent['session_id'], parent['identity']['target']
+        task_id = parent['identity']['task_id']
+    else:
+        root = Path(job.output_path).resolve().parent
+        plan = SimpleNamespace(runtime_layout=SimpleNamespace(project_context_dir=str(root/'request-control'),
+                              session_context_root=str(root/'request-sessions')))
+        session, target, task_id = 'standalone', job.project_id, 'audio.' + job.project_id
+    def send():
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                data = response.read(32 * 1024 * 1024 + 1)
+                if len(data) > 32 * 1024 * 1024:
+                    raise RuntimeError('speech_response_too_large')
+                return {'data': base64.b64encode(data).decode('ascii'),
+                        'headers': dict(response.headers.items()),
+                        'content_type': response.headers.get_content_type(),
+                        'id': response.headers.get('X-Request-ID') or response.headers.get('request-id'),
+                        'usage': {'input_characters': len(payload.get('text', payload.get('input', '')))}}
+        except urllib.error.HTTPError as exc:
+            exc.rejected = exc.code in {400,401,403,404,413,422,429}
+            exc.retryable = exc.code==429
+            raise
+    with request_task(plan, session, task_id=task_id, stage='plan', profile='tts', target=target,
+                      recipe='speech', dependencies={'request': payload, 'voice': job.voice, 'endpoint': endpoint,
+                        'generation_revision':job.generation_revision,
+                        'cache_version':os.environ.get('ELEVENLABS_CACHE_VERSION' if route=='elevenlabs' else 'MANIMIND_SPEECH_CACHE_VERSION','1')}):
+        result = execute_request(payload=payload, route=route, endpoint=endpoint, send=send)
+    return base64.b64decode(result['data']), result
+
+
+def _local_compute_event(job: TTSJob, payload: dict) -> None:
+    from .execution_control import current_task,now
+    from .runtime_store import _append_jsonl
+    scope=current_task()
+    root=scope['root'] if scope else Path(job.output_path).resolve().parent
+    _append_jsonl(root/'local-compute.jsonl',{'provider':'pocket_tts','at':now(),
+        'session_id':scope['session_id'] if scope else 'standalone',
+        'target':scope['identity']['target'] if scope else job.project_id,**payload})
+
+
 class PocketTTSAdapter:
     """在独立 Python 进程中调用已准备的中文模型，不在编排进程加载 PyTorch。"""
 
     def synthesize(self, job: TTSJob) -> str:
+        started=time.perf_counter()
         python = os.environ.get("MANIMIND_POCKET_PYTHON", "").strip()
         model_dir = Path(os.environ.get("MANIMIND_POCKET_MODEL_DIR", ""))
         reference = Path(os.environ.get("MANIMIND_POCKET_REFERENCE_AUDIO", ""))
@@ -222,6 +287,7 @@ class PocketTTSAdapter:
         if not 1 <= attempts <= 12:
             raise ValueError('pocket_attempts_must_be_between_1_and_12')
         inputs = {"adapter_version": 3, "max_chunk_tokens": 40, "soft_chunk_tokens":26,
+                  'generation_revision':job.generation_revision,
                   "chunk_token_budgets": [32, 40],
                   "clause_merge_below_tokens":16, "text": job.script_text.strip(), "model_files": model_files,
                   'spoken_text':pocket_spoken_text(job.script_text.strip(),pronunciations),
@@ -230,7 +296,7 @@ class PocketTTSAdapter:
                   'adapter_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   'max_attempts':attempts,
                   "speech_policy": SPEECH_POLICY,
-                  "orchestration_sha256": hashlib.sha256(worker_path.read_bytes()+quality_path.read_bytes()+Path(__file__).with_name('production_quality.py').read_bytes()).hexdigest(),
+                  "orchestration_sha256": hashlib.sha256(worker_path.read_bytes()+quality_path.read_bytes()).hexdigest(),
                   "reference_sha256": reference_sha, "runtime_versions": versions,
                   "calibration_sha256": hashlib.sha256(calibration.read_bytes()).hexdigest(),
                   "calibration_receipt_sha256": hashlib.sha256(calibration.with_suffix('.receipt.json').read_bytes()).hexdigest() if calibration.with_suffix('.receipt.json').is_file() else None,
@@ -250,6 +316,8 @@ class PocketTTSAdapter:
             if (receipt.get("request_sha256") != request_sha or receipt.get("inputs") != inputs
                     or receipt.get("wav_sha256") != actual_sha):
                 raise RuntimeError("pocket_tts_cache_changed")
+            _local_compute_event(job,{'phase':'cache_hit','request_sha256':request_sha,
+                'elapsed_seconds':time.perf_counter()-started,'model_generations':0})
             return str(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         pending = target.with_suffix(".pending.wav")
@@ -264,17 +332,31 @@ class PocketTTSAdapter:
         env['MANIMIND_POCKET_CHUNK_CACHE_KEY'] = hashlib.sha256(json.dumps(chunk_identity,sort_keys=True).encode()).hexdigest()
         env['MANIMIND_POCKET_CHUNK_CACHE_DIR'] = str(target.parent/'chunks')
         env['MANIMIND_POCKET_ATTEMPTS'] = str(attempts)
+        env['MANIMIND_POCKET_GENERATION_REVISION'] = str(job.generation_revision)
         env['MANIMIND_POCKET_FORMULA_PHRASES'] = json.dumps(inputs['formula_phrases'], ensure_ascii=False)
         temporary_dir = target.parent / "tmp"
         temporary_dir.mkdir(exist_ok=True)
         env.update(TEMP=str(temporary_dir), TMP=str(temporary_dir))
+        event_id=hashlib.sha256(f'{request_sha}:{os.getpid()}:{time.time_ns()}'.encode()).hexdigest()
+        metrics={'phase':'failed','event_id':event_id,'request_sha256':request_sha,
+                 'worker_runs':0,'model_generations':0,'chunk_cache_hits':0,'counts_known':True}
+        _local_compute_event(job,{'phase':'started','event_id':event_id,'request_sha256':request_sha})
         try:
             logs = []
             for chunk_budget in inputs['chunk_token_budgets']:
                 env['MANIMIND_POCKET_CHUNK_TOKENS'] = str(chunk_budget)
+                metrics['worker_runs']+=1
+                previous_counts_known=metrics['counts_known']
+                metrics['counts_known']=False
                 result = subprocess.run([python, "-m", "manimind.pocket_worker", str(model_dir.resolve()),
                     str(reference.resolve()), str(text_path), str(pending)],
                     capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout)
+                usage_line=next((line for line in result.stdout.splitlines() if line.startswith('MANIMIND_LOCAL_USAGE=')),None)
+                if usage_line:
+                    usage=json.loads(usage_line.split('=',1)[1])
+                    for key in ('model_generations','chunk_cache_hits'):
+                        metrics[key]+=usage[key]
+                    metrics['counts_known']=previous_counts_known
                 logs.append(f'CHUNK_BUDGET={chunk_budget}\n{result.stdout}\n{result.stderr}')
                 target.with_suffix(".generation.log").write_text('\n'.join(logs), encoding="utf-8")
                 if result.returncode == 0 or 'pocket_chunk_quality_failed:' not in result.stderr:
@@ -317,7 +399,9 @@ class PocketTTSAdapter:
                        "invalidation": "Model, runtime, text, reference, cache version, audio or receipt changes"}
             with receipt_path.open("x", encoding="utf-8") as stream:
                 json.dump(receipt, stream, ensure_ascii=False, indent=2)
+            metrics['phase']='completed'
         finally:
+            _local_compute_event(job,{**metrics,'elapsed_seconds':time.perf_counter()-started})
             text_path.unlink(missing_ok=True)
             pending.unlink(missing_ok=True)
         return str(target)
@@ -345,6 +429,7 @@ class ElevenLabsTTSAdapter:
                    "voice_settings": {"speed": speed}}
         request_sha = hashlib.sha256(json.dumps(
             {"endpoint": endpoint, "request": payload,
+             'generation_revision':job.generation_revision,
              "cache_version": os.environ.get("ELEVENLABS_CACHE_VERSION", "1")},
             sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         target = Path(job.output_path).parent / "elevenlabs" / f"{request_sha}.wav"
@@ -362,12 +447,11 @@ class ElevenLabsTTSAdapter:
         opener = urllib.request.build_opener(_NoSpeechRedirects())
         request = urllib.request.Request(endpoint, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             {"Content-Type": "application/json", "xi-api-key": api_key})
-        with opener.open(request, timeout=timeout) as response:
-            content_type = response.headers.get_content_type()
-            if content_type not in {"audio/pcm", "audio/x-pcm", "audio/raw", "application/octet-stream"}:
-                raise RuntimeError("elevenlabs_response_not_pcm")
-            data = response.read(32 * 1024 * 1024 + 1)
-            request_id = response.headers.get("request-id")
+        data, response = _audio_request(job, endpoint=endpoint, payload=payload, route='elevenlabs',
+                                        opener=opener, request=request, timeout=timeout)
+        if response['content_type'] not in {"audio/pcm", "audio/x-pcm", "audio/raw", "application/octet-stream"}:
+            raise RuntimeError("elevenlabs_response_not_pcm")
+        request_id = response.get('id')
         if not data or len(data) % 2 or len(data) > 32 * 1024 * 1024:
             raise RuntimeError("elevenlabs_invalid_pcm_length")
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -417,19 +501,14 @@ class RemoteSpeechTTSAdapter:
         if not text:
             raise ValueError("speech_text_empty")
         requests = []
-        while text:
-            end = min(len(text), 600)
-            if end < len(text):
-                boundary = max(text.rfind(mark, 0, end) for mark in "。！？；\n.!?; ")
-                if boundary > 300:
-                    end = boundary + 1
+        for piece in split_remote_text(text):
             requests.append({"model": os.environ.get("MANIMIND_SPEECH_MODEL", "qwen3-tts-1.7b-customvoice"),
-                             "input": text[:end], "voice": voice, "language": language,
-                             "instructions": os.environ.get("MANIMIND_SPEECH_INSTRUCTIONS", ""),
+                             "input": piece, "voice": voice, "language": language,
+                             "instructions": job.instructions or os.environ.get("MANIMIND_SPEECH_INSTRUCTIONS", ""),
                              "response_format": "wav"})
-            text = text[end:]
         cache_version = os.environ.get("MANIMIND_SPEECH_CACHE_VERSION", "1")
-        request_sha = hashlib.sha256(json.dumps({"endpoint": base_url, "cache_version": cache_version, "requests": requests},
+        request_sha = hashlib.sha256(json.dumps({"endpoint": base_url, "cache_version": cache_version, "requests": requests,
+                                                'generation_revision':job.generation_revision},
                                     sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         target = Path(job.output_path).parent / "remote-speech" / f"{request_sha}.wav"
         receipt_path = target.with_suffix(".receipt.json")
@@ -452,17 +531,15 @@ class RemoteSpeechTTSAdapter:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             request = urllib.request.Request(base_url + "/v1/audio/speech", body,
                 {"Content-Type": "application/json", "Authorization": "Bearer " + token})
-            with opener.open(request, timeout=timeout) as response:
-                if response.headers.get_content_type() != "audio/wav":
-                    raise RuntimeError("speech_response_not_wav")
-                data = response.read(32 * 1024 * 1024 + 1)
-                if len(data) > 32 * 1024 * 1024:
-                    raise RuntimeError("speech_response_too_large")
-                sha = hashlib.sha256(data).hexdigest()
-                if response.headers.get("X-Audio-SHA256") != sha:
-                    raise RuntimeError("speech_response_hash_mismatch")
-                server_receipts.append({key: response.headers.get(key)
-                    for key in ("X-Request-ID", "X-Audio-SHA256", "X-Synthesis-Seconds", "X-Cache-Hit")})
+            data, response = _audio_request(job, endpoint=base_url + '/v1/audio/speech', payload=payload,
+                                            route='remote_speech', opener=opener, request=request, timeout=timeout)
+            if response['content_type'] != 'audio/wav':
+                raise RuntimeError('speech_response_not_wav')
+            headers = {key.lower(): value for key, value in response['headers'].items()}
+            if headers.get('x-audio-sha256') != hashlib.sha256(data).hexdigest():
+                raise RuntimeError('speech_response_hash_mismatch')
+            server_receipts.append({key: headers.get(key.lower())
+                for key in ('X-Request-ID', 'X-Audio-SHA256', 'X-Synthesis-Seconds', 'X-Cache-Hit')})
             with wave.open(io.BytesIO(data)) as audio:
                 current = (audio.getnchannels(), audio.getsampwidth(), audio.getframerate())
                 if current[:2] != (1, 2) or audio.getnframes() <= 0:
@@ -489,6 +566,9 @@ class RemoteSpeechTTSAdapter:
                    "wav_sha256": wav_sha, "sample_rate": audio_format[2],
                    "duration_seconds": sum(map(len, frames)) / (2 * audio_format[2]),
                    "server": server_receipts, "acceptance": "generated_not_listening_approved",
+                   'chunks': [{'text': request['input'], 'sample_count': len(chunk)//2,
+                               'sample_rate': audio_format[2], 'duration_seconds': len(chunk)/(2*audio_format[2])}
+                              for request, chunk in zip(requests, frames)],
                    "writer": "remote speech adapter", "consumers": ["reviewer", "timing", "finalize"],
                    "lifecycle": "This exact request and received WAV",
                    "invalidation": "Text, voice, model, parameters, audio or receipt changes"}

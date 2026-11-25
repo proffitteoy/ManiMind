@@ -162,11 +162,28 @@ def build_context_packet(
             / "review-returns"
             / "latest.json"
         )
-        if latest_return_path.exists():
-            payload = json.loads(latest_return_path.read_text(encoding="utf-8"))
+        from .production_control import state_path, active_feedback
+        from .execution_control import current_task
+        active=current_task()
+        target=active['identity']['target'] if active else ''
+        segment=(active['identity']['task_id'].removeprefix('render.').rsplit('.',1)[0] if active else '')
+        def matches(payload):
+            if not role_id.endswith('_worker'):
+                return True
+            if payload.get('shot_id'):
+                return target==payload['shot_id']
+            return not payload.get('segment_id') or segment==payload['segment_id']
+        if state_path(plan).exists():
+            records=[r for r in active_feedback(plan) if matches(r)]
+            payload=records[-1] if records else None
+        else:
+            payload=json.loads(latest_return_path.read_text(encoding='utf-8')) if latest_return_path.exists() else None
+        if payload is not None:
             if isinstance(payload, dict):
                 target_roles = payload.get("target_roles")
-                if isinstance(target_roles, list) and role_id not in target_roles:
+                if not matches(payload):
+                    human_feedback = None
+                elif isinstance(target_roles, list) and role_id not in target_roles:
                     human_feedback = None
                 else:
                     human_feedback = payload

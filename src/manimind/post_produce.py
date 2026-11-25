@@ -491,6 +491,7 @@ def _write_subtitle_file(
     output_dir: Path,
     outline: list[dict[str, Any]],
     segment_durations: dict[str, float] | None = None,
+    timeline: dict | None = None,
 ) -> str | None:
     entries: list[str] = []
     cursor = 0.0
@@ -504,6 +505,14 @@ def _write_subtitle_file(
                 raise RuntimeError(f"subtitle_duration_missing:{item.get('segment_id')}")
             duration = 20
         narration = item.get("narration")
+        if timeline is not None:
+            span = timeline['segments'][item['segment_id']]
+            for sentence in span['sentences']:
+                start, end = cursor+sentence['start_seconds'], cursor+sentence['end_seconds']
+                entries.append(f"{index}\n{_format_srt_time(start)} --> {_format_srt_time(end)}\n{sentence['text']}\n")
+                index += 1
+            cursor += duration
+            continue
         chunks = _subtitle_chunks(narration) if isinstance(narration, str) else []
         total = sum(len(chunk) for chunk in chunks)
         local_cursor = cursor
@@ -619,7 +628,7 @@ def _build_final_video(
     timing = json.loads(timing_path.read_text(encoding='utf-8-sig')).get('segments', {}) if timing_path.is_file() else {}
     for index, source in enumerate(segment_videos):
         target = video_dir/f'normalized-{index:03d}.mp4'
-        filters = f"scale={profile['canvas']['width']}:{profile['canvas']['height']}:force_original_aspect_ratio=decrease,pad={profile['canvas']['width']}:{profile['canvas']['height']}:(ow-iw)/2:(oh-ih)/2:color=0xF0EFEB,fps=30"
+        filters = f"scale={profile['canvas']['width']}:{profile['canvas']['height']}:force_original_aspect_ratio=decrease,pad={profile['canvas']['width']}:{profile['canvas']['height']}:(ow-iw)/2:(oh-ih)/2:color=0x{profile['colors']['paper'].lstrip('#')},fps=30"
         segment_id = plan.segments[index].id
         if segment_id in timing:
             duration = float(timing[segment_id]['duration_seconds'])
@@ -758,6 +767,51 @@ def _build_final_video(
     return str(merged_video), None
 
 
+def _join_locked_audio(plan, targets: list[str], output: Path) -> str:
+    import wave
+    timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
+    paths = [Path(timing['segments'][sid]['audio_path']) for sid in targets if sid in timing['segments']]
+    if not paths:
+        raise RuntimeError('locked_audio_missing')
+    if len(paths)==1:
+        return str(paths[0])
+    if output.resolve() in {p.resolve() for p in paths}:
+        raise RuntimeError('joined_audio_would_overwrite_source')
+    output.parent.mkdir(parents=True,exist_ok=True)
+    expected = None
+    with wave.open(str(output),'wb') as joined:
+        for path in paths:
+            with wave.open(str(path),'rb') as source:
+                current = (source.getnchannels(),source.getsampwidth(),source.getframerate())
+                if expected is None:
+                    expected = current
+                    joined.setnchannels(current[0]); joined.setsampwidth(current[1]); joined.setframerate(current[2])
+                if current != expected:
+                    raise RuntimeError('locked_audio_formats_differ')
+                joined.writeframes(source.readframes(source.getnframes()))
+    return str(output)
+
+
+def export_batch_preview(plan, session_id: str, targets: list[str]) -> dict:
+    from .execution_control import digest
+    from .audio_timeline import validate_timeline
+    from .production_quality import require_media_quality
+    script = json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
+    timeline = validate_timeline(plan,script)
+    evidence = json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.review.evidence').read_text(encoding='utf-8'))
+    require_media_quality([e for e in evidence['render_evidence'] if e['segment_id'] in targets])
+    output = Path(plan.runtime_layout.output_dir)/'rough-cuts'/digest(targets)[:16]
+    audio = _join_locked_audio(plan,targets,output/'narration.wav')
+    subset = replace(plan,segments=[s for s in plan.segments if s.id in targets])
+    video, error = _build_final_video(plan=subset,session_id=session_id,output_dir=output,
+        approved_records=_collect_approved_records(plan),tts_output=audio)
+    if error or video is None:
+        raise RuntimeError(error or 'batch_preview_missing')
+    subtitles = _write_subtitle_file(output_dir=output,outline=[s for s in script['script_outline'] if s['segment_id'] in targets],
+        segment_durations={sid:timeline['segments'][sid]['duration_seconds'] for sid in targets},timeline=timeline)
+    return {'video':video,'subtitles':subtitles,'segments':targets,'human_review':'pending'}
+
+
 def export_review_video(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     """Produce a playable review cut after AI gates, without human approval."""
     from .review_workflow import require_current_review_draft
@@ -782,14 +836,20 @@ def export_review_video(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
                                       approved_records=records,tts_output=str(narration))
     if error or video is None:
         raise RuntimeError(error or 'review_video_missing')
+    from .audio_timeline import timeline_path, validate_timeline
+    timeline = validate_timeline(plan,json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))) if timeline_path(plan).exists() else None
     subtitles = _write_subtitle_file(output_dir=output,outline=_load_script_outline(plan,session_id),
-        segment_durations={sid:row['duration_seconds'] for sid,row in timing['segments'].items()})
+        segment_durations={sid:row['duration_seconds'] for sid,row in timing['segments'].items()},timeline=timeline)
     result = {'status':'review_video','human_review':'pending','video':video,'subtitles':subtitles,
               'input_bindings':draft['input_bindings'],'task_advancement':False}
     (output/'review-video.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
     return result
 
 
+from .production_control import locked_delivery
+
+
+@locked_delivery
 def finalize_delivery(
     plan: ProjectPlan,
     session_id: str,
@@ -797,6 +857,9 @@ def finalize_delivery(
     tts_provider: str = "powershell_sapi",
 ) -> dict[str, Any]:
     """在审核通过后执行 post_produce 与 package。"""
+    from .production_control import state_path, require_delivery_approval
+    if state_path(plan).exists():
+        require_delivery_approval(plan)
     _log_finalize(
         session_id,
         "start",
@@ -852,7 +915,10 @@ def finalize_delivery(
 
     # 优先从 timing_manifest 读取已有的 TTS 音频（TTS 已前移到 run_to_review）
     timing_manifest_path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
-    if timing_manifest_path.exists():
+    managed = state_path(plan).exists()
+    if managed:
+        tts_output = _join_locked_audio(plan,[s.id for s in plan.segments],Path(plan.runtime_layout.output_dir)/'audio/locked-master/narration.wav')
+    elif timing_manifest_path.exists():
         try:
             timing_data = json.loads(timing_manifest_path.read_text(encoding="utf-8"))
             audio_files = [
@@ -942,6 +1008,8 @@ def finalize_delivery(
             output_dir=Path(plan.runtime_layout.output_dir),
             outline=script_outline,
             segment_durations=segment_durations,
+            timeline=(__import__('manimind.audio_timeline',fromlist=['validate_timeline']).validate_timeline(
+                plan,json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))) if managed else None),
         )
     video_tracks = _collect_segment_video_tracks(
         plan,
@@ -985,6 +1053,8 @@ def finalize_delivery(
 
     if final_video_error or not final_video:
         raise RuntimeError(f"final_video_failed:{final_video_error or 'output_missing'}")
+    if report['input_bindings'] != review_input_bindings(plan,review_session):
+        raise RuntimeError('review_inputs_changed_during_finalize')
 
     post_complete = update_execution_task_status(
         plan=plan,

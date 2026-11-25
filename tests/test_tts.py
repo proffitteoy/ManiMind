@@ -241,7 +241,8 @@ def pocket_runtime(tmp_path, monkeypatch):
         if state['mode']!='silent':
             write_voice(command[-1],"声音有结构。")
         chunks=[{'text':'声音有结构。','duration_seconds':1.25}]
-        return SimpleNamespace(returncode=0, stdout="MANIMIND_CHUNKS="+json.dumps(chunks), stderr="")
+        return SimpleNamespace(returncode=0, stdout="MANIMIND_CHUNKS="+json.dumps(chunks)+
+            '\nMANIMIND_LOCAL_USAGE='+json.dumps({'model_generations':1,'chunk_cache_hits':0,'elapsed_seconds':.1}), stderr="")
 
     monkeypatch.setattr("manimind.tts.subprocess.run", run)
     return state
@@ -256,6 +257,11 @@ def test_pocket_tts_reuses_cache_and_invalidates_changed_reference(pocket_runtim
     receipt = json.loads(first.with_suffix(".receipt.json").read_text(encoding="utf-8"))
     assert receipt["duration_seconds"] == pytest.approx(1.25)
     assert receipt["acceptance"] == "generated_not_listening_approved"
+    events=[json.loads(line) for line in (tmp_path/'audio/local-compute.jsonl').read_text(encoding='utf-8').splitlines()]
+    assert [e['phase'] for e in events]==['started','completed','cache_hit']
+    assert events[1]['model_generations']==1 and events[1]['counts_known']
+    assert events[1]['elapsed_seconds']>=0 and events[2]['model_generations']==0
+    assert not list(tmp_path.rglob('request-ledger.sqlite3'))
     from production_fixtures import write_voice
     write_voice(pocket_runtime["reference"],"声音有结构。",pitch=230)
     second = Path(adapter.synthesize(job))

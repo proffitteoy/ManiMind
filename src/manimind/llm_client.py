@@ -7,13 +7,18 @@ import http.client
 import json
 import os
 import socket
-import time
 from typing import Any
 from urllib import error, request
 
 
 class LLMRequestError(RuntimeError):
     """模型请求失败。"""
+
+    def __init__(self, message: str, *, rejected: bool = False, retryable: bool = False, metadata=None):
+        super().__init__(message)
+        self.rejected = rejected
+        self.retryable = retryable
+        self.metadata = metadata or {}
 
 
 @dataclass(slots=True)
@@ -28,6 +33,7 @@ class LLMRouteConfig:
     disable_response_storage: bool
     timeout_seconds: int
     api_key: str
+    supports_images: bool = False
 
 
 @dataclass(slots=True)
@@ -101,7 +107,7 @@ def _require_secret(value: str | None, name: str) -> str:
     return secret
 
 
-def load_llm_runtime_config() -> LLMRuntimeConfig:
+def load_llm_runtime_config(*, require_secrets: bool = True) -> LLMRuntimeConfig:
     primary_base_url = (
         os.environ.get("MANIMIND_MODEL_BASE_URL")
         or os.environ.get("MODEL_BASE_URL")
@@ -137,7 +143,8 @@ def load_llm_runtime_config() -> LLMRuntimeConfig:
         default=True,
     )
     primary_timeout = _read_timeout("MANIMIND_LLM_TIMEOUT_SECONDS", 240)
-    primary_api_key = _require_secret(os.environ.get("OPENAI_API_KEY"), "OPENAI_API_KEY")
+    primary_api_key = (_require_secret(os.environ.get("OPENAI_API_KEY"), "OPENAI_API_KEY")
+                       if require_secrets else '')
 
     review_model = _canonicalize_model_name(
         os.environ.get("MANIMIND_REVIEW_MODEL") or primary_model
@@ -170,7 +177,7 @@ def load_llm_runtime_config() -> LLMRuntimeConfig:
     worker_api_key = _require_secret(
         os.environ.get("MANIMIND_WORKER_API_KEY"),
         "MANIMIND_WORKER_API_KEY",
-    )
+    ) if require_secrets else ''
     worker_effort = os.environ.get("MANIMIND_WORKER_MODEL_REASONING_EFFORT") or "medium"
     worker_supports_summary = _parse_bool(
         os.environ.get("MANIMIND_WORKER_MODEL_SUPPORTS_REASONING_SUMMARIES"),
@@ -201,7 +208,9 @@ def load_llm_runtime_config() -> LLMRuntimeConfig:
             supports_reasoning_summaries=review_supports_summary,
             disable_response_storage=disable_storage,
             timeout_seconds=review_timeout,
-            api_key=_require_secret(review_api_key, "MANIMIND_REVIEW_API_KEY"),
+            api_key=_require_secret(review_api_key, "MANIMIND_REVIEW_API_KEY") if require_secrets else '',
+            supports_images=_parse_bool(os.environ.get('MANIMIND_REVIEW_SUPPORTS_IMAGES'),
+                                         default=review_model.startswith('gpt-')),
         ),
         worker=LLMRouteConfig(
             route_name="worker",
@@ -258,6 +267,7 @@ def _post_json(
     api_key: str,
     payload: dict[str, Any],
     timeout_seconds: int,
+    route_name: str = 'unknown',
 ) -> dict[str, Any]:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = request.Request(
@@ -269,59 +279,36 @@ def _post_json(
             "Content-Type": "application/json",
         },
     )
-    retries_raw = os.environ.get("MANIMIND_LLM_RETRY_COUNT", "3").strip()
-    try:
-        retries = max(1, int(retries_raw))
-    except ValueError:
-        retries = 3
+    from .execution_control import execute_request
 
-    last_error: Exception | None = None
-    for attempt in range(1, retries + 1):
+    def send():
         try:
             with request.urlopen(req, timeout=timeout_seconds) as resp:
                 content = resp.read().decode("utf-8", errors="replace")
+                request_id = resp.headers.get('x-request-id') or resp.headers.get('request-id')
             try:
                 parsed = json.loads(content)
             except json.JSONDecodeError as exc:
                 raise LLMRequestError(f"invalid_json_response:{content[:600]}") from exc
             if not isinstance(parsed, dict):
                 raise LLMRequestError("invalid_response_shape")
-            return parsed
+            return {**parsed, '_request_id': request_id}
         except error.HTTPError as exc:
             content = exc.read().decode("utf-8", errors="replace")
-            last_error = LLMRequestError(f"http_{exc.code}:{content[:600]}")
-            if exc.code in {429, 500, 502, 503, 504} and attempt < retries:
-                time.sleep(min(8, 2 ** (attempt - 1)))
-                continue
-            raise last_error from exc
+            content = content.replace(api_key,'<redacted>') if api_key else content
+            raise LLMRequestError(f"http_{exc.code}:{content[:600]}",
+                                  rejected=exc.code in {400, 401, 403, 404, 413, 422, 429},
+                                  retryable=exc.code == 429) from exc
         except error.URLError as exc:
-            last_error = LLMRequestError(f"url_error:{exc.reason}")
-            if attempt < retries:
-                time.sleep(min(8, 2 ** (attempt - 1)))
-                continue
-            raise last_error from exc
+            raise LLMRequestError(f"url_error:{exc.reason}") from exc
         except (TimeoutError, socket.timeout) as exc:
-            last_error = LLMRequestError("timeout_error")
-            if attempt < retries:
-                time.sleep(min(8, 2 ** (attempt - 1)))
-                continue
-            raise last_error from exc
+            raise LLMRequestError("timeout_error") from exc
         except (http.client.RemoteDisconnected, ConnectionResetError) as exc:
-            last_error = LLMRequestError("connection_reset")
-            if attempt < retries:
-                time.sleep(min(8, 2 ** (attempt - 1)))
-                continue
-            raise last_error from exc
+            raise LLMRequestError("connection_reset") from exc
         except http.client.IncompleteRead as exc:
-            last_error = LLMRequestError("incomplete_read")
-            if attempt < retries:
-                time.sleep(min(8, 2 ** (attempt - 1)))
-                continue
-            raise last_error from exc
+            raise LLMRequestError("incomplete_read") from exc
 
-    if last_error is not None:
-        raise last_error
-    raise LLMRequestError("request_failed_without_error")
+    return execute_request(payload=payload, route=route_name, endpoint=url, send=send)
 
 
 def _extract_text_from_responses(resp: dict[str, Any]) -> str:
@@ -358,6 +345,7 @@ def _responses_request(
     instructions: str,
     prompt: str,
     response_format: str | None,
+    images: list[dict] | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "model": route.model,
@@ -372,11 +360,19 @@ def _responses_request(
         if route.supports_reasoning_summaries:
             reasoning["summary"] = "auto"
         payload["reasoning"] = reasoning
+    from .execution_control import current_task
+    resources = current_task()['profile']
+    payload['max_output_tokens'] = resources['output_tokens']
+    payload['reasoning'] = {'effort': resources['effort']}
+    if images:
+        payload['input'] = [{'role': 'user', 'content': [{'type': 'input_text', 'text': prompt}]
+            + [{'type': 'input_image', 'image_url': row['data_url']} for row in images]}]
     return _post_json(
         url=f"{route.base_url}/responses",
         api_key=route.api_key,
         payload=payload,
         timeout_seconds=route.timeout_seconds,
+        route_name=route.route_name,
     )
 
 
@@ -413,6 +409,7 @@ def _chat_completions_request(
     instructions: str,
     prompt: str,
     response_format: str | None,
+    images: list[dict] | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "model": route.model,
@@ -423,11 +420,21 @@ def _chat_completions_request(
     }
     if response_format == "json_object":
         payload["response_format"] = {"type": "json_object"}
+    from .execution_control import current_task
+    resources = current_task()['profile']
+    payload['max_tokens'] = resources['output_tokens']
+    payload['reasoning_effort'] = resources['effort']
+    if route.model.startswith('deepseek'):
+        payload['thinking'] = {'type': 'enabled' if resources['effort'] else 'disabled'}
+    if images:
+        payload['messages'][1]['content'] = [{'type': 'text', 'text': prompt}] + [
+            {'type': 'image_url', 'image_url': {'url': row['data_url']}} for row in images]
     return _post_json(
         url=f"{route.base_url}/chat/completions",
         api_key=route.api_key,
         payload=payload,
         timeout_seconds=route.timeout_seconds,
+        route_name=route.route_name,
     )
 
 
@@ -438,14 +445,18 @@ def _call_role_route(
     instructions: str,
     prompt: str,
     response_format: str | None,
+    images: list[dict] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     route = cfg.route_for_role(role_id)
+    if images and not route.supports_images:
+        raise LLMRequestError('review_route_does_not_support_images', rejected=True)
     if route.wire_api == "responses":
         resp = _responses_request(
             route=route,
             instructions=instructions,
             prompt=prompt,
             response_format=response_format,
+            images=images,
         )
         text = _extract_text_from_responses(resp)
     elif route.wire_api == "chat_completions":
@@ -454,18 +465,26 @@ def _call_role_route(
             instructions=instructions,
             prompt=prompt,
             response_format=response_format,
+            images=images,
         )
         text = _extract_text_from_chat_completions(resp)
     else:
         raise LLMRequestError(f"unsupported_wire_api:{route.wire_api}")
+    metadata = resp.get('_control', {})
+    if resp.get('error'):
+        raise LLMRequestError('provider_error:'+str(resp['error'])[:600],metadata=metadata)
+    if resp.get('status') == 'incomplete' or any(c.get('finish_reason') == 'length' for c in resp.get('choices', [])):
+        raise LLMRequestError('output_truncated', metadata=metadata)
     if not text:
-        raise LLMRequestError("empty_output_text")
+        raise LLMRequestError("empty_output_text", metadata=metadata)
     return text, {
         "endpoint": route.wire_api,
         "role_id": role_id,
         "route": route.route_name,
         "provider": route.provider_name,
         "model": route.model,
+        'request': metadata,
+        'token_usage': {k: v for k, v in metadata.get('usage', {}).items() if isinstance(v, int) and not isinstance(v,bool)},
     }
 
 
@@ -475,6 +494,7 @@ def generate_json_for_role(
     role_id: str,
     instructions: str,
     prompt: str,
+    images: list[dict] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     text, meta = _call_role_route(
         cfg=cfg,
@@ -482,8 +502,13 @@ def generate_json_for_role(
         instructions=instructions,
         prompt=prompt,
         response_format="json_object",
+        images=images,
     )
-    return _extract_json_from_text(text), meta
+    try:
+        return _extract_json_from_text(text), meta
+    except LLMRequestError as exc:
+        exc.metadata = meta.get('request', {})
+        raise
 
 
 def generate_text_for_role(

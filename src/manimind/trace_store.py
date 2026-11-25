@@ -49,6 +49,7 @@ class LLMTrace:
     token_usage: dict[str, int] | None
     retry_count: int
     failure_reason: str | None
+    request_metrics: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -58,7 +59,7 @@ def _trace_file_name(trace: LLMTrace) -> str:
     stamp = trace.timestamp.replace(":", "").replace("-", "")
     safe_role = sanitize_identifier(trace.role_id)
     safe_stage = sanitize_identifier(trace.stage)
-    return f"{stamp}-{safe_role}-{safe_stage}.json"
+    return f"{stamp}-{safe_role}-{safe_stage}-{sanitize_identifier(trace.trace_id)}.json"
 
 
 def _session_trace_dir(plan: ProjectPlan, session_id: str) -> Path:
@@ -89,7 +90,7 @@ def persist_llm_trace(
 ) -> str:
     trace_dir = _session_trace_dir(plan, session_id)
     trace_path = trace_dir / _trace_file_name(trace)
-    _write_json(trace_path, trace.to_dict())
+    _write_json(trace_path, {'project_id':plan.project_id,**trace.to_dict()})
     _update_trace_summary(plan, session_id, trace)
     return str(trace_path)
 

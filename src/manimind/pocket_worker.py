@@ -7,6 +7,7 @@ import sys
 import os
 import re
 import hashlib
+import time
 
 
 def _generation_pieces(demo, model, text: str) -> list[str]:
@@ -39,6 +40,8 @@ def _generation_pieces(demo, model, text: str) -> list[str]:
 
 
 def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> None:
+    started=time.perf_counter()
+    generations,cache_hits=0,0
     import torch
     import soundfile as sf
     import numpy as np
@@ -81,10 +84,12 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
                     raise RuntimeError('pocket_chunk_cache_invalid')
                 audio_parts.append(signal)
                 records.append({**record,'cached':True})
+                cache_hits+=1
                 continue
             for attempt in range(attempts):
-                seed = 1729 + index*16 + attempt
+                seed = 1729 + int(os.environ.get('MANIMIND_POCKET_GENERATION_REVISION','0'))*100003 + index*16 + attempt
                 torch.manual_seed(seed)
+                generations+=1
                 signal = model.generate_audio(state,piece).detach().cpu().numpy().squeeze()
                 signal = demo._trim_edge_silence(signal, model.sample_rate)
                 sf.write(temporary,signal,model.sample_rate,subtype='PCM_16')
@@ -106,7 +111,8 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
                     continue
                 # A failed take never competes as a 'best' fallback.
                 audio_parts.append(signal)
-                record = {'text':piece,'duration_seconds':len(signal)/model.sample_rate,'seed':seed,'quality':check}
+                record = {'text':piece,'duration_seconds':len(signal)/model.sample_rate,
+                          'sample_count':len(signal),'sample_rate':model.sample_rate,'seed':seed,'quality':check}
                 if cached:
                     cached.parent.mkdir(parents=True,exist_ok=True)
                     sf.write(cached,signal,model.sample_rate,subtype='PCM_16')
@@ -124,6 +130,8 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
         print('MANIMIND_CHUNKS='+json.dumps(records,ensure_ascii=False),flush=True)
         print('TN 规范化后文本: '+text,flush=True)
     finally:
+        print('MANIMIND_LOCAL_USAGE='+json.dumps({'model_generations':generations,'chunk_cache_hits':cache_hits,
+              'elapsed_seconds':time.perf_counter()-started}),flush=True)
         temporary.unlink(missing_ok=True)
 
 

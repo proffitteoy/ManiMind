@@ -52,6 +52,12 @@ class TaskStatus(str, Enum):
 
 
 class FailureCategory(str, Enum):
+    REQUEST_LIMIT = 'request_limit'
+    REQUEST_BUDGET = 'request_budget'
+    REQUEST_AUTH = 'request_auth'
+    REQUEST_UNKNOWN = 'request_unknown'
+    OUTPUT_TRUNCATED = 'output_truncated'
+    RATE_LIMITED = 'rate_limited'
     INPUT_MISSING = "input_missing"
     PDF_EXTRACT_FAILED = "pdf_extract_failed"
     LLM_JSON_INVALID = "llm_json_invalid"
