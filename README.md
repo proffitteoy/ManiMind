@@ -97,7 +97,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\check-prerequisites.ps1
 
 生产入口现在每次只推进到下一个人工停点：事实与方向、通稿、音频、分镜与代表样片、分批粗剪、最终成片。关闭终端后保留状态；等待期间不调用模型。
 
-交互面板：`python -m manimind.main console <manifest.json> --session-id <session>`。在项目环境安装 `.[console]`；当前工作区也可使用 `runtime/cache/console-deps/` 的隔离依赖。面板提供工作清单、累计用量、反馈返工、试听、看片和时间标记编辑。先确认代表样片，才允许批量制作。
+简单终端：`python -m manimind.main console <manifest.json> --session-id <session>`。每完成一部分，执行子进程退出，自动打开本地成果页；终端只等待“继续”“退出”或修改意见。关闭后重开仍停在原处，等待时不调用模型。文字意见可直接写“第二段标签太小”，目标不明确时只询问具体段落；未确认代表样片不能批量制作。音频成果页说明试听与实测范围，输入“继续”记录本次听审，无需勾选或编辑JSON。原Textual高级面板保留为`console ... --panel`，仅此选项需要`.[console]`或隔离的Textual依赖。默认入口使用标准库。
 
 费用控制由所有模型及付费TTS共用的持久化账本执行：逻辑任务最多两次实际发送，HTTP重试和内容修复共同消耗；重复执行复用响应；超时/断流等未知结果不自动重发。并发任务先原子预留再发送，未知费用不记为零。项目总预算可选，配置方法和状态生命周期见[制作质量流程](docs/制作质量流程.md)。
 
