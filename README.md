@@ -95,20 +95,33 @@ powershell -ExecutionPolicy Bypass -File .\scripts\check-prerequisites.ps1
 
 ## 编排 CLI（新增）
 
+生产入口现在每次只推进到下一个人工停点：事实与方向、通稿、音频、分镜与代表样片、分批粗剪、最终成片。关闭终端后保留状态；等待期间不调用模型。
+
+交互面板：`python -m manimind.main console <manifest.json> --session-id <session>`。在项目环境安装 `.[console]`；当前工作区也可使用 `runtime/cache/console-deps/` 的隔离依赖。面板提供工作清单、累计用量、反馈返工、试听、看片和时间标记编辑。先确认代表样片，才允许批量制作。
+
+费用控制由所有模型及付费TTS共用的持久化账本执行：逻辑任务最多两次实际发送，HTTP重试和内容修复共同消耗；重复执行复用响应；超时/断流等未知结果不自动重发。并发任务先原子预留再发送，未知费用不记为零。项目总预算可选，配置方法和状态生命周期见[制作质量流程](docs/制作质量流程.md)。
+
+- `work-plan <manifest> --all [--output <json>]`：离线汇总全部阶段的发送次数、累计输入/最大输出和图片上限，不调用模型。
+- `rework-plan <manifest> --checkpoint final --segment <id> [--shot <id>]`：只读预览具体返工目标、影响范围与生成额度；面板随选择即时展示。
+- `production-status <manifest>`：读取检查点、下一轮工作与账本。
+- `samples <manifest>`：在分镜检查点显式生成代表样片。
+- `human-review <manifest> approve|return --checkpoint facts|script|audio|storyboard|batch|final`：批准或退回当前产物；视觉退回须指定 `--segment`，HTML可再指定 `--shot`。
+- `timeline-update <manifest> <segment_id> <json>`：导入实测分块或人工句子/关键词标记；`human-review ... return --checkpoint audio --timing-only` 只退回时间标记，不重做声音。
+
 生产质量 v2 的完整顺序、状态失效规则和验证限制见 [制作质量流程](docs/制作质量流程.md)。历史试制的“文件存在/时长接近”不能满足新门禁。
 
-审核同时消费当前图形源码及其指纹，核对几何、填面、条形码与标签位置；源码只读范围限定在当前 outputs，超长会标记截断。显式配置的渲染器优先于全局 PATH，避免隔离环境被全局安装覆盖。
+审核实际接收关键帧图片、必要图形源码和指纹，核对几何、填面、条形码与标签位置；源码只读范围限定在当前 outputs，超长会标记截断。未变逐镜审核可复用，最终汇总只接收短证据。显式配置的渲染器优先于全局 PATH，避免隔离环境被全局安装覆盖。
 
 - `plan <manifest.json>`：生成标准项目计划。
 - `context-pack <manifest.json> <role_id> <stage>`：生成角色上下文包。
 - `context-pack ... --render-prompt-sections`：额外输出提示词分段渲染结果。
 - `task-update <manifest.json> <task_id> <status> <actor_role>`：按状态机推进任务。
 - `agent-message <manifest.json> <event_type> <role_id> <stage> --payload '{...}'`：写入 `worker.progress / worker.blocker / worker.result / review.decision` 结构化消息。
-- `run-to-review <manifest.json>`：执行 ingest/summarize/plan/dispatch，并推进到 `review`。
+- `run-to-review <manifest.json>`：执行已获授权的有限工作，返回 `waiting_for_human`；不会穿透检查点自动跑完整片。
 - 计划阶段先按正式讲稿配音，再分发视觉任务；worker 上下文重载时读取实测音频时长，覆盖旧估时。配音失败不会把分镜任务标记完成，非法实测时长会阻断分发。
-- 研究提炼与审核向 explorer、lead 和 reviewer 提供每份输入最多 200000 字符的正文，附原文长度与截断标识；超过上限时需核查未覆盖范围，不能把开头节选当作完整论文。
-- `run-to-review` 会在启动时检查已标记 `completed` 的任务所需项目级产物（如 `*.approved`）是否仍存在；若缺失会自动把相关任务及其下游任务回退为 `pending` 后重跑，避免“状态已完成但文件丢失”。
-- `rerun <manifest.json> <runner_name> [--segment <segment_id>]`：重跑指定 runner（例如 `rerun plan`、`rerun dispatch --segment seg-1`）。
+- 原始资料按哈希缓存，研究按原文偏移分块完整覆盖；稿件复核取相关原文窗口并标记覆盖限制。最终审核发送真实关键帧、必要源码与事实，复用未变化镜头审核，不装入整篇论文或重复母版。
+- 产物变化或缺失会使相应批准失效并阻断推进；显式退回后，只重做目标及直接依赖，不能自动扩大付费工作范围。
+- `rerun <manifest.json> <runner_name> [--segment <segment_id>] [--shot <shot_id>]`：续跑当前已授权工作并复用结果；要修改已批准产物，先用有范围的`human-review return`提交反馈，不因重复命令购买新一轮生成。
 - `rerun <manifest.json> plan --use-prepared-script`：核验并配音，保持已认可稿件不变。
 - `rerun <manifest.json> plan --replan-visuals --script-only`：只重排视觉并复审，锁定旁白与公式。
 - `review-video <manifest.json> --session-id <session>`：AI门禁通过后导出完整审阅MP4与SRT，不记录人工批准。
@@ -119,7 +132,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\check-prerequisites.ps1
 - 人工批准必须基于当前会话成功生成的 AI 审核草案；输入论文、计划、脚本、渲染记录或媒体变化后，需重新执行审核，旧批准不能用于新版本。
 - 审核草案保留脚本质量与退回建议；`evidence_checks` 核验已有结构化证据，人工听审与完整播放列入 `must_check`，交由 `human_reviewer` 最终确认。
 - `finalize <manifest.json> --tts-provider powershell_sapi|command|f5_tts|noop`：审核通过后执行后处理并完成打包。
-- 字幕以实际分段视频时长累计到毫秒，并按标点和长度拆成短句；句内时间按文字长度分配，不代表语音强制对齐。时长探测或成片合成失败时不会完成交付。
+- 生产字幕使用确认后的句级时间轴，不按字数分配时间。视觉节拍从可信句子或关键词标记导出；缺标记时阻断，不伪造对齐。最终交付复用锁定WAV，不降级重新配音。
 - `finalize` 会按分镜顺序读取每段的编排路由（`primary_worker_path`），对 HTML/Manim 代码对应片段渲染并合成视频：先输出媒介轨道（如 `html-segments-merged.mp4`、`manim-segments-merged.mp4`），再生成总片 `outputs/<project_id>/video/segments-merged.mp4`；若有真实 wav 配音会继续生成 `final-with-audio.mp4`。
 - 若某个分镜在其路由媒介上无法得到视频片段，`finalize` 会显式报错 `missing_segment_videos:*`，不会静默跳过该段。
 - `context-pack` 默认会阻断角色非法阶段请求；需要显式放行时使用 `--allow-disallowed-stage`。
