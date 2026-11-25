@@ -157,12 +157,13 @@ def build_prompt_bundle(
         session_id=session_id,
         allow_disallowed_stage=allow_disallowed_stage,
     )
-    sections = build_default_prompt_sections(packet)
-    sections.extend(build_recipe_sections(packet, recipe))
+    # Stable, reusable rules precede paths, project metadata and human feedback.
+    sections = build_recipe_sections(packet, recipe)
     if role_id in {"planner", "coordinator", "html_worker", "svg_worker", "manim_worker", "reviewer"}:
         sections.append(section("production.visual-style", lambda:
             "统一视觉规范（覆盖草稿中的其他美术建议；内容事实不变）：\n" +
             (_REPO_ROOT / "configs/visual-style.json").read_text(encoding="utf-8")))
+    sections.extend(build_default_prompt_sections(packet))
     prompt_sections = _render_sections(sections, cache)
     return PromptBundle(
         packet=packet,

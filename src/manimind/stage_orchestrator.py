@@ -49,6 +49,42 @@ _RUNNERS: list[StageRunner] = [
 ]
 
 
+def run_all(*, plan, session_id: str, source_manifest: str) -> dict:
+    from .production_control import advance
+    return advance(plan, session_id, source_manifest)
+
+
+def rerun(*, plan, session_id: str, source_manifest: str, runner_name: str,
+          segment_id: str | None = None, shot_id: str | None = None,
+          script_only: bool = False, script_draft: str | None = None,
+          use_prepared_script: bool = False, replan_visuals: bool = False) -> dict:
+    from .production_control import load_control, state_path, status, project_lock, advance
+    from .runtime_store import _write_json
+    with project_lock(plan):
+        state = load_control(plan)
+        if state['status'] in {'waiting_for_human','complete'}:
+            return status(plan)
+        if state['status']=='running':
+            raise RuntimeError('project_execution_in_progress')
+        if runner_name=='plan':
+            action='storyboard' if replan_visuals else 'audio' if use_prepared_script else 'script'
+            if state['action']!=action:return status(plan)
+            if script_draft:
+                state['script_draft']=script_draft
+                _write_json(state_path(plan),state)
+        elif runner_name in {'dispatch','html_worker','manim_worker','svg_worker'}:
+            if state['action'] not in {'repair','batch','samples'}:return status(plan)
+            if segment_id and segment_id not in state.get('targets',[]):
+                raise ValueError('rerun_target_not_in_authorized_work')
+            if shot_id and shot_id!=state.get('shot_id'):
+                raise ValueError('rerun_shot_not_in_authorized_work')
+        elif runner_name=='review':
+            if state['action']!='final':return status(plan)
+        else:
+            raise ValueError('unknown_runner:'+runner_name)
+    return advance(plan,session_id,source_manifest)
+
+
 def _runner_by_name(name: str) -> StageRunner:
     for runner in _RUNNERS:
         if runner.name == name:
@@ -168,7 +204,7 @@ def _stage_input(
     )
 
 
-def run_all(
+def _run_unattended(
     *,
     plan: ProjectPlan,
     session_id: str,
@@ -232,7 +268,7 @@ def run_all(
     ).to_dict()
 
 
-def rerun(
+def _rerun_unattended(
     *,
     plan: ProjectPlan,
     session_id: str,

@@ -7,7 +7,7 @@ import pytest
 
 from manimind.bootstrap import build_runtime_layout
 from manimind.context_assembly import build_context_packet
-from manimind.executor import run_to_review
+from production_fixtures import run_stages_to_review as run_to_review
 from manimind.models import (
     PipelineStage,
     RuntimeLayout,
@@ -185,7 +185,10 @@ def _install_executor_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
                 {"route": "worker", "model": "stub-coordinator"},
             )
         if role_id == "reviewer":
-            assert payload["documents"]
+            assert payload['master_script']['segments']
+            assert payload['preparation_audit']['status']=='pass'
+            assert payload['visual_audits']
+            assert 'documents' not in payload and 'render_source_evidence' not in payload
             return (
                 {
                     "summary": "review draft",
@@ -305,7 +308,7 @@ def test_planner_can_skip_non_primary_worker_routes(
     plan = _build_demo_plan(tmp_path, source_file)
     _install_executor_stubs(monkeypatch)
 
-    original_call = run_to_review.__globals__["_call_json_role"]
+    from manimind.executor import _call_json_role as original_call
 
     def _planner_prefers_html(**kwargs):
         payload, meta = original_call(**kwargs)
@@ -532,7 +535,7 @@ def test_return_recommendation_blocks_even_when_evidence_is_ok(prepared_review):
 
 
 def test_script_only_stops_before_audio_and_resets_downstream(prepared_review, monkeypatch):
-    from manimind.stage_orchestrator import rerun
+    from manimind.stage_orchestrator import _rerun_unattended as rerun
     from manimind.models import TaskStatus
     from manimind import executor
 
@@ -584,7 +587,7 @@ def test_source_changes_invalidate_preproduction(prepared_review):
 def test_prepared_script_audio_never_rewrites_accepted_prose(prepared_review, monkeypatch):
     from manimind import executor
     from manimind.artifact_store import output_path_for_key
-    from manimind.stage_orchestrator import rerun
+    from manimind.stage_orchestrator import _rerun_unattended as rerun
     path = output_path_for_key(prepared_review, 'session-1', f'{prepared_review.project_id}.narration.script')
     original = path.read_bytes()
     monkeypatch.setattr(executor, '_call_json_role', lambda **kwargs: pytest.fail('accepted script must not be rewritten'))
@@ -612,7 +615,7 @@ def test_visual_replan_rejects_a_single_changed_word(prepared_review, monkeypatc
 def test_unreviewed_draft_still_requires_math_editor_and_final_audit(prepared_review, monkeypatch, tmp_path):
     from manimind import executor
     from manimind.artifact_store import output_path_for_key
-    from manimind.stage_orchestrator import rerun
+    from manimind.stage_orchestrator import _rerun_unattended as rerun
     plan = prepared_review
     script = json.loads(output_path_for_key(plan, 'session-1', f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
     draft = tmp_path/'unreviewed.json'

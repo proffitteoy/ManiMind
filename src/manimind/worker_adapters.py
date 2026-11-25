@@ -54,7 +54,7 @@ def _find_tool(primary_name: str, env_var: str) -> str | None:
 def _strip_markdown_fences(text: str) -> str:
     stripped = text.strip()
     fenced = re.search(
-        r"```(?:html|svg|xml|python)?\s*(.*?)```",
+        r"```(?:html|svg|xml|python|json)?\s*(.*?)```",
         stripped,
         flags=re.DOTALL | re.IGNORECASE,
     )
@@ -251,6 +251,9 @@ class WorkerExecutionError(RuntimeError):
 
 
 class HtmlWorkerAdapter:
+    from .execution_control import controlled_worker as _controlled_worker
+
+    @_controlled_worker
     def render(
         self,
         *,
@@ -303,6 +306,22 @@ class HtmlWorkerAdapter:
                  'attempts':max(r.metadata['attempts'] for r in results), 'visual_quality':quality, 'swiss_production':receipt})
         out_dir = out_dir / shot['shot_id']
         out_dir.mkdir(parents=True, exist_ok=True)
+        from .execution_control import current_task, digest
+        cache_path = out_dir/'shot-cache.json'
+        dependency = digest({'request':current_task()['identity'],
+            'style_files':{str(p.relative_to(SKILL)):sha(p) for p in sorted(SKILL.rglob('*')) if p.is_file()}})
+        if cache_path.exists():
+            cached = json.loads(cache_path.read_text(encoding='utf-8'))
+            if (cached.get('dependency') == dependency and all(Path(p).is_file() and sha(Path(p))==value
+                    for p,value in cached['metadata']['shot_record']['bindings'].items())):
+                return WorkerRunResult(task.owner_role,segment.id,cached['summary'],cached['artifact_files'],cached['metadata'])
+        if shared_context.get('_target_shot') and shared_context['_target_shot'] != shot['shot_id']:
+            record = shared_context.get('_existing_shots',{}).get(shot['shot_id'])
+            if not record or not all(Path(p).is_file() and sha(Path(p))==value for p,value in record['bindings'].items()):
+                raise WorkerExecutionError('unrelated_shot_changed_or_cache_missing:'+shot['shot_id'])
+            quality = json.loads(Path(record['visual_report']).read_text(encoding='utf-8'))
+            return WorkerRunResult(task.owner_role,segment.id,'Reused unchanged physical shot',list(record['bindings']),
+                {'attempts':0,'visual_quality':quality,'shot_record':record,'cache_hit':True})
         html_path = out_dir / "index.html"
 
         payload = {
@@ -313,6 +332,7 @@ class HtmlWorkerAdapter:
             "visual_master": shared_context.get('visual_master'),
             "renderer_contract": "母版已有固定cue/tws引擎与导出桥接，不能注册新timeline；只填css/markup/cue_code，保持母版和底盘。",
             "repair_feedback": shared_context.get('_html_repair'),
+            'current_source':shared_context.get('_previous_source'),
             "narrative_contract": shared_context.get("narrative_contract"),
             "audience": plan.source_bundle.audience,
             "style_refs": plan.source_bundle.style_refs,
@@ -369,7 +389,8 @@ class HtmlWorkerAdapter:
                     render_command=None,
                     render_exit_code=None,
                     duration_ms=int((time.perf_counter() - t0) * 1000),
-                    token_usage=None,
+                    token_usage=exc.metadata.get('usage'),
+                    request_metrics=exc.metadata,
                     retry_count=0,
                     failure_reason=f"worker_output_invalid:{exc}",
                 ),
@@ -395,7 +416,8 @@ class HtmlWorkerAdapter:
                 render_command=None,
                 render_exit_code=None,
                 duration_ms=int((time.perf_counter() - t0) * 1000),
-                token_usage=None,
+                token_usage=meta.get('token_usage'),
+                request_metrics=meta.get('request'),
                 retry_count=0,
                 failure_reason=None,
             ),
@@ -435,6 +457,12 @@ class HtmlWorkerAdapter:
                        'browser_report':str(browser_report.resolve()), 'visual_report':visual_quality['report_path'],
                        'bindings':{str(Path(p).resolve()):sha(Path(p)) for p in artifact_files}}
 
+        _cached_metadata = {'worker':'html','segment_id':segment.id,'title':segment.title,
+            'llm_generation':meta,'has_video':True,'attempts':attempt,'visual_quality':visual_quality,'shot_record':shot_record}
+        from .runtime_store import _write_json
+        _write_json(cache_path,{'dependency':dependency,'summary':f'HTML rendered: {segment.title}',
+                               'artifact_files':artifact_files,'metadata':_cached_metadata})
+
         return WorkerRunResult(
             worker_role=task.owner_role,
             segment_id=segment.id,
@@ -454,6 +482,9 @@ class HtmlWorkerAdapter:
 
 
 class SvgWorkerAdapter:
+    from .execution_control import controlled_worker as _controlled_worker
+
+    @_controlled_worker
     def render(
         self,
         *,
@@ -469,6 +500,7 @@ class SvgWorkerAdapter:
         svg_path = out_dir / "scene.svg"
 
         payload = {
+            'current_source':shared_context.get('_previous_source'),
             "project_id": plan.project_id,
             "project_title": plan.title,
             "visual_references": visual_reference_context(),
@@ -529,7 +561,8 @@ class SvgWorkerAdapter:
                     render_command=None,
                     render_exit_code=None,
                     duration_ms=int((time.perf_counter() - t0) * 1000),
-                    token_usage=None,
+                    token_usage=exc.metadata.get('usage'),
+                    request_metrics=exc.metadata,
                     retry_count=0,
                     failure_reason=f"worker_output_invalid:{exc}",
                 ),
@@ -555,7 +588,8 @@ class SvgWorkerAdapter:
                 render_command=None,
                 render_exit_code=None,
                 duration_ms=int((time.perf_counter() - t0) * 1000),
-                token_usage=None,
+                token_usage=meta.get('token_usage'),
+                request_metrics=meta.get('request'),
                 retry_count=0,
                 failure_reason=None,
             ),
@@ -588,11 +622,13 @@ class SvgWorkerAdapter:
 
 
 class ManimWorkerAdapter:
+    from .execution_control import controlled_worker as _controlled_worker
+
     def __init__(
         self,
         quality: str = "ql",
         timeout: int = 240,
-        max_repair_rounds: int = 3,
+        max_repair_rounds: int = 1,
     ) -> None:
         self.quality = quality
         self.timeout = timeout
@@ -618,6 +654,7 @@ class ManimWorkerAdapter:
         shared_context: dict[str, Any],
     ) -> dict[str, Any]:
         return {
+            'current_source':shared_context.get('_previous_source'),
             "project_id": plan.project_id,
             "project_title": plan.title,
             "visual_references": visual_reference_context(),
@@ -638,6 +675,7 @@ class ManimWorkerAdapter:
             "storyboard_entry": _storyboard_entry(shared_context, segment.id),
         }
 
+    @_controlled_worker
     def render(
         self,
         *,
@@ -719,7 +757,8 @@ class ManimWorkerAdapter:
                     render_command=None,
                     render_exit_code=None,
                     duration_ms=int((time.perf_counter() - t0) * 1000),
-                    token_usage=None,
+                    token_usage=exc.metadata.get('usage'),
+                    request_metrics=exc.metadata,
                     retry_count=0,
                     failure_reason=f"worker_output_invalid:{exc}",
                 ),
@@ -745,7 +784,8 @@ class ManimWorkerAdapter:
                 render_command=None,
                 render_exit_code=None,
                 duration_ms=int((time.perf_counter() - t0) * 1000),
-                token_usage=None,
+                token_usage=meta.get('token_usage'),
+                request_metrics=meta.get('request'),
                 retry_count=0,
                 failure_reason=None,
             ),
@@ -859,7 +899,8 @@ class ManimWorkerAdapter:
                         render_command=None,
                         render_exit_code=None,
                         duration_ms=int((time.perf_counter() - repair_t0) * 1000),
-                        token_usage=None,
+                        token_usage=exc.metadata.get('usage'),
+                        request_metrics=exc.metadata,
                         retry_count=attempt,
                         failure_reason=f"worker_output_invalid:{exc}",
                     ),
@@ -884,7 +925,8 @@ class ManimWorkerAdapter:
                     render_command=None,
                     render_exit_code=None,
                     duration_ms=int((time.perf_counter() - repair_t0) * 1000),
-                    token_usage=None,
+                    token_usage=last_meta.get('token_usage'),
+                    request_metrics=last_meta.get('request'),
                     retry_count=attempt,
                     failure_reason=None,
                 ),

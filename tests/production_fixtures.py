@@ -69,6 +69,17 @@ def audit_reply(candidate):
 
 def wrap_role(call):
     def wrapped(**kwargs):
+        if kwargs['recipe'].name=='audio-visual-plan':
+            import copy
+            script=copy.deepcopy(kwargs['payload']['candidate'])
+            coordinator_reply({'script_outline':script['script_outline']},script)
+            return {'script_outline':script['script_outline'],'storyboard_master':{'theme':'fixture'},
+                    'handoff_notes':{'review_focus':['fixture']},'media_choices':[
+                        {'segment_id':s['segment_id'],'renderer':'manim' if s.get('formulas') else 'html',
+                         'reason':'continuous construction' if s.get('formulas') else 'simple flow',
+                         'object_continuity':'same object'} for s in script['script_outline']]}, {'model':'fixture-visual-plan'}
+        if kwargs['recipe'].name=='visual-unit-review':
+            return unit_review_reply(kwargs['payload']),{'model':'fixture-image-reviewer'}
         if kwargs['recipe'].name == 'swiss-shot-plan':
             return shot_plan_reply(kwargs['payload']['entries']), {'model':'fixture-shot-planner'}
         if kwargs['recipe'].name == 'approved-visual-plan':
@@ -94,6 +105,8 @@ def wrap_role(call):
 def wrap_generator(call):
     def wrapped(**kwargs):
         payload=json.loads(kwargs['prompt'].split('输入载荷（JSON）：\n',1)[1])
+        if kwargs.get('images'):
+            return unit_review_reply(payload),{'model':'fixture-image-reviewer'}
         if kwargs['role_id'] == 'coordinator' and 'entries' in payload:
             return shot_plan_reply(payload['entries']), {'model':'fixture-shot-planner'}
         if kwargs['role_id'] == 'coordinator' and 'audit' in payload:
@@ -109,6 +122,24 @@ def wrap_generator(call):
             reply=final_review_reply(reply, payload)
         return reply,meta
     return wrapped
+
+
+def unit_review_reply(payload):
+    units=payload['units']
+    return {'summary':'fixture inspected supplied image parts','decision':'pending_human_confirmation',
+            'risk_notes':[],'must_check':[],'evidence_checks':[{'name':'images','status':'ok','evidence':'fixture'}],
+            'unit_checks':[{'unit_id':u['unit_id'],'status':'ok','evidence':'fixture image inspection'} for u in units],
+            'swiss_shot_checks':[{'shot_id':u['unit_id'],**{key:{'status':'ok','evidence':'fixture image inspection'}
+                for key in ('system','flatness','hierarchy','chart_match')}} for u in units if u['swiss']]}
+
+
+def run_stages_to_review(plan,session_id,source_manifest):
+    """Stage-level regression harness; public human checkpoint tests are separate."""
+    from manimind.stage_orchestrator import _run_unattended
+    result=_run_unattended(plan=plan,session_id=session_id,source_manifest=source_manifest)
+    return {'project_id':plan.project_id,'session_id':session_id,'current_stage':plan.current_stage.value,
+            'rendered_tasks':result.get('runner_results',{}).get('dispatch',{}).get('data',{}).get('rendered_tasks',[]),
+            **result.get('runner_results',{}).get('review',{}).get('data',{})}
 
 
 def write_voice(path, text, pitch=220, duration=None):
