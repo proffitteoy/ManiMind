@@ -23,6 +23,44 @@ PARTS = {'facts': '资料理解与方向', 'script': '完整讲稿', 'audio': '�
 CONTINUE = {'继续', 'c', 'continue'}
 EXIT = {'退出', 'q', 'quit', 'exit'}
 
+AUDIO_ISSUES = {'adjacent_loudness_drift':'与前块响度差超过6 dB',
+                'calibrated_loudness_drift':'安全增益匹配后仍与校准响度相差超过6 dB',
+                'adjacent_pitch_drift':'与前块音高差过大', 'adjacent_rate_drift':'与前块发声速度差过大',
+                'speaking_rate_out_of_range':'语速超出范围', 'calibrated_speaking_rate_drift':'发声速度偏离校准',
+                'long_interior_silence':'句内停顿过长', 'unstable_pitch':'音高变化异常',
+                'clipping':'音频削波', 'reference_pitch_drift':'音高偏离参考声音'}
+
+
+def _audio_diagnostic(plan, current):
+    """Read failure evidence only; opening a report never starts synthesis."""
+    ref = Path(current.get('error_ref') or '')
+    if not ref.is_file():
+        return {}
+    failure = json.loads(ref.read_text(encoding='utf-8'))
+    if failure.get('audio_diagnostic'):
+        diagnostic = failure['audio_diagnostic']
+        if diagnostic.get('log_sha256'):
+            import hashlib
+            path = Path(diagnostic.get('log_path',''))
+            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=diagnostic['log_sha256']:
+                return {'detail':'失败日志已缺失或改变，请核对会话失败记录，不能沿用旧测量。'}
+        return diagnostic
+    # Older executors discarded the cause. Recover evidence only from a local
+    # generation log predating this failure, never from a subsequent attempt.
+    if 'pocket_tts' in failure.get('detail',''):
+        from .tts import pocket_failure_details
+        folder = Path(plan.runtime_layout.output_dir)/'audio/pocket-tts'
+        logs = [p for p in folder.glob('*.generation.log') if p.stat().st_mtime_ns <= ref.stat().st_mtime_ns]
+        if logs:
+            path = max(logs,key=lambda p:p.stat().st_mtime_ns)
+            return {**pocket_failure_details(path.read_text(encoding='utf-8')), 'log_path':str(path),
+                    'historical':True}
+    return {'detail':failure.get('detail','')}
+
+
+def _audio_reason(diagnostic):
+    return '；'.join(AUDIO_ISSUES.get(issue, issue) for issue in diagnostic.get('issues', [])) or diagnostic.get('detail','请查看诊断日志')
+
 
 def _spoken_key(text):
     return ''.join(c for c in unicodedata.normalize('NFKC', text)
@@ -117,7 +155,6 @@ def _pending_script(plan, current):
     return {}, {}
 
 
-
 def review_page(plan, current):
     """Disposable local reader; no execution controls, scripts or external assets."""
     checkpoint = current['action'] if current.get('status')=='blocked' else current.get('checkpoint', current['action'])
@@ -164,7 +201,21 @@ def review_page(plan, current):
                 for shot in payload.get('swiss_shots', []):
                     if shot['segment_id'] == sid:
                         body.append(f'<p>镜头 {esc(shot["shot_id"])}：{esc(shot.get("title", ""))}</p>')
-    if checkpoint == 'audio':
+    if checkpoint == 'audio' and current.get('status') == 'blocked':
+        diagnostic = _audio_diagnostic(plan,current)
+        body.append('<h2>配音未完成，不能批准</h2><p>'+esc(_audio_reason(diagnostic))+'</p>')
+        if diagnostic.get('text'):
+            body.append('<p><strong>失败的配音块：</strong>'+esc(diagnostic['text'])+'</p>')
+        if diagnostic.get('segment_id'):
+            body.append('<p>段落：'+esc(diagnostic['segment_id'])+'</p>')
+        if isinstance(diagnostic.get('chunk_index'),int):
+            body.append(f'<p>本段第{diagnostic["chunk_index"]+1}个配音块</p>')
+        pair = diagnostic.get('quality',{}).get('previous_delivery_check',{})
+        if pair.get('loudness_db') is not None:
+            body.append(f'<p>最后候选与前块响度相差 {pair["loudness_db"]:.2f} dB（上限 6 dB）。</p>')
+        link(diagnostic.get('log_path'), '打开候选测量与完整失败日志')
+        body.append('<p>资料与讲稿的批准保留。修复后重开终端再继续；这里不会启动配音或调用模型。</p>')
+    elif checkpoint == 'audio':
         body.append('<p>请完整试听，检查发音、句间连贯、音色及语调；核对下列实测范围。输入“继续”即确认这些内容。范围来自实际TTS块，不声称词级对齐。</p>')
         audio = current.get('audio_master')
         if audio:
@@ -314,11 +365,18 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 print('最终成片已批准；输入“继续”导出正式交付。')
             else:
                 print(('这一部分未完成，已停下。' if current['status']=='blocked' else '准备开始：')+PARTS.get(current['action'], current['action']))
-                if current['status']=='blocked' and current['action']=='script':
+                if current['status']=='blocked' and current['action'] in {'script','audio'}:
                     page = review_page(plan,current)
                     signature = page.read_bytes()
                     if signature != shown:
-                        print(f'讲稿审核退回，草稿和具体修改意见：{page}')
+                        if current['action']=='audio':
+                            diagnostic = _audio_diagnostic(plan,current)
+                            print('配音停止原因：'+_audio_reason(diagnostic))
+                            if diagnostic.get('text'):
+                                print('目标句：'+diagnostic['text'])
+                            print(f'本地失败说明：{page}')
+                        else:
+                            print(f'讲稿审核退回，草稿和具体修改意见：{page}')
                         try:
                             open_file(str(page))
                         except OSError:

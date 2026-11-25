@@ -47,7 +47,7 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
     import numpy as np
     sys.path.insert(0,model_dir)
     import demo
-    from .audio_quality import SPEECH_POLICY, inspect_wav, compare_delivery
+    from .audio_quality import SPEECH_POLICY, inspect_wav, compare_delivery, match_wav_level
     from .production_quality import text_units
     model = demo.load()
     text = demo.normalize_tn(Path(text_file).read_text(encoding='utf-8')).replace('\n','').replace('\r','').replace('\t','')
@@ -64,12 +64,16 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
         if prompt != reference:
             Path(prompt).unlink(missing_ok=True)
     calibration=Path(os.environ.get('MANIMIND_POCKET_CALIBRATION_AUDIO') or reference)
+    target_level = inspect_wav(calibration)['active_rms_dbfs']
+    if target_level is None:
+        raise RuntimeError('pocket_calibration_loudness_unmeasurable')
     audio_parts, records = [], []
     temporary = Path(output).with_suffix('.chunk.wav')
     cache_root = os.environ.get('MANIMIND_POCKET_CHUNK_CACHE_DIR')
     cache_key = os.environ.get('MANIMIND_POCKET_CHUNK_CACHE_KEY','')
     attempts = int(os.environ.get('MANIMIND_POCKET_ATTEMPTS','6'))
     formula_phrases = json.loads(os.environ.get('MANIMIND_POCKET_FORMULA_PHRASES', '[]'))
+    attempted = {(row['text'], row['seed']) for row in json.loads(os.environ.get('MANIMIND_POCKET_SKIP_TAKES', '[]'))}
     try:
         for index,piece in enumerate(pieces):
             accepted = False
@@ -93,6 +97,9 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
                 # index must not choose a different delivery or invalidate a
                 # text-keyed chunk cache. Explicit revisions still get a new take.
                 seed = 1729 + int(os.environ.get('MANIMIND_POCKET_GENERATION_REVISION','0'))*100003 + attempt
+                if (piece, seed) in attempted:
+                    print(json.dumps({'chunk':index,'text':piece,'seed':seed,'skipped':True},ensure_ascii=False),flush=True)
+                    continue
                 torch.manual_seed(seed)
                 generations+=1
                 signal = model.generate_audio(state,piece,copy_state=True).detach().cpu().numpy().squeeze()
@@ -111,6 +118,18 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
                 if interior > 1.2:
                     check['issues'].append('long_interior_silence')
                     check['status'] = 'block'
+                # Volume is a deterministic local repair, not a reason to
+                # purchase another take. Never use gain to conceal clipping,
+                # pitch/rate defects or excessive silence in the raw signal.
+                if check['status'] == 'pass':
+                    level = match_wav_level(temporary, target_level)
+                    check = inspect_wav(temporary,piece,reference=calibration,speech_kind=kind,
+                                        formula_units=formula_units)
+                    check.update(formula_units=formula_units, level_match=level)
+                    signal, _ = sf.read(temporary,dtype='float32')
+                    if abs(check['active_rms_dbfs']-target_level)>SPEECH_POLICY['max_adjacent_loudness_db']:
+                        check['issues'].append('calibrated_loudness_drift')
+                        check['status']='block'
                 if records:
                     pair=compare_delivery(records[-1]['quality'],check)
                     check['previous_delivery_check']=pair
@@ -132,6 +151,7 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
                 accepted = True
                 break
             if not accepted:
+                print(json.dumps({'chunk':index,'text':piece,'failure':'pocket_chunk_quality_failed'},ensure_ascii=False),flush=True)
                 raise RuntimeError(f'pocket_chunk_quality_failed:{index}')
         rates = [r['quality']['normalized_articulation_rate'] for r in records]
         if max(rates)/min(rates)>SPEECH_POLICY['max_rate_ratio']:

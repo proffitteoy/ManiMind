@@ -1006,9 +1006,13 @@ def _synthesize_and_build_timing(
                 result_path = adapter.synthesize(job)
             duration = _get_audio_duration(Path(result_path))
         except Exception as exc:
-            if tts_provider.strip().lower() in {"remote_speech", "elevenlabs", "pocket_tts"}:
-                label = "pocket_tts_failed" if tts_provider.strip().lower() == "pocket_tts" else "remote_tts_failed"
-                raise RuntimeError(f"{label}:{type(exc).__name__}") from exc
+            if tts_provider.strip().lower() == 'pocket_tts':
+                failure = RuntimeError(f'pocket_tts_failed:{seg_id}:{exc}')
+                failure.audio_diagnostic = {'detail':str(exc)[:2000], **getattr(exc,'audio_diagnostic',{}),
+                                            'segment_id':seg_id, 'provider':'pocket_tts'}
+                raise failure from exc
+            if tts_provider.strip().lower() in {"remote_speech", "elevenlabs"}:
+                raise RuntimeError(f"remote_tts_failed:{type(exc).__name__}") from exc
             raise RuntimeError(f"tts_failed:{seg_id}:{type(exc).__name__}") from exc
 
         segments_timing[seg_id] = {

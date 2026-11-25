@@ -693,7 +693,8 @@ def advance(plan, session_id: str, source_manifest: str) -> dict:
         except BaseException as exc:
             from .bootstrap import sanitize_identifier
             path=Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'failures'/f'{digest([now(),str(exc)])[:20]}.json'
-            _write_json(path,{'exception':type(exc).__name__,'detail':str(exc),'work':state.get('active_work')})
+            _write_json(path,{'exception':type(exc).__name__,'detail':str(exc),'work':state.get('active_work'),
+                             **({'audio_diagnostic':exc.audio_diagnostic} if hasattr(exc,'audio_diagnostic') else {})})
             state.update(status='blocked',error=type(exc).__name__+':'+str(exc).split(':',1)[0][:120],
                          error_ref=str(path),active_work=None)
             _write_json(state_path(plan),state)

@@ -18,6 +18,34 @@ SPEECH_POLICY = {"version": 3, "min_units_per_second": 2.5,
                  'max_adjacent_pitch_semitones':6.0,'max_adjacent_loudness_db':6.0,
                  'max_adjacent_rate_ratio':1.4}
 
+LEVEL_MATCH_POLICY = {'version': 1, 'max_gain_db': 12.0, 'peak_ceiling_dbfs': -1.0}
+
+
+def match_wav_level(path: Path, target_dbfs: float) -> dict:
+    """Apply one bounded gain to PCM; retain duration, pitch and intonation."""
+    import numpy as np
+    before = inspect_wav(path)
+    if before['clipped_fraction'] > SPEECH_POLICY['max_clipped_fraction']:
+        raise ValueError('level_match_cannot_repair_clipping')
+    measured = before['active_rms_dbfs']
+    if measured is None or not math.isfinite(target_dbfs):
+        raise ValueError('level_match_unmeasurable')
+    with wave.open(str(path), 'rb') as stream:
+        params = stream.getparams()
+        values = np.frombuffer(stream.readframes(params.nframes), dtype='<i2').astype(float)
+    peak = float(np.max(np.abs(values)))/32768
+    requested = target_dbfs - measured
+    headroom = LEVEL_MATCH_POLICY['peak_ceiling_dbfs'] - 20*math.log10(max(1e-12, peak))
+    gain = min(LEVEL_MATCH_POLICY['max_gain_db'], max(-LEVEL_MATCH_POLICY['max_gain_db'], requested), headroom)
+    adjusted = np.rint(values * 10**(gain/20)).astype('<i2')
+    with wave.open(str(path), 'wb') as stream:
+        stream.setparams(params)
+        stream.writeframes(adjusted.tobytes())
+    return {'policy': dict(LEVEL_MATCH_POLICY), 'source_wav_sha256': before['wav_sha256'],
+            'source_active_rms_dbfs': measured, 'target_dbfs': target_dbfs,
+            'requested_gain_db': requested, 'applied_gain_db': gain,
+            'limited': abs(gain-requested) > .01}
+
 
 def compare_delivery(left: dict, right: dict) -> dict:
     """Detect register jumps; never flatten Mandarin tones or alter samples."""
