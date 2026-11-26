@@ -9,14 +9,17 @@ import wave
 
 from .production_quality import PRODUCTION_VERSION, text_units
 
-# Conservative initial operating limits, not perceptual quality scores.
-# One profile applies to every take/chunk in a production.
-SPEECH_POLICY = {"version": 3, "min_units_per_second": 2.5,
+# Signal/voice limits are gates; pace bands are observations, not timing targets.
+# Video timing follows measured samples, including natural pauses.
+SPEECH_POLICY = {"version": 4, "rate_control": "observe_only", "min_units_per_second": 2.5,
                  "max_units_per_second": 6.5, "max_rate_ratio": 1.6,
                  "max_pitch_window_ratio": 1.75, "min_reference_pitch_ratio": .65,
                  "max_reference_pitch_ratio": 1.5, "max_clipped_fraction": .001,
                  'max_adjacent_pitch_semitones':6.0,'max_adjacent_loudness_db':6.0,
-                 'max_adjacent_rate_ratio':1.4}
+                 'max_adjacent_rate_ratio':1.4,
+                 'pause_warning_seconds':1.2, 'max_generation_silence_seconds':5.0,
+                 'max_edge_silence_seconds':2.0,
+                 'clause_tail_pause_seconds':.2, 'sentence_tail_pause_seconds':.45}
 
 LEVEL_MATCH_POLICY = {'version': 1, 'max_gain_db': 12.0, 'peak_ceiling_dbfs': -1.0}
 
@@ -49,7 +52,7 @@ def match_wav_level(path: Path, target_dbfs: float) -> dict:
 
 def compare_delivery(left: dict, right: dict) -> dict:
     """Detect register jumps; never flatten Mandarin tones or alter samples."""
-    issues,metrics=[],{}
+    issues,metrics,observations=[],{},[]
     first,second=left.get('pitch_median_hz'),right.get('pitch_median_hz')
     if first and second:
         metrics['pitch_semitones']=abs(12*math.log2(second/first))
@@ -64,8 +67,9 @@ def compare_delivery(left: dict, right: dict) -> dict:
     if first and second:
         metrics['rate_ratio']=max(first,second)/min(first,second)
         if metrics['rate_ratio']>SPEECH_POLICY['max_adjacent_rate_ratio']:
-            issues.append('adjacent_rate_drift')
-    return {'status':'block' if issues else 'ok' if metrics else 'unknown','issues':issues,**metrics}
+            observations.append('adjacent_rate_variation')
+    return {'status':'block' if issues else 'ok' if metrics else 'unknown','issues':issues,
+            'observations':observations,**metrics}
 
 
 def inspect_wav(path: Path, text: str = "", *, reference: Path | None = None, chunks: list[dict] | None = None,
@@ -86,17 +90,30 @@ def inspect_wav(path: Path, text: str = "", *, reference: Path | None = None, ch
     step = max(1, sr//8000)
     signal, hz = values[::step], sr/step
     frame_size, hop = int(.05*hz), int(.05*hz)
+    spans=[(0,signal)]
+    if chunks:
+        cursor,local_spans=0,[]
+        for chunk in chunks:
+            count=chunk.get('sample_count',round(chunk['duration_seconds']*sr))
+            if type(count) is not int or count<=0 or cursor+count>len(values)+len(chunks):
+                break
+            local_spans.append((cursor/sr,values[cursor:min(len(values),cursor+count):step]))
+            cursor+=count
+        else:
+            if abs(cursor-len(values))<=len(chunks):
+                spans=local_spans
     pitches, pitch_windows = [], {}
     pitch_track,active_track=[],[]
     voiced_frames = 0
     active_seconds = 0.0
-    for offset in range(0, len(signal)-frame_size+1, hop):
-        frame = signal[offset:offset+frame_size].copy()
+    frames=((start+(offset+frame_size/2)/hz,signal[offset:offset+frame_size].copy())
+            for start,signal in spans for offset in range(0,len(signal)-frame_size+1,hop))
+    for moment,frame in frames:
         rms = float(np.sqrt(np.mean(frame**2)))
         if rms < .008:
             continue
         active_seconds += .05
-        active_track.append(((offset+frame_size/2)/hz,rms))
+        active_track.append((moment,rms))
         frame -= np.mean(frame)
         # Normalized autocorrelation with an overlap-energy denominator.
         size = 1 << (2*frame_size-1).bit_length()
@@ -116,8 +133,8 @@ def inspect_wav(path: Path, text: str = "", *, reference: Path | None = None, ch
         chosen = next(i for i in local if corr[i] >= max(.65, .92*best))
         pitch = float(hz/lags[chosen])
         pitches.append(pitch)
-        pitch_track.append(((offset+frame_size/2)/hz,pitch))
-        pitch_windows.setdefault(int(offset/hz), []).append(pitch)
+        pitch_track.append((moment,pitch))
+        pitch_windows.setdefault(int(moment-.025), []).append(pitch)
         voiced_frames += 1
     windows = [float(np.median(p)) for p in pitch_windows.values() if len(p)>=3]
     median_pitch = float(np.median(pitches)) if pitches else None
@@ -148,17 +165,13 @@ def inspect_wav(path: Path, text: str = "", *, reference: Path | None = None, ch
     rate_ratio = max(articulation_rates)/min(articulation_rates) if articulation_rates and min(articulation_rates)>0 else None
     spoken_units = sum(text_units(c['text']) for c in chunks) if chunks else text_units(text)
     articulation_rate = spoken_units/active_seconds if active_seconds > 0 else None
-    target_scale = .8 if speech_kind == 'formula_list' else 1.0
+    target_scale = 1.0
     if formula_units is not None:
         if not 0 <= formula_units <= spoken_units:
             raise ValueError('invalid_formula_units')
-        # A short equation embedded in prose must not slow the target for the
-        # entire sentence. Weight only the explicit pronunciation expansion.
-        target_scale = 1.0 - .2*formula_units/spoken_units if spoken_units else 1.0
-    normalized_units = sum(text_units(c['text'])/c.get('quality',{}).get('target_rate_scale',1.0)
-                           for c in chunks) if chunks else spoken_units/target_scale
+    normalized_units = spoken_units
     normalized_rate = normalized_units/active_seconds if active_seconds > 0 else None
-    issues = []
+    issues, observations = [], []
     if float(np.sqrt(np.mean(values**2))) < .001:
         issues.append('silent_audio')
     if clipped > SPEECH_POLICY['max_clipped_fraction']:
@@ -173,11 +186,11 @@ def inspect_wav(path: Path, text: str = "", *, reference: Path | None = None, ch
         elif not SPEECH_POLICY['min_reference_pitch_ratio'] <= median_pitch/reference_pitch <= SPEECH_POLICY['max_reference_pitch_ratio']:
             issues.append('reference_pitch_drift')
     if rates and (min(rates)<SPEECH_POLICY['min_units_per_second'] or max(rates)>SPEECH_POLICY['max_units_per_second']):
-        issues.append('speaking_rate_out_of_range')
+        observations.append('speaking_rate_out_of_range')
     if reference_articulation_rate and normalized_rate and not .8*reference_articulation_rate <= normalized_rate <= 1.2*reference_articulation_rate:
-        issues.append('calibrated_speaking_rate_drift')
+        observations.append('calibrated_speaking_rate_drift')
     if rate_ratio is not None and rate_ratio>SPEECH_POLICY['max_rate_ratio']:
-        issues.append('unstable_speaking_rate')
+        observations.append('unstable_speaking_rate')
     active_rms_dbfs=20*math.log10(max(1e-12,float(np.sqrt(np.mean([r*r for _,r in active_track]))))) if active_track else None
     delivery_units=[]
     if chunks:
@@ -189,9 +202,7 @@ def inspect_wav(path: Path, text: str = "", *, reference: Path | None = None, ch
             start,end=cursor/sr,min(len(values),cursor+size)/sr
             local_pitch=[pitch for t,pitch in pitch_track if start<=t<end]
             local_rms=[r for t,r in active_track if start<=t<end]
-            scale=chunk.get('quality',{}).get('target_rate_scale',1.0)
-            if type(scale) not in (int,float) or not math.isfinite(scale) or not 0<scale<=1:
-                issues.append('chunk_target_scale_invalid');break
+            scale=1.0
             if not local_pitch or not local_rms:
                 issues.append('chunk_voice_unmeasurable')
             delivery_units.append({'chunk_index':index,'start_seconds':start,'end_seconds':end,
@@ -203,8 +214,10 @@ def inspect_wav(path: Path, text: str = "", *, reference: Path | None = None, ch
             issues.append('chunk_sample_coverage_mismatch')
     adjacent=[{'from_chunk':a['chunk_index'],'to_chunk':b['chunk_index'],**compare_delivery(a,b)}
               for a,b in zip(delivery_units,delivery_units[1:])]
+    observations=list(dict.fromkeys([*observations,*(item for pair in adjacent for item in pair['observations'])]))
     issues=list(dict.fromkeys([*issues,*(issue for pair in adjacent for issue in pair['issues'])]))
     return {"version":PRODUCTION_VERSION,"status":"block" if issues else "pass","issues":issues,
+            'observations':observations,
             "wav_sha256":hashlib.sha256(path.read_bytes()).hexdigest(),"duration_seconds":duration,
             "active_seconds":round(active_seconds,3),"clipped_fraction":clipped,
             "pitch_median_hz":median_pitch,"pitch_window_ratio":pitch_ratio,
@@ -253,13 +266,14 @@ def check_production_audio(segments: dict[str, dict], outline: list[dict], *, re
     adjacent=[{'from_segment':a['segment_id'],'to_segment':b['segment_id'],
                'from_chunk':a.get('chunk_index'),'to_chunk':b.get('chunk_index'),**compare_delivery(a,b)}
               for a,b in zip(sequence,sequence[1:])]
-    issues = []
+    issues, observations = [], []
     voices={r['voice_identity'] for r in reports.values() if r['voice_identity']}
     if len(voices)>1:
         issues.append('mixed_voice_identity')
     issues.extend(sorted({issue for pair in adjacent for issue in pair['issues']}))
+    observations.extend(sorted({item for pair in adjacent for item in pair['observations']}))
     if rates and max(rates)/min(rates)>SPEECH_POLICY['max_rate_ratio']:
-        issues.append('cross_segment_rate_drift')
+        observations.append('cross_segment_rate_drift')
     if pitches and max(pitches)/min(pitches)>SPEECH_POLICY['max_reference_pitch_ratio']:
         issues.append('cross_segment_pitch_drift')
     # Inspect the complete physical waveform too; per-segment means can conceal
@@ -293,7 +307,146 @@ def check_production_audio(segments: dict[str, dict], outline: list[dict], *, re
         master['path']=str(master_path)
         issues.extend('master_'+issue for issue in master['issues'])
     return {'version':PRODUCTION_VERSION,'status':'pass' if reports and not issues and all(r['status']=='pass' for r in reports.values()) else 'block',
-            'segments':reports,'master':master,'issues':issues,'adjacent_checks':adjacent,'policy':dict(SPEECH_POLICY),
+            'segments':reports,'master':master,'issues':issues,'observations':observations,
+            'adjacent_checks':adjacent,'policy':dict(SPEECH_POLICY),
             'voice_identity_known_segments':sum(r['voice_identity'] is not None for r in reports.values()),
             'listening_required':['pronunciation','sentence_flow','voice_consistency','prosody'],
             'human_listening':'pending'}
+
+
+COMPLETE_TAKE_POLICY = {'version':1,'max_prose_units_per_second':6.0,
+    'max_formula_units_per_second':5.0,'max_adjacent_loudness_lu':3.0,
+    'max_true_peak_dbtp':-1.0,'formula_pause_warning_seconds':1.2}
+
+
+def measure_loudness(path: Path, start: float = 0, end: float | None = None) -> dict:
+    """Use FFmpeg's EBU R128/true-peak measurement; never rewrite the waveform."""
+    import os, re, shutil, subprocess
+    ffmpeg=os.environ.get('MANIMIND_FFMPEG_PATH') or shutil.which('ffmpeg')
+    if not ffmpeg:raise RuntimeError('audio_loudness_ffmpeg_required')
+    command=[ffmpeg,'-hide_banner','-nostdin','-ss',str(start)]
+    if end is not None:command+=['-t',str(end-start)]
+    command+=['-i',str(path),'-af','loudnorm=I=-18:TP=-1:LRA=11:print_format=json','-f','null','-']
+    result=subprocess.run(command,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=120)
+    records=re.findall(r'\{\s*"input_i".*?\}',result.stderr,re.S)
+    if result.returncode or not records:raise RuntimeError('audio_loudness_measurement_failed')
+    measured=json.loads(records[-1])
+    if not all(math.isfinite(float(measured[key])) for key in ('input_i','input_tp')):
+        raise RuntimeError('audio_loudness_measurement_unmeasurable')
+    return {'integrated_lufs':float(measured['input_i']),'true_peak_dbtp':float(measured['input_tp'])}
+
+
+def check_complete_take(path: Path, spoken: str, *, transcript: dict | None = None,
+                        formula_readings: list[str] | None = None, log_path: Path | None = None) -> dict:
+    """Check actual ASR words and local signal evidence after one complete take."""
+    import os, re, tempfile, unicodedata
+    from difflib import SequenceMatcher
+    from .execution_control import run_logged_process
+    sha=hashlib.sha256(path.read_bytes()).hexdigest()
+    with wave.open(str(path),'rb') as stream:
+        rate=stream.getframerate(); duration=stream.getnframes()/rate
+        pcm=stream.readframes(stream.getnframes())
+    if transcript is None:
+        raw=os.environ.get('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','')
+        if not raw:raise RuntimeError('complete_audio_actual_transcript_required')
+        command=json.loads(raw)
+        if (not isinstance(command,list) or not command or any(not isinstance(a,str) for a in command)
+                or not any('{audio}' in a for a in command) or not any('{output}' in a for a in command)):
+            raise ValueError('invalid_audio_transcript_command')
+        # The command analyses the completed waveform; TTS alignment is not ASR.
+        with tempfile.TemporaryDirectory(prefix='asr-',dir=path.parent) as folder:
+            output=Path(folder)/'transcript.json'
+            result=run_logged_process([a.replace('{audio}',str(path.resolve())).replace('{output}',str(output)) for a in command],
+                log_path=log_path,timeout=3600)
+            if result.returncode or not output.is_file():raise RuntimeError('complete_audio_transcription_failed')
+            transcript=json.loads(output.read_text(encoding='utf-8'))
+    words=transcript.get('words',[])
+    if transcript.get('source')!='asr' or transcript.get('wav_sha256')!=sha or not isinstance(words,list) or not words:
+        raise ValueError('complete_audio_actual_transcript_mismatch')
+    previous=0
+    for word in words:
+        if not isinstance(word,dict):raise ValueError('complete_audio_word_time_invalid')
+        a,b=word.get('start_seconds'),word.get('end_seconds')
+        if (not isinstance(word.get('text'),str) or not word['text'].strip()
+                or any(type(t) not in (int,float) or not math.isfinite(t) for t in (a,b))
+                or a<previous-1/rate or b<=a or b>duration+1/rate):
+            raise ValueError('complete_audio_word_time_invalid')
+        previous=b
+    def key(text):
+        return ''.join(c for c in unicodedata.normalize('NFKC',text) if c.isalnum())
+    actual='';anchors=[]
+    for word in words:
+        normalized=key(word['text']);actual+=normalized;anchors.extend([word]*len(normalized))
+    expected=key(spoken)
+    if not actual or not expected:raise ValueError('complete_audio_transcript_empty')
+    issues=[];findings=[]
+    def finding(code,first,last,**evidence):
+        issues.append(code);findings.append({'issue':code,'start_seconds':first,'end_seconds':last,**evidence})
+    # A tandem ASR phrase is only a suspicion. Never classify a homophone's
+    # chosen Chinese spelling as an audible pronunciation error.
+    for match in re.finditer(r'([\u3400-\u9fff]{2,12}?)\1+',actual):
+        phrase=match[1];count=len(match[0])//len(phrase)
+        if len(match[0])>=6 and match[0] not in expected:
+            finding('suspected_speech_repetition',anchors[match.start()]['start_seconds'],anchors[match.end()-1]['end_seconds'],
+                text=phrase,repetitions=count,evidence='ASR tandem repetition absent from submitted speech; listening confirmation required')
+    matcher=SequenceMatcher(None,expected,actual,autojunk=False)
+    if sum(block.size for block in matcher.get_matching_blocks())/len(expected)<.75:
+        finding('transcript_coverage_unreliable',0,duration,evidence='ASR does not reliably cover submitted speech; not a verdict on pronunciation')
+    for tag,a,b,c,d in matcher.get_opcodes():
+        if tag=='delete' and b-a>=4:
+            finding('suspected_speech_omission',anchors[c-1]['end_seconds'] if c else 0,
+                anchors[c]['start_seconds'] if c<len(anchors) else duration,
+                expected_text=expected[a:b],evidence='ASR gap against submitted speech; may be recognition omission, verify the waveform')
+    index=0
+    while index<len(words):
+        stop=index+1
+        while stop<len(words) and words[stop-1]['end_seconds']-words[index]['start_seconds']<3:
+            stop+=1
+        first,last=words[index]['start_seconds'],words[stop-1]['end_seconds']
+        if 3<=last-first<=5:
+            pace=sum(text_units(w['text']) for w in words[index:stop])/(last-first)
+            if pace>COMPLETE_TAKE_POLICY['max_prose_units_per_second']:
+                finding('dense_explanation_pace',first,last,units_per_second=pace)
+        index+=max(1,(stop-index)//2)
+    for reading in formula_readings or []:
+        phrase=key(reading)
+        if len(phrase)<4:continue
+        for match in re.finditer(re.escape(phrase),actual):
+            local=anchors[match.start():match.end()];first,last=local[0]['start_seconds'],local[-1]['end_seconds']
+            if len(phrase)/(last-first)>COMPLETE_TAKE_POLICY['max_formula_units_per_second']:
+                finding('dense_formula_pace',first,last,reading=reading)
+            if any(b['start_seconds']-a['end_seconds']>COMPLETE_TAKE_POLICY['formula_pause_warning_seconds'] for a,b in zip(local,local[1:])):
+                finding('fragmented_formula_speech',first,last,reading=reading)
+    blocks=[];first=0
+    for index,word in enumerate(words):
+        boundary=index==len(words)-1 or words[index+1]['start_seconds']-word['end_seconds']>=.12 or bool(re.search(r'[。！？!?]$',word['text']))
+        if boundary:
+            a,b=words[first]['start_seconds'],word['end_seconds']
+            if b-a>=1.5:
+                blocks.append({'start_seconds':a,'end_seconds':b,**measure_loudness(path,a,b)})
+            first=index+1
+    for a,b in zip(blocks,blocks[1:]):
+        if a['integrated_lufs']>-70 and b['integrated_lufs']>-70:
+            delta=abs(a['integrated_lufs']-b['integrated_lufs'])
+            if delta>COMPLETE_TAKE_POLICY['max_adjacent_loudness_lu']:
+                finding('local_loudness_jump',a['start_seconds'],b['end_seconds'],difference_lu=delta,left=a,right=b)
+    level=measure_loudness(path)
+    if level['true_peak_dbtp']>COMPLETE_TAKE_POLICY['max_true_peak_dbtp']:
+        finding('insufficient_true_peak_headroom',0,duration,**level)
+    import numpy as np
+    samples=np.frombuffer(pcm,dtype='<i2')
+    constant=np.flatnonzero(np.diff(samples)!=0)
+    starts=np.r_[0,constant+1];ends=np.r_[constant+1,len(samples)]
+    mask=(ends-starts>=max(4,round(.0002*rate))) & (np.abs(samples[starts].astype(np.int32))>=.2*32768)
+    flat=list(zip(starts[mask]/rate,ends[mask]/rate))
+    for index,(a,b) in enumerate(flat):
+        if index+2<len(flat) and flat[index+2][0]-a<=.1:
+            finding('flat_top_waveform_suspect',a,flat[index+2][1],evidence='Repeated fixed-level plateaus; not a claim of audible noise')
+            break
+    pauses=[{'start_seconds':a['end_seconds'],'end_seconds':b['start_seconds'],
+             'note':'contextual pause; not automatically removed'} for a,b in zip(words,words[1:]) if b['start_seconds']-a['end_seconds']>=1.2]
+    return {'status':'block' if issues else 'pass','issues':list(dict.fromkeys(issues)),'findings':findings,
+        'wav_sha256':sha,'spoken_text_sha256':hashlib.sha256(spoken.encode()).hexdigest(),
+        'policy':dict(COMPLETE_TAKE_POLICY),'loudness':level,'local_loudness':blocks,'pauses':pauses,
+        'transcript':transcript,'human_listening':'pending',
+        'limitation':'ASR repetition/omission suspects are not listening confirmation; homophone spelling is not a pronunciation verdict.'}

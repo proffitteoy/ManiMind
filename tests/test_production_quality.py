@@ -18,6 +18,128 @@ def candidate():
     return {'segments':reply['script_outline'],'narrative_contract':reply['narrative_contract']}
 
 
+def test_segmented_waveforms_cannot_be_reused_as_complete_narration(tmp_path):
+    from types import SimpleNamespace
+    from manimind.production_quality import require_audio_timing
+    (tmp_path/'timing_manifest.json').write_text(json.dumps({'segments':{},'audio_quality':{'status':'pass'}}),encoding='utf-8')
+    plan=SimpleNamespace(runtime_layout=SimpleNamespace(project_context_dir=str(tmp_path)))
+    with pytest.raises(ValueError,match='complete_narration_required'):
+        require_audio_timing(plan,{'script_outline':[]})
+
+
+def _take_transcript(tmp_path,text,step=.25):
+    import hashlib
+    path=Path(write_voice(tmp_path/'whole.wav',text,duration=max(4,len(text)*step)))
+    return path,{'source':'asr','wav_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
+        'words':[{'text':char,'start_seconds':i*step,'end_seconds':(i+1)*step} for i,char in enumerate(text)]}
+
+
+def test_complete_take_detects_asr_repetition_without_treating_homophones_as_wrong_pronunciation(tmp_path,monkeypatch):
+    from manimind.audio_quality import check_complete_take
+    monkeypatch.setattr('manimind.audio_quality.measure_loudness',lambda *a,**k:{'integrated_lufs':-18.,'true_peak_dbtp':-3.})
+    spoken='我们看几何对象，现在解释恩大于等于迪减一乘陶。'
+    actual=spoken.replace('几何','几盒').replace('等于','等于等于等于')
+    path,transcript=_take_transcript(tmp_path,actual)
+    before=path.read_bytes()
+    report=check_complete_take(path,spoken,transcript=transcript)
+    repeat=next(item for item in report['findings'] if item['issue']=='suspected_speech_repetition')
+    # A periodic sequence can start one character before the lexical boundary.
+    assert repeat['text'] in {'等于','于等'} and repeat['repetitions']==3 and repeat['end_seconds']>repeat['start_seconds']
+    assert 'pronunciation_error' not in report['issues'] and path.read_bytes()==before
+    assert report['human_listening']=='pending'
+
+
+def test_complete_take_measures_local_lufs_and_true_peak_without_applying_gain(tmp_path,monkeypatch):
+    from manimind.audio_quality import check_complete_take
+    path,transcript=_take_transcript(tmp_path,'我们先从一个问题开始。然后继续解释声音的形状。')
+    def measure(path,start=0,end=None):
+        return {'integrated_lufs':-22. if start>1 else -18.,'true_peak_dbtp':-.2 if end is None else -3.}
+    monkeypatch.setattr('manimind.audio_quality.measure_loudness',measure)
+    before=path.read_bytes();report=check_complete_take(path,''.join(w['text'] for w in transcript['words']),transcript=transcript)
+    assert {'local_loudness_jump','insufficient_true_peak_headroom'}<=set(report['issues'])
+    assert next(f for f in report['findings'] if f['issue']=='local_loudness_jump')['difference_lu']==4
+    assert path.read_bytes()==before
+
+
+def test_complete_take_detects_local_rush_instead_of_changing_playback_speed(tmp_path,monkeypatch):
+    from manimind.audio_quality import check_complete_take
+    monkeypatch.setattr('manimind.audio_quality.measure_loudness',lambda *a,**k:{'integrated_lufs':-18.,'true_peak_dbtp':-3.})
+    text='声音在空气里是压力随时间变化的波形，我们能不能像看几何对象那样看见声音的形状。'
+    path,transcript=_take_transcript(tmp_path,text,step=.14)
+    report=check_complete_take(path,text,transcript=transcript)
+    assert 'dense_explanation_pace' in report['issues']
+
+
+def test_tts_alignment_is_not_accepted_as_an_actual_audio_transcript(tmp_path):
+    from manimind.audio_quality import check_complete_take
+    path,transcript=_take_transcript(tmp_path,'声音有形状。')
+    transcript['source']='provider_alignment'
+    with pytest.raises(ValueError,match='actual_transcript_mismatch'):
+        check_complete_take(path,'声音有形状。',transcript=transcript)
+
+
+def test_real_ffmpeg_measures_two_local_levels_without_modifying_audio(tmp_path,monkeypatch):
+    import numpy as np
+    import wave
+    from manimind.audio_quality import measure_loudness
+    ffmpeg=Path('D:/ffmpeg/bin/ffmpeg.exe')
+    if not ffmpeg.is_file():pytest.skip('local FFmpeg unavailable')
+    monkeypatch.setenv('MANIMIND_FFMPEG_PATH',str(ffmpeg))
+    rate=24000;t=np.arange(rate*8)/rate
+    values=np.sin(2*np.pi*220*t)*np.where(t<4,.18,.06)
+    path=tmp_path/'levels.wav'
+    with wave.open(str(path),'wb') as audio:
+        audio.setnchannels(1);audio.setsampwidth(2);audio.setframerate(rate)
+        audio.writeframes(np.rint(values*32768).astype('<i2').tobytes())
+    before=path.read_bytes()
+    first=measure_loudness(path,0,3);second=measure_loudness(path,4,7)
+    assert first['integrated_lufs']-second['integrated_lufs']==pytest.approx(20*np.log10(3),abs=.15)
+    assert first['true_peak_dbtp']<0 and path.read_bytes()==before
+
+
+@pytest.mark.parametrize('inside_formula',[False,True])
+def test_formula_pause_is_separated_from_an_ordinary_transition(tmp_path,monkeypatch,inside_formula):
+    import hashlib
+    import wave
+    from manimind.audio_quality import check_complete_take
+    monkeypatch.setattr('manimind.audio_quality.measure_loudness',lambda *a,**k:{'integrated_lufs':-18.,'true_peak_dbtp':-3.})
+    formula='恩大于等于迪减一乘陶'
+    text='下面读一个不等式。'+formula+'。接着解释。'
+    path,transcript=_take_transcript(tmp_path,text)
+    index=text.index(formula)+(4 if inside_formula else 0)
+    for word in transcript['words'][index:]:
+        word['start_seconds']+=1.5;word['end_seconds']+=1.5
+    with wave.open(str(path),'rb') as audio:
+        params=audio.getparams();pcm=audio.readframes(audio.getnframes())
+    cut=round(index*.25*params.framerate)*2
+    with wave.open(str(path),'wb') as audio:
+        audio.setparams(params);audio.writeframes(pcm[:cut]+b'\0'*(round(1.5*params.framerate)*2)+pcm[cut:])
+    transcript['wav_sha256']=hashlib.sha256(path.read_bytes()).hexdigest()
+    report=check_complete_take(path,text,transcript=transcript,formula_readings=[formula])
+    assert ('fragmented_formula_speech' in report['issues'])==inside_formula
+    assert report['pauses']
+
+
+def test_normalized_flat_top_is_detected_below_digital_clipping_threshold(tmp_path,monkeypatch):
+    import hashlib
+    import numpy as np
+    import wave
+    from manimind.audio_quality import check_complete_take
+    monkeypatch.setattr('manimind.audio_quality.measure_loudness',lambda *a,**k:{'integrated_lufs':-18.,'true_peak_dbtp':-3.})
+    text='我们先从一个问题开始，然后解释声音的形状。'
+    path,transcript=_take_transcript(tmp_path,text)
+    with wave.open(str(path),'rb') as audio:
+        params=audio.getparams();samples=np.frombuffer(audio.readframes(audio.getnframes()),dtype='<i2').copy()
+    patch=np.clip(.8*np.sin(2*np.pi*220*np.arange(round(.05*params.framerate))/params.framerate),-.35,.35)
+    samples[params.framerate:params.framerate+len(patch)]=np.rint(patch*32768).astype('<i2')
+    with wave.open(str(path),'wb') as audio:
+        audio.setparams(params);audio.writeframes(samples.tobytes())
+    transcript['wav_sha256']=hashlib.sha256(path.read_bytes()).hexdigest()
+    assert inspect_wav(path)['clipped_fraction']==0
+    report=check_complete_take(path,text,transcript=transcript)
+    assert 'flat_top_waveform_suspect' in report['issues']
+
+
 def test_presence_of_bridge_fields_cannot_mask_broken_state_handoff():
     draft=candidate()
     draft['segments'][1]['input_from']='unrelated-segment'
@@ -318,16 +440,18 @@ def test_natural_pause_does_not_become_a_false_articulation_drift(tmp_path):
     assert report['articulation_rate_units_per_second']==pytest.approx(5,abs=.3)
 
 
-def test_formula_list_has_an_explicit_slower_target_without_relaxing_prose(tmp_path):
+def test_natural_pace_is_measured_without_forcing_a_reference_or_formula_target(tmp_path):
     import hashlib
     ref=Path(write_voice(tmp_path/'ref.wav','声音有结构。',duration=1))
     ref.with_suffix('.receipt.json').write_text(json.dumps({'inputs':{'text':'声音有结构。'},
         'wav_sha256':hashlib.sha256(ref.read_bytes()).hexdigest()}),encoding='utf-8')
     voice=Path(write_voice(tmp_path/'formula.wav','声音有结构。',duration=1.38))
-    assert 'calibrated_speaking_rate_drift' in inspect_wav(voice,'声音有结构。',reference=ref)['issues']
+    report=inspect_wav(voice,'声音有结构。',reference=ref)
+    assert report['status']=='pass' and 'calibrated_speaking_rate_drift' in report['observations']
     measured=inspect_wav(voice,'声音有结构。',reference=ref,speech_kind='formula_list')
     assert measured['status']=='pass'
-    assert measured['target_rate_scale']==.8
+    assert measured['target_rate_scale']==1
+    assert measured['duration_seconds']==report['duration_seconds']
 
 
 def test_short_formula_does_not_change_the_entire_prose_target(tmp_path):
@@ -338,10 +462,10 @@ def test_short_formula_does_not_change_the_entire_prose_target(tmp_path):
     ref.with_suffix('.receipt.json').write_text(json.dumps({'inputs':{'text':text},
         'wav_sha256':hashlib.sha256(ref.read_bytes()).hexdigest()}), encoding='utf-8')
     voice = Path(write_voice(tmp_path/'mixed.wav', text, duration=units/5.5))
-    assert inspect_wav(voice, text, reference=ref, speech_kind='formula_list')['status'] == 'block'
+    assert inspect_wav(voice, text, reference=ref, speech_kind='formula_list')['status'] == 'pass'
     report = inspect_wav(voice, text, reference=ref, speech_kind='mixed_formula', formula_units=3)
     assert report['status'] == 'pass'
-    assert .95 < report['target_rate_scale'] < 1
+    assert report['target_rate_scale']==1
     with pytest.raises(ValueError, match='invalid_formula_units'):
         inspect_wav(voice, text, formula_units=units+1)
 
@@ -351,8 +475,27 @@ def test_local_rate_jump_is_not_hidden_by_a_correct_total_duration(tmp_path):
     result=inspect_wav(voice,'声音有结构。声音有结构。',
         chunks=[{'text':'声音有结构。','duration_seconds':2.0},
                 {'text':'声音有结构。','duration_seconds':.5}])
-    assert 'unstable_speaking_rate' in result['issues']
-    assert result['status']=='block'
+    assert 'unstable_speaking_rate' in result['observations']
+    assert result['status']=='pass'
+
+
+def test_chunk_measurements_do_not_change_when_another_chunk_is_prepended(tmp_path):
+    import wave
+    first=Path(write_voice(tmp_path/'first.wav','前一句。',duration=1.273))
+    second=Path(write_voice(tmp_path/'second.wav','后一句。',duration=1.347))
+    chunks=[];pcm=[]
+    for path,text in [(first,'前一句。'),(second,'后一句。')]:
+        with wave.open(str(path),'rb') as stream:
+            pcm.append(stream.readframes(stream.getnframes()))
+            rate=stream.getframerate()
+        chunks.append({'text':text,'sample_count':len(pcm[-1])//2,'duration_seconds':len(pcm[-1])/2/rate})
+    joined=tmp_path/'joined.wav'
+    with wave.open(str(joined),'wb') as stream:
+        stream.setnchannels(1);stream.setsampwidth(2);stream.setframerate(rate);stream.writeframes(b''.join(pcm))
+    alone=inspect_wav(second,'后一句。',chunks=[chunks[1]])['delivery_units'][0]
+    combined=inspect_wav(joined,'前一句。后一句。',chunks=chunks)['delivery_units'][1]
+    for key in ('pitch_median_hz','active_rms_dbfs','normalized_articulation_rate'):
+        assert combined[key]==pytest.approx(alone[key],abs=1e-9)
 
 
 @pytest.mark.parametrize('color,expected', [('F0E5C8', 'pass'), ('111133', 'block')])

@@ -30,6 +30,7 @@ class TTSJob:
     language: str = "zh-CN"
     generation_revision: int = 0
     instructions: str = ''
+    complete_narration: bool = False
 
 
 class TTSAdapter(Protocol):
@@ -51,17 +52,40 @@ def split_remote_text(text: str) -> list[str]:
     return pieces
 
 
+def _reading_pattern(word: str) -> str:
+    if not word:
+        raise ValueError('empty_pronunciation_key')
+    pattern = (r'\s*'.join(re.escape(c) for c in word if not c.isspace())
+               if re.search(r'[=^_≤≥−+()⁹]', word) else re.escape(word))
+    return ((r'(?<![A-Za-z])' if word[0].isascii() and word[0].isalpha() else '') + pattern +
+            (r'(?![A-Za-z])' if word[-1].isascii() and word[-1].isalpha() else ''))
+
+
 def pocket_spoken_text(text: str, pronunciations: dict[str, str]) -> str:
     """Pronunciation-only frontend; the canonical written script is unchanged."""
     text = re.sub(r'(?<!\d)(\d{4})(?=\s*年)',
         lambda m: ''.join('零一二三四五六七八九'[int(c)] for c in m[1]), text)
-    for word in sorted(pronunciations, key=len, reverse=True):
-        text = re.sub(r'(?<![A-Za-z])'+re.escape(word)+r'(?![A-Za-z])',
-                      lambda _m: pronunciations[word], text)
+    # Match the source once: a replacement must never become input for another
+    # alias/operator replacement. Compound formula readings win over letters.
+    patterns = []
+    for index, word in enumerate(sorted(pronunciations, key=len, reverse=True)):
+        patterns.append((f'reading_{index}', word, _reading_pattern(word)))
+    if patterns:
+        pattern = '|'.join(r'(?P<'+name+'>'+value+r')'
+                           for name, _, value in patterns)
+        replacements = {name: pronunciations[word] for name, word, _ in patterns}
+        text = re.sub(pattern, lambda match: replacements[match.lastgroup], text)
     text = re.sub(r'(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])', '', text)
     text = re.sub(r'(?<=[\u3400-\u9fff])·(?=[\u3400-\u9fff])', '', text)
     text = re.sub(r'[—–]+', '，', text)
     return text
+
+
+def require_spoken_reading(text: str) -> None:
+    """Unknown formula syntax needs a reviewed reading, never generic TN guesses."""
+    unresolved = re.search(r'[\\$^_⁰¹²³⁴⁵⁶⁷⁸⁹+−≥≤×÷∈∑∏√]|[A-Za-z]\s*\(', text)
+    if unresolved:
+        raise ValueError('tts_formula_reading_required:' + text[max(0,unresolved.start()-18):unresolved.end()+30])
 
 
 class NoopTTSAdapter:
@@ -280,6 +304,8 @@ class PocketTTSAdapter:
     """在独立 Python 进程中调用已准备的中文模型，不在编排进程加载 PyTorch。"""
 
     def synthesize(self, job: TTSJob) -> str:
+        if job.complete_narration:
+            raise RuntimeError('tts_complete_narration_unsupported:pocket_tts:当前中文实现依赖短块独立生成，不支持本次整稿连续配音要求')
         started=time.perf_counter()
         python = os.environ.get("MANIMIND_POCKET_PYTHON", "").strip()
         model_dir = Path(os.environ.get("MANIMIND_POCKET_MODEL_DIR", ""))
@@ -320,16 +346,18 @@ class PocketTTSAdapter:
         attempts = int(os.environ.get('MANIMIND_POCKET_ATTEMPTS','6'))
         if not 1 <= attempts <= 12:
             raise ValueError('pocket_attempts_must_be_between_1_and_12')
-        inputs = {"adapter_version": 5, "max_chunk_tokens": 40, "soft_chunk_tokens":26,
+        spoken_text = pocket_spoken_text(job.script_text.strip(), pronunciations)
+        require_spoken_reading(spoken_text)
+        inputs = {"adapter_version": 6, "max_chunk_tokens": 40, "soft_chunk_tokens":26,
                   'seed_policy':'diagnostic-local-repair-v2','supports_text_instructions':False,
                   'requested_instructions_sha256':hashlib.sha256(job.instructions.encode()).hexdigest(),
                   'delivery_control':'reference conditioning plus acoustic rejection; human listening required',
                   'generation_revision':job.generation_revision,
                   "chunk_token_budgets": [32, 40],
                   "clause_merge_below_tokens":16, "text": job.script_text.strip(), "model_files": model_files,
-                  'spoken_text':pocket_spoken_text(job.script_text.strip(),pronunciations),
+                  'spoken_text':spoken_text,
                   'pronunciations':{key:value for key,value in pronunciations.items()
-                      if re.search(r'(?<![A-Za-z])'+re.escape(key)+r'(?![A-Za-z])',job.script_text)},
+                      if re.search(_reading_pattern(key),job.script_text)},
                   'adapter_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   'max_attempts':attempts,
                   "speech_policy": SPEECH_POLICY,
@@ -340,7 +368,7 @@ class PocketTTSAdapter:
                   "calibration_receipt_sha256": hashlib.sha256(calibration.with_suffix('.receipt.json').read_bytes()).hexdigest() if calibration.with_suffix('.receipt.json').is_file() else None,
                   "cache_version": os.environ.get("MANIMIND_POCKET_CACHE_VERSION", "1")}
         inputs['formula_phrases'] = sorted({part for key, value in inputs['pronunciations'].items()
-            if re.search(r'[=^_≤≥−³\u0370-\u03ffA-Za-z]', key)
+            if re.search(r'[=^_≤≥−+⁰¹²³⁴⁵⁶⁷⁸⁹\u0370-\u03ff()]', key)
             for part in re.split(r'[，。！？；、,:：;!?]', value) if part})
         request_sha = hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         target = Path(job.output_path).resolve().parent / "pocket-tts" / f"{request_sha}.wav"
@@ -387,6 +415,7 @@ class PocketTTSAdapter:
         repair_path = session_dir/'audio-repair'/f'{request_sha}.json'
         repair = json.loads(repair_path.read_text(encoding='utf-8')) if repair_path.is_file() else {}
         local_round = repair.get('next_round',0)
+        failed_groups=list(repair.get('failed_groups',[]))[-8:]
         if scope:
             env['MANIMIND_POCKET_STOP_FILE'] = str(scope['root']/'stop-requested')
         try:
@@ -394,11 +423,12 @@ class PocketTTSAdapter:
             while True:
                 chunk_budget = inputs['chunk_token_budgets'][local_round % len(inputs['chunk_token_budgets'])]
                 env['MANIMIND_POCKET_SEED_OFFSET'] = str(local_round*attempts)
+                env['MANIMIND_POCKET_FAILED_GROUPS'] = json.dumps(failed_groups,ensure_ascii=False)
                 _write_json(repair_path,{'request_sha256':request_sha,'next_round':local_round+1,
                     'writer':'Pocket adapter','consumer_roles':['Pocket adapter','reviewer'],
                     'lifecycle':'current source/voice/policy request','invalidation':'request SHA changes',
                     'strategy':'balanced complete clauses; new seeds; boundary recheck',
-                    'chunk_budget':chunk_budget})
+                    'chunk_budget':chunk_budget,'failed_groups':failed_groups})
                 env['MANIMIND_POCKET_CHUNK_TOKENS'] = str(chunk_budget)
                 # Monotone round seeds cannot repeat a previous take. Do not
                 # grow an environment variable with every failed local round.
@@ -447,6 +477,9 @@ class PocketTTSAdapter:
                         'pocket_chunk_rate_drift','pocket_cached_delivery_drift')):
                     break
                 diagnostic = pocket_failure_details('\n'.join(logs))
+                if diagnostic.get('text'):
+                    failed_groups=[text for text in failed_groups if text!=diagnostic['text']]
+                    failed_groups=(failed_groups+[diagnostic['text']])[-8:]
                 _local_compute_event(job,{'phase':'repair','round':local_round,'diagnostic':diagnostic,
                     'strategy':'repartition_and_new_seed','request_sha256':request_sha})
                 print(f'[manimind] 本地配音自动返修第 {local_round+1} 轮',flush=True)
@@ -523,7 +556,8 @@ class ElevenLabsTTSAdapter:
         timeout = float(os.environ.get("ELEVENLABS_TIMEOUT", "600"))
         if not 0.7 <= speed <= 1.2 or not 0 < timeout <= 3600:
             raise ValueError("invalid_elevenlabs_speed_or_timeout")
-        endpoint = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}?output_format=pcm_24000"
+        suffix = '/with-timestamps' if job.complete_narration else ''
+        endpoint = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}{suffix}?output_format=pcm_24000"
         payload = {"text": text, "model_id": os.environ.get("ELEVENLABS_MODEL", "eleven_multilingual_v2"),
                    "voice_settings": {"speed": speed}}
         request_sha = hashlib.sha256(json.dumps(
@@ -548,7 +582,16 @@ class ElevenLabsTTSAdapter:
             {"Content-Type": "application/json", "xi-api-key": api_key})
         data, response = _audio_request(job, endpoint=endpoint, payload=payload, route='elevenlabs',
                                         opener=opener, request=request, timeout=timeout)
-        if response['content_type'] not in {"audio/pcm", "audio/x-pcm", "audio/raw", "application/octet-stream"}:
+        alignment = None
+        if job.complete_narration:
+            if response['content_type'] != 'application/json':
+                raise RuntimeError('elevenlabs_response_alignment_required')
+            result = json.loads(data)
+            data = base64.b64decode(result['audio_base64'], validate=True)
+            alignment = result.get('alignment')
+            if not isinstance(alignment, dict):
+                raise RuntimeError('elevenlabs_response_alignment_required')
+        elif response['content_type'] not in {"audio/pcm", "audio/x-pcm", "audio/raw", "application/octet-stream"}:
             raise RuntimeError("elevenlabs_response_not_pcm")
         request_id = response.get('id')
         if not data or len(data) % 2 or len(data) > 32 * 1024 * 1024:
@@ -570,6 +613,8 @@ class ElevenLabsTTSAdapter:
                    "writer": "ElevenLabs TTS adapter", "consumers": ["reviewer", "timing", "finalize"],
                    "lifecycle": "This exact request and received WAV",
                    "invalidation": "Text, model, voice, speed, cache version, audio or receipt changes"}
+        if job.complete_narration:
+            receipt.update(synthesis_scope='complete_narration', alignment=alignment)
         with receipt_path.open("x", encoding="utf-8") as stream:
             json.dump(receipt, stream, ensure_ascii=False, indent=2)
         return str(target)
@@ -579,6 +624,8 @@ class RemoteSpeechTTSAdapter:
     """通过 HTTPS 或已有私有隧道取回 WAV，按请求指纹保存不可变回执。"""
 
     def synthesize(self, job: TTSJob) -> str:
+        if job.complete_narration and len(job.script_text.strip()) > 600:
+            raise RuntimeError('tts_complete_narration_unsupported:remote_speech:当前服务限制600字，不允许拆分整稿请求')
         base_url = os.environ.get("MANIMIND_SPEECH_BASE_URL", "http://127.0.0.1:17666").rstrip("/")
         url = urllib.parse.urlsplit(base_url)
         if (not url.hostname or url.username or url.password or url.query or url.fragment
@@ -764,6 +811,8 @@ class F5TTSAdapter:
             target = target.with_suffix(".wav")
         target.parent.mkdir(parents=True, exist_ok=True)
 
+        if job.complete_narration:
+            raise RuntimeError('tts_complete_narration_unsupported:f5_tts:当前适配器会拆批生成，不能用于整稿连续配音')
         reference_audio = self._reference_audio(job.project_id)
         if not reference_audio.exists():
             raise RuntimeError(f"f5_reference_audio_not_found:{reference_audio}")

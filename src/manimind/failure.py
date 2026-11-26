@@ -49,7 +49,7 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
         return FailureCategory.MANIM_SYNTAX_ERROR
     if "ffmpeg_merge_failed" in lowered or "ffmpeg_audio_mux_failed" in lowered:
         return FailureCategory.FFMPEG_MERGE_FAILED
-    if "tts" in lowered and "failed" in lowered:
+    if "tts" in lowered and any(code in lowered for code in ('failed','complete_narration_unsupported')):
         return FailureCategory.TTS_SYNTHESIS_FAILED
     if "timeout" in lowered:
         return FailureCategory.TIMEOUT
@@ -78,6 +78,16 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
     message='已停止本轮执行，合格缓存和检查点已保留。' if stopped else messages.get(category,'这一部分未完成，已保存诊断和可复用结果。')
     if 'interrupted_run' in text:
         message='上次执行已中断；输入继续可恢复，未确认的付费请求不会自动重发。'
+    if 'tts_complete_narration_unsupported' in text:
+        message='当前配音后端不支持整稿连续配音，已停止；不会拆句合成、拼接旧候选或自动切换服务。'
+    if 'complete_audio_alignment_required' in text:
+        message='完整音轨已保存，但后端缺少实测时间戳，已停在对齐前；不会按字数估时或重新逐段配音。'
+    if 'tts_formula_reading_required' in text:
+        message='公式尚缺明确口播，已在配音前停止；请核对诊断中的公式读法，不让通用数字规范化猜测。'
+    if 'spoken_reading_' in text:
+        message='数学与英文口播转换未通过校验或独立审核，已停在配音前，原稿保留。'
+    if 'complete_audio_actual_transcript_required' in text:
+        message='尚未配置完整音轨的实际转写命令，已停止；TTS返回的文字时间戳不能替代对声音的转写检查。'
     return {'category':category.value,'message':message,
             'retry_mode':'reconcile_request' if category in {FailureCategory.REQUEST_UNKNOWN,FailureCategory.TIMEOUT}
                 else 'local_replay' if 'send_limit' in text else 'resume_after_fix'}

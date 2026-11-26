@@ -153,7 +153,7 @@ def wrap_role(call):
 
 
 def wrap_generator(call):
-    def respond(**kwargs):
+    def wrapped(**kwargs):
         payload=json.loads(kwargs['prompt'].split('输入载荷（JSON）：\n',1)[1])
         if kwargs.get('images'):
             return unit_review_reply(payload),{'model':'fixture-image-reviewer'}
@@ -176,11 +176,6 @@ def wrap_generator(call):
         if kwargs['role_id']=='reviewer':
             reply=final_review_reply(reply, payload)
         return reply,meta
-    def wrapped(**kwargs):
-        validate=kwargs.pop('validate',None)
-        kwargs.pop('contract',None)
-        reply,meta=respond(**kwargs)
-        return (validate(reply) if validate else reply),meta
     return wrapped
 
 
@@ -215,8 +210,38 @@ def write_voice(path, text, pitch=220, duration=None):
 
 
 def install_voice(monkeypatch):
+    monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["offline-fixture", "{audio}", "{output}"]')
+    def prepare(plan,session_id,outline,cfg=None):
+        from manimind.tts import pocket_spoken_text
+        readings=json.loads((Path(__file__).resolve().parents[1]/'configs/speech-pronunciation.json').read_text(encoding='utf-8'))
+        result=[{**row,'spoken_text':pocket_spoken_text(row['narration'],readings)} for row in outline]
+        candidate={'full_spoken_text':''.join(row['spoken_text'] for row in result)}
+        path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(json.dumps({'status':'pass','source_sha256':hashlib.sha256(''.join(r['narration'] for r in outline).encode()).hexdigest(),
+            'candidate':candidate,'candidate_sha256':fingerprint(candidate),
+            'audit':{'status':'pass','candidate_sha256':fingerprint(candidate)}}),encoding='utf-8')
+        return result
+    monkeypatch.setattr('manimind.executor._prepare_spoken_narration',prepare)
+    def complete_check(path,*args,**kwargs):
+        from manimind.audio_quality import COMPLETE_TAKE_POLICY
+        return {'status':'pass','issues':[],'wav_sha256':hashlib.sha256(Path(path).read_bytes()).hexdigest(),
+                'spoken_text_sha256':hashlib.sha256(args[0].encode()).hexdigest(),
+                'policy':dict(COMPLETE_TAKE_POLICY),'human_listening':'pending'}
+    monkeypatch.setattr('manimind.audio_quality.check_complete_take',complete_check)
     def synthesize(job):
-        return write_voice(job.output_path,job.script_text)
+        path = Path(write_voice(job.output_path,job.script_text))
+        if job.complete_narration:
+            with wave.open(str(path),'rb') as audio:
+                duration=audio.getnframes()/audio.getframerate()
+            step=duration/len(job.script_text)
+            path.with_suffix('.receipt.json').write_text(json.dumps({
+                'provider':'offline_fixture','wav_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
+                'synthesis_scope':'complete_narration','alignment':{
+                    'characters':list(job.script_text),
+                    'character_start_times_seconds':[i*step for i in range(len(job.script_text))],
+                    'character_end_times_seconds':[(i+1)*step for i in range(len(job.script_text))]}}),encoding='utf-8')
+        return str(path)
     monkeypatch.setattr('manimind.tts.build_tts_adapter',lambda *_:SimpleNamespace(synthesize=synthesize))
 
 

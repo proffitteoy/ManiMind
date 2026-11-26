@@ -438,7 +438,7 @@ def test_finalize_delivery_builds_asset_manifest_and_done_stage(
     assert Path(result["subtitle_file"]).exists()
     runtime = load_project_runtime(plan)
     assert runtime.state["current_stage"] == "done"
-    assert "00:00:03,500" in Path(result["subtitle_file"]).read_text(encoding="utf-8")  # measured audio includes the fixture's protected formula
+    assert "00:00:04,500" in Path(result["subtitle_file"]).read_text(encoding="utf-8")  # measured audio includes the expanded spoken formula
 
 
 @pytest.fixture
@@ -776,9 +776,9 @@ def test_finalize_prefers_audio_timing_over_raw_hybrid_duration(prepared_review,
     monkeypatch.setattr("manimind.post_produce._collect_segment_videos", lambda *_: ["part-a", "part-b"])
     monkeypatch.setattr("manimind.post_produce._probe_video_duration", lambda clip: {"part-a": 1.25, "part-b": 2.75}[clip])
     result = finalize_delivery(plan, "session-1", tts_provider="noop")
-    assert "00:00:03,500" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
+    assert "00:00:04,500" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
     manifest = json.loads(Path(result["asset_manifest"]).read_text(encoding="utf-8"))
-    assert manifest["subtitle_timing"]["segments"] == {"seg-1": 3.5}
+    assert manifest["subtitle_timing"]["segments"] == {"seg-1": 4.5}
     assert manifest["subtitle_timing"]["source"] == 'measured_audio_with_video_fallback'
 
 
@@ -902,14 +902,13 @@ def test_dispatch_receives_measured_audio_duration_after_reload(prepared_review,
     original_script = script_path.read_text(encoding="utf-8")
     timing_path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
     from production_fixtures import write_voice
-    from manimind.audio_quality import check_production_audio
+    from types import SimpleNamespace
     script=json.loads(original_script)
     measured=timing_path.with_name('measured.wav')
-    write_voice(measured,script['script_outline'][0]['narration'],duration=3.125)
-    timing=json.loads(timing_path.read_text(encoding='utf-8'))
-    timing['segments']['seg-1']={'duration_seconds':3.125,'audio_path':str(measured)}
-    timing['audio_quality']=check_production_audio(timing['segments'],script['script_outline'])
-    timing_path.write_text(json.dumps(timing),encoding='utf-8')
+    monkeypatch.setattr('manimind.tts.build_tts_adapter',lambda *_:SimpleNamespace(
+        synthesize=lambda job:write_voice(measured,job.script_text,duration=3.125)))
+    executor._synthesize_and_build_timing(plan=plan,session_id='session-1',cfg=object(),
+        storyboard_outline=script['script_outline'],handoff_notes={})
     captured = []
     render = executor.render_with_worker
     from dataclasses import replace
@@ -954,6 +953,8 @@ def test_timing_uses_canonical_narration_instead_of_handoff_draft(tmp_path, monk
     from types import SimpleNamespace
     import wave
     from manimind.executor import _synthesize_and_build_timing
+    from production_fixtures import install_voice
+    install_voice(monkeypatch)
 
     calls = []
 

@@ -303,3 +303,96 @@ def test_audio_failure_reader_does_not_trust_changed_log(plan,tmp_path):
     log.write_bytes(b'changed')
     diagnostic=ui._audio_diagnostic(plan,{'error_ref':str(failure)})
     assert '已缺失或改变' in diagnostic['detail'] and 'text' not in diagnostic
+
+
+@pytest.fixture
+def legacy_audio_review(plan, tmp_path, monkeypatch):
+    """Old waiting/audio receipt: WAV intact, script approved, old failure retained."""
+    from manimind import production_control as control
+    from manimind.audio_timeline import narration_identity, timeline_path
+    from production_fixtures import write_voice
+    manifest = mount(plan, tmp_path, monkeypatch)
+    script = {'script_outline':[{'segment_id':s.id,'narration':s.narration,'formulas':[]} for s in plan.segments],
+              'narrative_contract':{}}
+    write(plan, 'narration.script', script)
+    audio = Path(write_voice(tmp_path/'master.wav', '可信事实。继续解释。', duration=2.5))
+    timeline = {'narration_sha256':narration_identity(script), 'segments':{s.id:{
+        'audio_path':str(audio), 'narration':s.narration, 'sentences':[], 'bookmarks':[],
+        'duration_seconds':2.5, 'confirmed':False} for s in plan.segments}}
+    _write_json(timeline_path(plan), timeline)
+    failure = tmp_path/'old-failure.json'
+    _write_json(failure, {'audio_diagnostic':{'detail':'历史Pocket失败，不是本次原因'}})
+    state = load_control(plan)
+    state.update(status='waiting_for_human', action='audio', checkpoint='audio', next_action='storyboard',
+                 redo_audio=False, audio_master=str(audio), error_ref=str(failure),
+                 approvals=[{'checkpoint':'script','binding':control.checkpoint_binding(plan,'script')}])
+    # Reproduce the prior binding algorithm, before spoken_narration_sha256 was
+    # added. An unchanged WAV must not be diagnosed as corrupt or reapproved.
+    digest = control.digest
+    with monkeypatch.context() as old_rules:
+        old_rules.setattr(control, 'digest', lambda value: digest({k:v for k,v in value.items()
+                                                                 if k != 'spoken_narration_sha256'}))
+        state['binding'] = control.checkpoint_binding(plan, 'audio', control=state)
+    _write_json(state_path(plan), state)
+    assert state['binding'] != control.checkpoint_binding(plan, 'audio')
+    return manifest, audio
+
+
+@pytest.mark.parametrize('change', ['rules', 'missing_timeline', 'changed_timeline', 'invalid_timeline',
+                                  'missing_audio', 'invalid_reading'])
+def test_stale_audio_can_reopen_and_reject_continue_without_rebinding(
+        plan, tmp_path, monkeypatch, legacy_audio_review, capsys, change):
+    from manimind.audio_timeline import timeline_path
+    manifest, audio = legacy_audio_review
+    if change == 'missing_timeline':
+        timeline_path(plan).unlink()
+    elif change == 'changed_timeline':
+        timeline = json.loads(timeline_path(plan).read_text(encoding='utf-8'))
+        timeline['segments']['s1']['duration_seconds'] = 3
+        _write_json(timeline_path(plan), timeline)
+    elif change == 'invalid_timeline':
+        timeline_path(plan).write_text('{', encoding='utf-8')
+    elif change == 'missing_audio':
+        audio.unlink()
+    elif change == 'invalid_reading':
+        (Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json').write_text('{', encoding='utf-8')
+    before = state_path(plan).read_bytes()
+    wave_before = audio.read_bytes() if audio.exists() else None
+    timeline_before = timeline_path(plan).read_bytes() if timeline_path(plan).exists() else None
+    opened = []
+    for _ in range(2):
+        answers = iter(['继续', '第1段 时间：0-2.5', '退出'])
+        ui.run_console(manifest, 'reopened', read=lambda _:next(answers), open_file=opened.append,
+                       run_part=lambda *args:pytest.fail('stale review must not execute'))
+    assert len(opened) == 2
+    page = Path(opened[0]).read_text(encoding='utf-8')
+    assert '音频审核依据已失效，不能批准' in page
+    assert '历史Pocket失败' not in page and '输入“继续”即确认' not in page
+    if wave_before:
+        assert audio.read_bytes() == wave_before and audio.resolve().as_uri() in page
+    assert state_path(plan).read_bytes() == before
+    assert (timeline_path(plan).read_bytes() if timeline_path(plan).exists() else None) == timeline_before
+    output = capsys.readouterr().out
+    assert '旧音频不能批准或继续制作' in output and '不能只修改时间范围' in output
+
+
+@pytest.mark.parametrize('feedback,target', [('第1段公式重复，请整句读清楚', 's1'),
+                                          ('全片配音的公式重复，讲解太赶，请按整稿重录', None)])
+def test_stale_audio_accepts_return_and_preserves_script_and_wave(
+        plan, legacy_audio_review, feedback, target):
+    manifest, audio = legacy_audio_review
+    before = load_control(plan)
+    wave_before = audio.read_bytes()
+    calls = []
+    answers = iter([feedback, '退出'])
+    ui.run_console(manifest, 'reopened', read=lambda _:next(answers), open_file=lambda _:None,
+                   run_part=lambda *args:calls.append(args[-1]))
+    result = load_control(plan)
+    assert calls == ['run-to-review']
+    assert result['status'] == 'ready' and result['action'] == 'audio' and result['redo_audio']
+    assert result['targets'] == ([target] if target else [])
+    assert result['approvals'] == before['approvals']
+    assert result['binding'] == before['binding']  # return does not migrate the old receipt
+    assert audio.read_bytes() == wave_before
+    record = json.loads(Path(result['feedback'][-1]['path']).read_text(encoding='utf-8'))
+    assert record['checkpoint'] == 'audio' and record['reason'] == feedback and record['segment_id'] == target
