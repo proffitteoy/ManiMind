@@ -297,11 +297,12 @@ class HtmlWorkerAdapter:
             quality_path = video_path.with_suffix('.visual-quality.json')
             quality['report_path'] = str(quality_path.resolve())
             quality_path.write_text(json.dumps(quality, ensure_ascii=False, indent=2), encoding='utf-8')
-            receipt = {'version':1, 'template_sha256':sha(SKILL/'assets/template.html'),
+            receipt = {'version':1, 'style_id':skill_context()['source']['style_id'],
+                       'template_sha256':sha(SKILL/'assets/template.html'),
                        'plan_path':str(plan_path.resolve()), 'plan_sha256':sha(plan_path),
                        'shots':[r.metadata['shot_record'] for r in results]}
             files = [str(video_path), str(plan_path), str(quality_path)] + [p for r in results for p in r.artifact_files]
-            return WorkerRunResult(task.owner_role, segment.id, f'Swiss skill rendered: {segment.title}', files,
+            return WorkerRunResult(task.owner_role, segment.id, f'卡片墙 rendered: {segment.title}', files,
                 {'worker':'html', 'segment_id':segment.id, 'has_video':True,
                  'attempts':max(r.metadata['attempts'] for r in results), 'visual_quality':quality, 'swiss_production':receipt})
         out_dir = out_dir / shot['shot_id']
@@ -323,6 +324,7 @@ class HtmlWorkerAdapter:
             return WorkerRunResult(task.owner_role,segment.id,'Reused unchanged physical shot',list(record['bindings']),
                 {'attempts':0,'visual_quality':quality,'shot_record':record,'cache_hit':True})
         html_path = out_dir / "index.html"
+        shutil.copytree(SKILL/'fonts', out_dir/'fonts', dirs_exist_ok=True)
 
         payload = {
             "project_id": plan.project_id,
@@ -423,7 +425,7 @@ class HtmlWorkerAdapter:
             ),
         )
 
-        artifact_files = [str(html_path)]
+        artifact_files = [str(html_path)] + [str(p) for p in sorted((out_dir/'fonts').iterdir()) if p.is_file()]
         video_path = out_dir / "scene.mp4"
         attempt = 2 if shared_context.get('_html_repair') is not None else 1
         (out_dir/f'attempt-{attempt}.reply.txt').write_text(html_text, encoding='utf-8')
@@ -597,7 +599,12 @@ class SvgWorkerAdapter:
 
         svg_path.write_text(_ensure_svg_document(svg_text), encoding="utf-8")
         duration = _storyboard_entry(shared_context,segment.id).get("duration_seconds",segment.estimated_seconds)
-        wrapper = ("<!doctype html><html><head><meta charset='utf-8'><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#F0EFEB}svg{width:100%;height:100%}</style></head><body>"
+        from .swiss_production import SKILL
+        profile = json.loads((SKILL.parents[2]/'configs/visual-style.json').read_text(encoding='utf-8'))
+        shutil.copytree(SKILL/'fonts', out_dir/'fonts', dirs_exist_ok=True)
+        wrapper = ("<!doctype html><html><head><meta charset='utf-8'><link rel='stylesheet' href='fonts/fonts.css'><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:"
+                   + profile['colors']['paper'] + ";color:" + profile['colors']['ink']
+                   + ";font-family:'Microsoft YaHei',sans-serif}svg{width:100%;height:100%}</style></head><body>"
                    + svg_path.read_text(encoding="utf-8")
                    + "<script>const s=document.querySelector('svg');s.pauseAnimations();window.__timelines={svg:{duration:()=>"
                    + str(float(duration)) + ",seek:t=>{s.setCurrentTime(t);document.getAnimations().forEach(a=>{a.pause();a.currentTime=t*1000})}}};</script></body></html>")
@@ -610,7 +617,8 @@ class SvgWorkerAdapter:
             worker_role=task.owner_role,
             segment_id=segment.id,
             summary=f"SVG rendered: {segment.title}",
-            artifact_files=[str(svg_path),str(html_path),str(video_path)] + _quality_files(visual_quality),
+            artifact_files=[str(svg_path),str(html_path),str(video_path)] + _quality_files(visual_quality)
+                + [str(p) for p in sorted((out_dir/'fonts').iterdir()) if p.is_file()],
             metadata={
                 "worker": "svg",
                 "visual_quality": visual_quality,

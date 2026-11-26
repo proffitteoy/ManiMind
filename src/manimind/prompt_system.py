@@ -340,10 +340,10 @@ def approved_visual_recipe() -> PromptRecipe:
     return PromptRecipe(
         name='approved-visual-plan', focus='只改进已认可口播的视觉表达，保持文字和公式逐字不变',
         deliverable='完整script_outline、原narrative_contract、storyboard_master和handoff_notes',
-        task_brief='根据AI_Animation Swiss图表词汇重做画面编排：以一条持续变化的对象链代替卡片拼贴；叙事、旁白和公式均已认可，不能改写。',
+        task_brief='按用户指定的AI_Animation卡片墙样板编排画面：暖纸、金边集换卡、属性槽与贴纸，跨镜头保持同一对象链；叙事、旁白和公式均已认可，不能改写。',
         response_contract='script_outline为完整分镜对象数组，segment_id、narration、formulas与输入逐字一致；保留purpose/input_from/input_state/output_state，改进visual_beats/action/on_screen_text与worker_instructions。返回原narrative_contract和完整handoff_notes/storyboard_master。',
         extra_rules=['每个时段只突出一个主要图形和一个动作；标题固定在左上，主图占主体区，标签就近附着对象，不并排堆三张说明卡。',
-                     '波形→局部窗口→坐标点→点云→距离过滤→持续图→两维特征→分类器/GRU拓扑分量，跨段保持形状、焦点位置和橙色语义。',
+                     '跨段保持对象形状、焦点位置和类别色含义；红色为当前重点，金色为卡边，蓝紫绿为固定类别。',
                      '图像/V1旁证使用局部块与活动点阵的实际变换；三圆与克莱因瓶用不同阶段显示，不把两者Betti数混写。',
                      '引子和结尾只设一次；每个长段在论证转折处切换图形状态，不能让观众盯同一张卡几十秒。',
                      '只使用资料已有数值；实验比较用同尺度线图/点图，保留比较对象与范围；无数据时使用明确示意而不是虚构曲线。',
@@ -358,7 +358,7 @@ def visual_reference_context() -> dict:
 
 def swiss_shot_plan_recipe() -> PromptRecipe:
     return PromptRecipe(
-        name='swiss-shot-plan', focus='执行 swiss-shot-demos 第0步，锁定声音，仅做镜头选型',
+        name='swiss-shot-plan', focus='执行固定卡片墙第0步，锁定声音，仅做内容与镜头选型',
         deliverable='swiss_shots 分配表',
         task_brief='逐段通读已认可稿件及实测秒数，选择图型并拆成15至45秒的连续镜头；整段短于15秒时只用一镜。不得改动文字、声音或事实。',
         response_contract='JSON: swiss_shots=[{segment_id,shot_id,title,start_seconds,end_seconds,chart_type,page_class,selection_reason,source,narration_quote,visual_action}]；另返回script_outline:[]、storyboard_master:{}、handoff_notes:{}满足协调角色载体。',
@@ -391,7 +391,7 @@ def reviewer_recipe() -> PromptRecipe:
             "evidence_checks 核验现有结构化产物、数学依据与技术检查；人工听审和完整播放的待办写入 must_check，由 human_reviewer 最终确认。decision=pending_human_confirmation 已表示尚未人工批准。",
             "必须检查配音语速与时长对齐：每段视觉产物时长与 timing_manifest 偏差是否 < 10%。",
             "必须检查叙事质量：hook、桥接、动机铺垫是否齐全。",
-            "执行 Swiss 第2步：根据 swiss_production 逐镜计划、源码和实测帧证据，返回 swiss_shot_checks 数组，每镜shot_id及system/flatness/hierarchy/chart_match四项，每项{status:ok|block|missing,evidence:具体依据}。不可仅填布尔自评；无法从证据判断时填missing，不声称看过未提供的图像。",
+            "按固定卡片墙审核 swiss_production 逐镜计划、源码和实测帧证据，返回 swiss_shot_checks 数组。保留协议字段system/flatness/hierarchy/chart_match，分别核对组件一致、纸面与金边材质、文字图形层级、内容图型匹配；暖纸渐变与投影符合样板。每项{status:ok|block|missing,evidence:具体依据}。无法从证据判断时填missing，不声称看过未提供的图像。",
         ],
     )
 
@@ -399,18 +399,18 @@ def reviewer_recipe() -> PromptRecipe:
 def html_worker_recipe() -> PromptRecipe:
     return PromptRecipe(
         name="html-worker",
-        focus="执行 Swiss 第1步，只生成固定母版的可改插槽。",
+        focus="执行固定卡片墙第1步，只生成所选母版的可改插槽。",
         deliverable="JSON 插槽 css / markup / cue_code",
         task_brief="按swiss_shot分配表与完整skill实现一镜，保留统一底盘、图表优先和口播对齐。程序复制母版，不能输出或重写整份HTML。",
         response_contract=(
             "只输出JSON对象，字段css、markup、cue_code均为字符串；无Markdown。"
-            "markup只含画面层，必须有id=head（eyebrow+h1）和id=chart（图形主视觉）；每条CSS选择器必须以 '#shot-content ' 开始。"
+            "markup只含画面层，必须有id=head（eyebrow+h1），以及id=chart且class=cardFrame，内部有class=cardInner承载图形；每条CSS选择器必须以 '#shot-content ' 开始。"
         ),
         extra_rules=[
             "版式要适合 16:9 画面预览。",
             "storyboard_entry 含 duration_seconds 时，以该实测配音时长作为完整动画长度，按该时长安排所有节拍。",
             "避免依赖外部字体、外链脚本和网络资源。",
-            "cue_code用on(ms,callback)、tws.push({t,d,e:eo,f:p=>{...}})、cnt、after，时长为本镜end-start，不是整段时长；注释逐字引用口播及相对时间。不能重写DUR/tick/时钟，不能setTimeout或CSS自播放。底盘已提供$、eo、cnt及瑞士组件。所有绘制从本镜零时刻起播。",
+            "cue_code只用on(ms,callback)、tws.push({t,d,e:eo,f:p=>{...}})及eo/ei/eio；时长为本镜end-start，不是整段时长。没有cnt/after函数。注释逐字引用口播及相对时间。不能重写DUR/tick/时钟，不能setTimeout或CSS自播放。复用卡片墙组件；所有绘制从本镜零时刻起播。",
             "用$与$$在本镜画面层中选择元素；不直接用document/window，不接触底盘元素。所有节点与图形放在markup中，由cue/tws改变其状态。",
             "使用 narrative_contract 和 storyboard_entry 的 input_state/output_state 保持对象连续；严格按 visual_beats 展示少量标注，长解释由旁白承担。",
         ],
@@ -430,6 +430,7 @@ def svg_worker_recipe() -> PromptRecipe:
             "尺寸按共享visual-style.json的画布设计，viewBox与该配置一致。",
             "storyboard_entry 含 duration_seconds 时，以该实测配音时长安排动效。",
             "优先使用稳定 SVG 元素和 SMIL/CSS 动画，不引用外部资源。",
+            "按唯一卡片墙规范使用暖纸、深墨、金边奶油圆角内容区和标题缎带；红色为当前重点，蓝紫绿为固定类别。标题ZCOOL KuaiLe、西文Baloo 2、批注Long Cang，已由外层HTML离线加载。",
         ],
     )
 
@@ -453,6 +454,8 @@ def manim_generate_recipe(backend: str = "manimce") -> PromptRecipe:
             "不要在 always_redraw 的 lambda 中创建 Tex/MathTex；动态数值使用 DecimalNumber 或更新已有对象，避免逐帧重新编译 LaTeX。",
             "画面要适合最终视频，禁止只打印一页静态文本后结束。",
             "严格按 visual_beats 分步呈现，保持 narrative_contract 中对象与术语连续；禁止把完整旁白或成段结论同时铺满画面。",
+            "画面固定为卡片墙：暖纸底、金边奶油圆角内容区、深墨标题缎带，红色焦点与固定类别色，字号按共享配置。数学图形仍用原生对象精确绘制。",
+            "标题字体通过register_font读取visual_references.font_paths中的ZCOOLKuaiLe-Regular.ttf，西文用Baloo2.ttf，少量手写批注用LongCang-Regular.ttf；路径按输入原值使用，不安装系统字体。CE使用manim.register_font，GL使用manimlib.register_font；正文Microsoft YaHei，公式MathTex/Tex。",
         ],
     )
 

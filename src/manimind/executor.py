@@ -1459,7 +1459,8 @@ def replan_approved_visuals(*, plan: ProjectPlan, session_id: str, cfg: LLMRunti
         raise ValueError('prepared_script_receipt_required')
     if quality.get('source_sha256') != source_fingerprint(plan):
         raise ValueError('approved_script_sources_changed')
-    require_script_audit(quality['final_audit']['audit'], original, phase='previous_preparation')
+    require_script_audit(quality['final_audit']['audit'], original, phase='previous_preparation',
+                         narration_only=script.get('writing_version')==3 and quality['final_audit'].get('scope')=='narration')
     source_sha, policy_sha = source_fingerprint(plan), policy_fingerprint()
     prose_lock = fingerprint([(row['segment_id'],row['narration'],row['formulas']) for row in original['segments']])
     feedback_path = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'artifacts/visual-plan-feedback.json'
@@ -2304,7 +2305,7 @@ def run_review_stage(
     from .swiss_production import require_swiss_review
     try:
         require_swiss_review(review_draft.get('swiss_shot_checks'), render_evidence)
-        swiss_status, swiss_reason = 'ok', 'per-shot Swiss evidence present'
+        swiss_status, swiss_reason = 'ok', 'per-shot card-wall evidence present'
     except ValueError as exc:
         swiss_status, swiss_reason = 'block', str(exc)
     schema_evidence_checks.append({'name':'swiss.shot_review', 'status':swiss_status,

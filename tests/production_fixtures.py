@@ -37,7 +37,7 @@ def shot_plan_reply(entries):
 
 def swiss_slots():
     return {'css':'#shot-content #head{position:absolute;left:88px;top:88px} #shot-content #chart{position:absolute;left:88px;top:270px;width:1744px;height:720px}',
-            'markup':'<div id="head"><div class="eyebrow">构造 · 示意</div><div class="h1">同一对象的变化</div></div><svg id="chart" viewBox="0 0 1744 720"><path d="M200 360H1500" stroke="var(--ink)"/><circle id="focus" cx="200" cy="360" r="24" fill="var(--accent)"/></svg>',
+            'markup':'<div id="head"><div class="eyebrow">构造 · 示意</div><div class="h1">同一对象的变化</div></div><div id="chart" class="cardFrame"><div class="cardInner"><svg viewBox="0 0 1744 720" style="width:100%;height:100%"><path d="M200 360H1500" stroke="var(--ink)" stroke-width="4"/><circle id="focus" cx="200" cy="360" r="24" fill="var(--focus)"/></svg></div></div>',
             'cue_code':"on(0,()=>{tws.push({t:0,d:1000,e:eo,f:p=>$('#focus').setAttribute('cx',200+1000*p)});});"}
 
 
