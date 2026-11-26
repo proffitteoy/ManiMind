@@ -6,6 +6,40 @@ from manimind.executor import _source_chunks,_relevant_documents,_load_sources
 from manimind.production_control import work_list
 
 
+def test_editorial_receipts_fit_script_request_without_losing_source_text(plan):
+    import pytest
+    from manimind.execution_control import request_task, execute_request, RequestBlocked, PROFILES
+    from manimind.models import PipelineStage
+    from manimind.prompt_system import build_prompt_bundle, humanizer_edit_recipe
+
+    text='必须保留的原文与公式 $N-(d-1)\\tau$。\n'*600
+    measurements=[{'start':i,'end':i+1,'text':'原句','content_chars':2} for i in range(700)]
+    payload={'full_narration':'逐字口播。'*200,'documents':[{'excerpt':text}],
+        'humanizer_task':{'audit':{'statistics':{'sentences':measurements}},
+                          'measured_feedback':{'sentences':measurements}}}
+    recipe=humanizer_edit_recipe()
+    bundle=build_prompt_bundle(plan=plan,session_id='offline',role_id='coordinator',
+        stage=PipelineStage.PLAN,recipe=recipe,payload=payload)
+    sent=[]
+    def wire(prompt):
+        return {'model':'test','messages':[{'role':'system','content':bundle.system_prompt},
+                                          {'role':'user','content':prompt}]}
+    pretty=wire(json.dumps(payload,ensure_ascii=False,indent=2))
+    compact=wire(bundle.user_prompt)
+    size=lambda value:len(json.dumps(value,ensure_ascii=False,separators=(',',':')).encode())
+    assert size(compact)<PROFILES['script']['input_bytes']<size(pretty)
+    with request_task(plan,'offline',task_id='plan.storyboard',stage='plan',profile='script',
+                      dependencies='editor-fixture',recipe=recipe.name):
+        with pytest.raises(RequestBlocked,match='request_resource_limit'):
+            execute_request(payload=pretty,route='worker',endpoint='https://offline.test',
+                send=lambda:pytest.fail('oversize request must not send'))
+        execute_request(payload=compact,route='worker',endpoint='https://offline.test',
+            send=lambda:sent.append(1) or {'value':'offline fixture'})
+    assert sent==[1]
+    decoded=json.loads(bundle.user_prompt.split('输入载荷（JSON）：\n',1)[1])
+    assert decoded==payload and decoded['documents'][0]['excerpt']==text
+
+
 def test_research_chunks_cover_every_character_with_frozen_call_count(plan):
     source=Path(plan.source_bundle.paper_path)
     text='可信段落与公式。 alpha beta\n'*18000
@@ -46,3 +80,77 @@ def test_extraction_contract_bounds_answer_without_silently_slicing_it():
     reply['formula_candidates']=[]
     reply['document_findings']=[{'summary':'内容'*1001}]
     assert 'max_length_exceeded' in validate_role_output('explorer',reply)
+
+
+def test_source_scan_cache_resumes_without_buying_reads_and_invalidates_changed_sources(plan):
+    from manimind.executor import _source_findings_cache
+    from manimind.execution_control import digest
+    from manimind.runtime_store import _write_json
+    chunks=_source_chunks(plan)
+    path,identity,findings=_source_findings_cache(plan,chunks)
+    assert findings is None
+    rows=[{key:[] for key in ('document_findings','formula_candidates','glossary_candidates',
+        'story_beats','risk_flags','source_highlights')} for _ in chunks]
+    _write_json(path,{'identity':identity,'coverage':[{k:v for k,v in c.items() if k!='excerpt'} for c in chunks],
+        'findings':rows,'findings_sha256':digest(rows)})
+    assert _source_findings_cache(plan,chunks)[2]==rows
+    Path(plan.source_bundle.paper_path).write_text('变更后的原始资料。',encoding='utf-8')
+    assert _source_findings_cache(plan,_source_chunks(plan))[2] is None
+    path.write_text('{corrupt',encoding='utf-8')
+    assert _source_findings_cache(plan,chunks)[2] is None
+
+
+def test_five_small_findings_go_directly_to_final_summary(plan,monkeypatch):
+    from manimind.executor import _research_payload_fits
+    from manimind.prompt_system import lead_summary_recipe
+    from manimind.context_assembly import PromptSectionCache
+    assert _research_payload_fits(plan,'offline',{'explorer_findings':[{'summary':'事实'}]*5},
+        lead_summary_recipe(),PromptSectionCache())
+
+
+def test_reported_legacy_json_failure_can_reuse_finished_scans_only_with_matching_rules(plan):
+    from manimind.executor import _source_findings_cache
+    from manimind.models import TaskStatus
+    from manimind.runtime_store import _write_json
+    from manimind.production_control import state_path
+    chunks=_source_chunks(plan)
+    path,_,_=_source_findings_cache(plan,chunks)
+    rows=[{key:[] for key in ('document_findings','formula_candidates','glossary_candidates',
+        'story_beats','risk_flags','source_highlights')} for _ in chunks]
+    _write_json(path,{'coverage':[{k:v for k,v in c.items() if k!='excerpt'} for c in chunks],'findings':rows})
+    failure=Path(plan.runtime_layout.session_context_root)/'old'/'failures'/'json.json'
+    record={'detail':'model_output_not_json_object','work':work_list(plan,'facts')}
+    _write_json(failure,record)
+    _write_json(state_path(plan),{'error_ref':str(failure)})
+    next(t for t in plan.execution_tasks if t.id=='explore.references').status=TaskStatus.COMPLETED
+    assert _source_findings_cache(plan,chunks)[2]==rows
+    key=next(k for k in record['work']['bindings'] if k.endswith('explorer.md'))
+    record['work']['bindings'][key]='changed'
+    _write_json(failure,record)
+    assert _source_findings_cache(plan,chunks)[2] is None
+
+
+def test_summarize_five_materials_needs_one_final_lead_call(plan,tmp_path,monkeypatch):
+    from manimind.models import SourceBundle
+    from manimind.context_assembly import PromptSectionCache
+    from manimind.executor import run_ingest_stage,run_summarize_stage
+    from production_fixtures import wrap_role
+    files=[]
+    for index in range(5):
+        path=tmp_path/f'raw-{index}.md';path.write_text(f'条件{index}给出构造与对应结果。',encoding='utf-8')
+        files.append({'path':str(path),'role':'raw_material'})
+    plan.source_bundle=SourceBundle(documents=files)
+    calls=[]
+    def call(**kwargs):
+        calls.append(kwargs['role_id'])
+        if kwargs['role_id']=='explorer':
+            return {key:[] for key in ('document_findings','formula_candidates','glossary_candidates',
+                'story_beats','risk_flags','source_highlights')},{'source':'offline-fixture'}
+        assert kwargs['role_id']=='lead' and len(kwargs['payload']['explorer_findings'])==5
+        assert kwargs['payload']['documents'][0]['windows']
+        return {'research_summary':'这些材料展示构造的条件与结果。','glossary_terms':[],
+            'formula_catalog':[],'style_guide':[]},{'source':'offline-fixture'}
+    monkeypatch.setattr('manimind.executor._call_json_role',wrap_role(call))
+    run_ingest_stage(plan=plan,session_id='offline')
+    run_summarize_stage(plan=plan,session_id='offline',cfg=object(),prompt_cache=PromptSectionCache())
+    assert calls==['explorer']*5+['lead']

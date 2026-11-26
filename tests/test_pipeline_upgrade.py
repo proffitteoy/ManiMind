@@ -35,6 +35,20 @@ def review(item,text):
 
 
 
+def test_typed_materials_override_legacy_paths_and_focus_is_not_evidence(plan,tmp_path):
+    raw=Path(plan.source_bundle.paper_path)
+    focus=tmp_path/'重点.md';focus.write_text('重点解释构造为何有用。',encoding='utf-8')
+    plan.source_bundle=SourceBundle(paper_path='does-not-exist.pdf',documents=[
+        {'path':str(raw),'role':'raw_material'},{'path':str(focus),'role':'focus_points'}])
+    docs=_load_sources(plan)['docs']
+    assert [d.doc_role for d in docs]==['raw_material','focus_points']
+    assert _document_payloads(docs)[1]['doc_role']=='focus_points'
+    papers=humanizer.source_documents(docs)
+    assert len(papers)==1 and papers[0]['source']==str(raw)
+    assert production_brief(docs)[0]['text']==focus.read_text(encoding='utf-8')
+
+
+
 def test_child_logs_are_streamed_and_credentials_redacted(tmp_path,monkeypatch,capsys):
     secret='private-test-token-123456789'
     monkeypatch.setenv('MANIMIND_TEST_API_KEY',secret)

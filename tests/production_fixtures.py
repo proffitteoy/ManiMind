@@ -93,6 +93,10 @@ def understanding_reply(reply,payload):
 
 def wrap_role(call):
     def wrapped(**kwargs):
+        if kwargs['recipe'].name=='humanizer-editorial':
+            return {'full_narration':kwargs['payload']['full_narration'],
+                'narrative_contract':kwargs['payload']['candidate']['narrative_contract'],
+                'script_outline':[],'storyboard_master':{},'handoff_notes':{}},{'model':'fixture-editor'}
         if kwargs['recipe'].name=='audio-visual-plan':
             import copy
             script=copy.deepcopy(kwargs['payload']['candidate'])
@@ -113,11 +117,13 @@ def wrap_role(call):
                     'storyboard_master':{}, 'handoff_notes':{}}, {'model':'fixture-visual-plan'}
         if kwargs['recipe'].name == 'script-repair':
             candidate = kwargs['payload']['candidate']
-            return {'script_outline':candidate['segments'], 'narrative_contract':candidate['narrative_contract'],
+            return {'full_narration':kwargs['payload']['full_narration'], 'script_outline':candidate['segments'], 'narrative_contract':candidate['narrative_contract'],
                     'storyboard_master':{}, 'handoff_notes':{}}, {'model':'fixture-repair'}
         if kwargs['recipe'].name=='script-preflight':
-            return audit_reply(kwargs['payload']['candidate']),{'model':'fixture-auditor'}
+            return audit_reply(kwargs['payload']['candidate'],kwargs['payload']),{'model':'fixture-auditor'}
         reply,meta=call(**kwargs)
+        if kwargs['role_id']=='lead':
+            reply=understanding_reply(reply,kwargs['payload'])
         if kwargs['role_id']=='coordinator':
             reply=coordinator_reply(reply,kwargs['payload'])
         if kwargs['role_id']=='reviewer':

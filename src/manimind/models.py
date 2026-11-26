@@ -99,10 +99,13 @@ class InputDocRole(str, Enum):
 @dataclass(slots=True)
 class InputDocument:
     path: str
-    role: InputDocRole
+    role: InputDocRole = InputDocRole.RAW_MATERIAL
     title: str = ""
     consumer_roles: list[str] = field(default_factory=list)
     notes: str = ""
+
+    def __post_init__(self) -> None:
+        self.role = InputDocRole(self.role)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -116,11 +119,20 @@ class InputDocument:
 
 @dataclass(slots=True)
 class SourceBundle:
-    paper_path: str
+    paper_path: str = ""
     note_paths: list[str] = field(default_factory=list)
     audience: str = "大众观众"
     style_refs: list[str] = field(default_factory=list)
     documents: list[InputDocument] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.documents = [InputDocument(**item) if isinstance(item, dict) else item
+                          for item in self.documents]
+
+    def source_paths(self) -> list[str]:
+        """Explicit documents are authoritative; empty legacy paths are not files."""
+        paths = [d.path for d in self.documents] if self.documents else [self.paper_path, *self.note_paths]
+        return list(dict.fromkeys(p for p in paths if p))
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

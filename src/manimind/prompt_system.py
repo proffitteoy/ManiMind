@@ -203,7 +203,7 @@ def explorer_recipe() -> PromptRecipe:
             "不要直接改写脚本或分镜，只给结构化发现。",
             "风险点要具体到术语、证明缺口、符号歧义或镜头负担。",
             "优先核对 documents 中的方法与实验正文；excerpt_truncated=true 时须标明未覆盖范围。",
-            "完整覆盖当前输入区间，但按视频目标提取必要结论，不逐式抄录或穷尽术语。重要条件与遗漏的证据需求须明确；不要将精简摘要说成全文数学审核。",
+            "每条document_findings须保留带document_id/start/end/quote的原文证据和证明用途；focus_points及arrangement_guide只提取制作要求，不当科学证据。完整覆盖当前输入区间，但按视频目标提取必要结论，不逐式抄录或穷尽术语。重要条件与遗漏的证据需求须明确；不要将精简摘要说成全文数学审核。",
         ],
     )
 
@@ -220,7 +220,7 @@ def lead_summary_recipe() -> PromptRecipe:
             "只输出一个 JSON 对象。字段必须包含 "
             "`research_summary`, `glossary_terms`, `formula_catalog`, `style_guide`。"
             "research_summary 必须为非空中文字符串；glossary_terms 和 style_guide 必须为字符串数组；"
-            "formula_catalog 必须为对象数组，每项含 formula（LaTeX 字符串）、explanation、usage（三者均为字符串）。"
+            "formula_catalog 必须为对象数组，每项含 formula（LaTeX 字符串）、explanation、usage（三者均为字符串）。另返回humanizer_annotations，严格遵循humanizer_contract：document_id使用humanizer_sources首项，nodes/edges/main_theorems/arguments/coverage/reading_coverage/claims带真实原文区间与逐字quote。未识别的结果可人工锚定external_result；实验结果注明实验范围而非证明。外部文档由程序注入。不可补造证据。"
         ),
         extra_rules=[
             "研究总结要先讲结论，再讲证明主线和应用价值。",
