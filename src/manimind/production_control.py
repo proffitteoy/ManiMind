@@ -130,6 +130,9 @@ def _work_bindings(plan,action: str) -> dict:
                   for key in ('research.summary','formula.catalog','glossary')]
     if action in {'audio','batch','samples','repair','final'}:
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.narration.script'))
+    if action == 'audio':
+        paths += [root/'src/manimind/executor.py',root/'src/manimind/tts.py',root/'src/manimind/audio_timeline.py',
+                  root/'src/manimind/audio_quality.py',root/'configs/speech-pronunciation.json']
     if action in {'storyboard','batch','samples','repair','final'}:
         paths += [project/'audio-timeline.json',project/'timing_manifest.json']
     if action in {'batch','samples','repair','final'}:
@@ -153,6 +156,8 @@ def checkpoint_binding(plan, checkpoint: str, targets: list[str] | None = None, 
         quality = script.get('production_quality', {})
         value['audits'] = {k:quality.get(k) for k in ('source_sha256','policy_sha256','mathematical_audit','final_audit')}
     if checkpoint in {'audio', 'storyboard', 'batch', 'final'}:
+        reading=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
+        value['spoken_narration_sha256']=hashlib.sha256(reading.read_bytes()).hexdigest() if reading.is_file() else None
         path = timeline_path(plan)
         value['timeline'] = json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
         if value['timeline']:
@@ -268,17 +273,15 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
         script = _read(plan, 'narration.script')
         timing_path = Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
         provider = os.environ.get('MANIMIND_TTS_PROVIDER','powershell_sapi')
-        for row in script.get('script_outline', []):
-            if targets and row['segment_id'] not in targets:
-                continue
-            if provider == 'remote_speech':
-                from .tts import split_remote_text
-                count = len(split_remote_text(row['narration']))
-            else:
-                count = 1
-            add('plan', 'audio.'+row['segment_id'], 'tts',count,row['segment_id'])
-            if provider not in {'remote_speech','elevenlabs'}:
-                rows[-1].update(max_sends=0,max_input_bytes=0,max_output_tokens=0,local_compute=True)
+        if provider not in {'pocket_tts','f5_tts'}:
+            add('plan','audio.spoken-reading','script',1,'audio',recipes=['spoken-reading'])
+            add('plan','audio.spoken-reading-audit','text_audit',1,'audio',recipes=['spoken-reading-audit'])
+        add('plan', 'audio.complete_narration', 'tts',1,'audio')
+        rows[-1]['synthesis_scope']='complete_narration'
+        if provider not in {'remote_speech','elevenlabs'}:
+            rows[-1].update(max_sends=0,max_input_bytes=0,max_output_tokens=0,local_compute=True)
+        if provider in {'pocket_tts','f5_tts'}:
+            rows[-1]['blocking_reason']='当前后端依赖独立短块生成，不支持整稿连续配音。'
         if timing_path.exists():
             for row in rows:
                 row['reuse'] = 'verify_existing_waveform_first'
@@ -351,11 +354,15 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
     known,unknown={},0
     for row in rows:
         profile=row['profile']
-        if profile=='tts':
+        if row['task_id']=='audio.spoken-reading-audit':
+            selected=cfg.review
+            route,model=selected.route_name,selected.model
+            endpoint=selected.base_url+('/responses' if selected.wire_api=='responses' else '/chat/completions')
+        elif profile=='tts':
             provider=os.environ.get('MANIMIND_TTS_PROVIDER','powershell_sapi').strip()
             model=(os.environ.get('ELEVENLABS_MODEL','eleven_multilingual_v2') if provider=='elevenlabs'
                    else os.environ.get('MANIMIND_SPEECH_MODEL','qwen3-tts-1.7b-customvoice'))
-            endpoint=(f"https://api.elevenlabs.io/v1/text-to-speech/{os.environ.get('ELEVENLABS_VOICE_ID','<voice-id>')}?output_format=pcm_24000"
+            endpoint=(f"https://api.elevenlabs.io/v1/text-to-speech/{os.environ.get('ELEVENLABS_VOICE_ID','<voice-id>')}/with-timestamps?output_format=pcm_24000"
                       if provider=='elevenlabs' else os.environ.get('MANIMIND_SPEECH_BASE_URL','http://127.0.0.1:17666').rstrip('/')+'/v1/audio/speech')
             route=provider
         else:
@@ -773,7 +780,7 @@ def rework_preview(plan, checkpoint: str, segment_id: str | None = None, shot_id
             shots += [{**s,'segment_id':entry['segment_id']} for s in receipt.get('shots',[])]
         if not any(s['shot_id']==shot_id and s['segment_id']==segment_id for s in shots):
             raise ValueError('unknown_physical_shot')
-    targets=[segment_id] if segment_id and (visual or checkpoint=='audio') else [s.id for s in plan.segments]
+    targets=[segment_id] if segment_id and visual else [s.id for s in plan.segments]
     action='repair' if visual else checkpoint
     affected=(['target_media','adjacent_cuts','segment_preview','changed_unit_audit','final_review'] if visual
               else list(CHECKPOINTS[CHECKPOINTS.index(checkpoint):]))

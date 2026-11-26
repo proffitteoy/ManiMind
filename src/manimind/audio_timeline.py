@@ -21,6 +21,81 @@ def timeline_path(plan) -> Path:
     return Path(plan.runtime_layout.project_context_dir) / 'audio-timeline.json'
 
 
+def split_complete_audio(path: Path, outline: list[dict]) -> dict:
+    """Slice a completed take using provider timestamps; never estimate timing."""
+    from .bootstrap import sanitize_identifier
+    receipt_path = path.with_suffix('.receipt.json')
+    receipt = json.loads(receipt_path.read_text(encoding='utf-8')) if receipt_path.is_file() else {}
+    master_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    if receipt and receipt.get('wav_sha256') != master_sha:
+        raise ValueError('complete_audio_receipt_changed')
+    with wave.open(str(path), 'rb') as audio:
+        params = audio.getparams()
+        pcm = audio.readframes(params.nframes)
+    if params.nchannels != 1 or params.sampwidth != 2 or not params.nframes or len(pcm) != 2*params.nframes:
+        raise ValueError('complete_audio_requires_nonempty_mono_pcm16')
+    text = ''.join(row.get('spoken_text',row['narration']) for row in outline)
+    alignment = receipt.get('alignment')
+    offsets = [0]
+    for row in outline:
+        offsets.append(offsets[-1]+len(row.get('spoken_text',row['narration'])))
+    if alignment is not None:
+        if not isinstance(alignment,dict):
+            raise ValueError('complete_audio_alignment_invalid')
+        chars = alignment.get('characters', [])
+        starts = alignment.get('character_start_times_seconds', [])
+        ends = alignment.get('character_end_times_seconds', [])
+        if (not isinstance(chars, list) or not isinstance(starts,list) or not isinstance(ends,list)
+                or any(not isinstance(c,str) or len(c)!=1 for c in chars)
+                or ''.join(chars) != text or len(starts)!=len(text) or len(ends)!=len(text)):
+            raise ValueError('complete_audio_alignment_text_mismatch')
+        previous = 0.0
+        for start, end in zip(starts, ends):
+            if (any(type(t) not in (int,float) or not math.isfinite(t) for t in (start,end))
+                    or start < previous-1/params.framerate or end < start
+                    or end > params.nframes/params.framerate+1/params.framerate):
+                raise ValueError('complete_audio_alignment_invalid')
+            previous = end
+        cuts = [0] + [round(starts[index]*params.framerate) for index in offsets[1:-1]] + [params.nframes]
+    elif len(outline) == 1:
+        cuts = [0, params.nframes]
+    else:
+        failure = RuntimeError('complete_audio_alignment_required:' + str(path))
+        failure.audio_diagnostic = {'audio_path':str(path),'scope':'complete_narration',
+            'detail':'完整音轨已保存；后端未返回与整稿一致的实测时间戳，不能按字数切分或重新逐段配音。'}
+        raise failure
+    if any(a>=b for a,b in zip(cuts,cuts[1:])):
+        raise ValueError('complete_audio_alignment_empty_segment')
+    destination = path.parent/'aligned'/digest([master_sha,alignment])
+    destination.mkdir(parents=True, exist_ok=True)
+    result = {}
+    for index, row in enumerate(outline):
+        first, last = cuts[index:index+2]
+        target = destination/(sanitize_identifier(row['segment_id'])+'.wav')
+        data = pcm[first*2:last*2]
+        if target.exists():
+            with wave.open(str(target),'rb') as current:
+                if current.getparams() != params._replace(nframes=last-first) or current.readframes(last-first)!=data:
+                    raise ValueError('complete_audio_slice_changed')
+        else:
+            with wave.open(str(target),'wb') as current:
+                current.setparams(params._replace(nframes=last-first)); current.writeframes(data)
+        # One measured paragraph range does not claim word/sentence alignment.
+        record = {**receipt,'synthesis_scope':'aligned_complete_narration','complete_audio_path':str(path),
+            'complete_audio_sha256':master_sha,'source_start_sample':first,'source_end_sample':last,
+            'wav_sha256':hashlib.sha256(target.read_bytes()).hexdigest(),
+            'chunks':[{'text':row['narration'],'sample_count':last-first,
+                'duration_seconds':(last-first)/params.framerate,'sample_rate':params.framerate,
+                'source':'provider_alignment' if alignment is not None else 'full_take'}],
+            'writer':'complete audio alignment','consumers':['timeline','reviewer','finalize'],
+            'lifecycle':'sample slice of this complete take',
+            'invalidation':'complete WAV, approved narration or provider timestamps change'}
+        record.pop('alignment',None)
+        _write_json(target.with_suffix('.receipt.json'),record)
+        result[row['segment_id']] = {'audio_path':str(target),'duration_seconds':(last-first)/params.framerate}
+    return result
+
+
 def build_timeline(plan, script: dict, timing: dict) -> dict:
     previous = timeline_path(plan)
     spans = {}
@@ -40,7 +115,7 @@ def build_timeline(plan, script: dict, timing: dict) -> dict:
         for chunk in chunks:
             size = chunk.get('sample_count', round(chunk['duration_seconds'] * rate))
             boundaries.append({'text': chunk['text'], 'start_sample': cursor,
-                               'end_sample': cursor + size, 'source': 'tts_chunk'})
+                               'end_sample': cursor + size, 'source': chunk.get('source','tts_chunk')})
             cursor += size
         if chunks and abs(cursor - frames) > len(chunks):
             raise ValueError(f'tts_chunk_sample_coverage_mismatch:{sid}')
@@ -48,7 +123,7 @@ def build_timeline(plan, script: dict, timing: dict) -> dict:
         # Only identical chunk text can be imported as written subtitle spans.
         exact = ''.join(c['text'] for c in boundaries) == row['narration']
         sentences = [{'text': c['text'], 'start_seconds': c['start_sample'] / rate,
-                      'end_seconds': min(frames, c['end_sample']) / rate, 'source': 'tts_chunk'}
+                      'end_seconds': min(frames, c['end_sample']) / rate, 'source': c['source']}
                      for c in boundaries] if exact else []
         spans[sid] = {'audio_path': str(path), 'wav_sha256': wav_sha, 'sample_rate': rate,
                       'sample_count': frames, 'duration_seconds': frames / rate,
@@ -87,7 +162,7 @@ def validate_timeline(plan, script: dict, *, require_confirmed: bool = True, tim
             start, end = sentence.get('start_seconds'), sentence.get('end_seconds')
             if (any(isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) for t in (start, end))
                     or start < last - 1e-6 or end <= start or end > span['duration_seconds'] + 1e-6
-                    or sentence.get('source') not in {'tts_chunk', 'human'}):
+                    or sentence.get('source') not in {'tts_chunk', 'human', 'provider_alignment', 'full_take'}):
                 raise ValueError(f'timeline_invalid_interval:{sid}')
             last = end
         names = set()

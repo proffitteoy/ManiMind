@@ -132,6 +132,8 @@ def test_remote_speech_cache_version_regenerates_without_overwriting(
 
 @pytest.fixture
 def elevenlabs_response(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["offline-fixture", "{audio}", "{output}"]')
+    monkeypatch.setattr('manimind.executor._prepare_spoken_narration',lambda p,s,rows,cfg=None:[{**r,'spoken_text':r['narration']} for r in rows])
     state = {"requests": [], "data": b"\0\0" * 240, "content_type": "audio/pcm"}
     monkeypatch.setenv("ELEVENLABS_API_KEY", "test-elevenlabs-key")
     monkeypatch.setenv("ELEVENLABS_VOICE_ID", "testNarrator")
@@ -146,7 +148,7 @@ def elevenlabs_response(monkeypatch: pytest.MonkeyPatch):
     class Opener:
         def open(self, request, timeout):
             assert request.get_header("Xi-api-key") == "test-elevenlabs-key"
-            assert request.full_url == "https://api.elevenlabs.io/v1/text-to-speech/testNarrator?output_format=pcm_24000"
+            assert request.full_url == state.get('url', "https://api.elevenlabs.io/v1/text-to-speech/testNarrator?output_format=pcm_24000")
             assert 0 < timeout <= 3600
             state["requests"].append(json.loads(request.data))
             return Response()
@@ -316,6 +318,47 @@ def test_pocket_groups_short_clauses_without_splitting_words():
     assert all(16 <= len(piece) <= 32 for piece in grouped)
 
 
+def test_pocket_pronounces_observed_math_and_names_before_number_normalization():
+    from manimind.tts import pocket_spoken_text
+
+    pronunciations = json.loads((Path(__file__).resolve().parents[1] /
+        'configs/speech-pronunciation.json').read_text(encoding='utf-8'))
+    original = 'Kac、Klein 瓶、R⁹、Betti-2、第一 Betti 数、H1、Tree、SVM、KNN、sin t、cos t。'
+    spoken = pocket_spoken_text(original, pronunciations)
+    assert spoken == '卡茨、克莱因瓶、九维实数空间、贝蒂二、第一贝蒂数、一维同调、决策树、支持向量机、近邻分类器、正弦提、余弦提。'
+    assert original.startswith('Kac、Klein 瓶、R⁹、Betti-2')
+    assert pocket_spoken_text('Betti-2、-2、Kac Kacian', pronunciations) == '贝蒂二、-2、卡茨 Kacian'
+
+
+@pytest.mark.parametrize('brackets', [('(', ')'), ('（', '）'), ('[', ']')])
+def test_pocket_keeps_parameter_commas_inside_one_generation_piece(brackets):
+    from types import SimpleNamespace
+    from manimind.pocket_worker import _generation_pieces
+
+    left, right = brackets
+    expression = f'艾克斯{left}三百，三十{right}'
+    text = f'支持三圆候选模型：一个主圆加两个次级圆；{expression}只剩主圆；后面继续解释参数的选择。'
+    demo = SimpleNamespace(_split_for_generation=lambda model, text, **kw: [text],
+                           _tok_len=lambda model, text: len(text))
+    pieces = _generation_pieces(demo, None, text)
+    assert ''.join(pieces) == text
+    assert all(len(piece) <= 32 for piece in pieces)
+    assert any(expression in piece for piece in pieces)
+
+
+def test_repeatedly_failed_group_changes_its_clause_boundaries(monkeypatch):
+    from types import SimpleNamespace
+    from manimind.pocket_worker import _generation_pieces
+    demo=SimpleNamespace(_split_for_generation=lambda model,text,**kw:[text],
+                         _tok_len=lambda model,text:len(text))
+    text='先建立一个具体的几何对象，再改变它的尺度并观察连边，最后比较洞出现与消失的过程。'
+    initial=_generation_pieces(demo,None,text)
+    monkeypatch.setenv('MANIMIND_POCKET_FAILED_GROUPS',json.dumps([initial[0]],ensure_ascii=False))
+    repaired=_generation_pieces(demo,None,text)
+    assert initial[0] not in repaired and repaired!=initial
+    assert ''.join(repaired)==text and all(len(piece)<=32 for piece in repaired)
+
+
 def test_pocket_repartitions_only_quality_failures_with_a_bound(pocket_runtime, monkeypatch, tmp_path):
     from types import SimpleNamespace
     from manimind import tts
@@ -389,7 +432,7 @@ def test_pocket_clauses_share_decoding_baseline_and_preserve_reference_state(tmp
         calls.append((current,text,kwargs));return tensor
     model=SimpleNamespace(sample_rate=rate,get_state_for_audio_prompt=lambda _:state,generate_audio=generate)
     demo=SimpleNamespace(load=lambda:model,normalize_tn=lambda s:s,normalize_punct_width=None,
-        _trim_prompt=lambda path:path,_trim_edge_silence=lambda signal,sr:signal,_longest_interior_silence=lambda *_:0)
+        _trim_prompt=lambda path:path,_trim_edge_silence=lambda signal,sr,**_:signal,_longest_interior_silence=lambda *_:0)
     def write(path,signal,sr,**kwargs):
         with wave.open(str(path),'wb') as stream:
             stream.setnchannels(1);stream.setsampwidth(2);stream.setframerate(sr)
@@ -422,9 +465,16 @@ def test_pocket_clauses_share_decoding_baseline_and_preserve_reference_state(tmp
     assert all(current is state and kwargs=={'copy_state':True} for current,_,kwargs in calls)
     assert state=={'voice':'fixed-reference'}
     from manimind.audio_quality import inspect_wav
-    report=inspect_wav(tmp_path/'voice.wav',''.join(pieces),chunks=[
-        {'text':piece,'duration_seconds':1.25} for piece in pieces])
+    chunks=[json.loads((tmp_path/'chunks'/f'{hashlib.sha256(("offline-test"+piece).encode()).hexdigest()}.json').read_text(encoding='utf-8'))
+            for piece in pieces]
+    report=inspect_wav(tmp_path/'voice.wav',''.join(pieces),chunks=chunks)
     assert report['status']=='pass' and report['adjacent_checks'][0]['loudness_db']<.1
+    for piece in pieces:
+        path=tmp_path/'chunks'/f'{hashlib.sha256(("offline-test"+piece).encode()).hexdigest()}.wav'
+        with wave.open(str(path),'rb') as stream:
+            values=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2')
+        assert len(values)>=20000+round(.45*rate)
+        assert not values[20000:].any()
     before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (tmp_path/'chunks').iterdir()}
     pocket_worker.synthesize(str(tmp_path),reference,str(text),str(tmp_path/'resumed.wav'))
     assert len(calls)==2 and (tmp_path/'resumed.wav').read_bytes()==(tmp_path/'voice.wav').read_bytes()
@@ -432,7 +482,7 @@ def test_pocket_clauses_share_decoding_baseline_and_preserve_reference_state(tmp
     assert '"model_generations": 0, "chunk_cache_hits": 2' in capsys.readouterr().out
 
 
-def test_pocket_repartition_uses_new_seeds_and_preserves_failure_evidence(pocket_runtime,monkeypatch,tmp_path):
+def test_pocket_repair_uses_new_seed_window_and_preserves_failure_evidence(pocket_runtime,monkeypatch,tmp_path):
     from types import SimpleNamespace
     from manimind import tts
     original=tts.subprocess.run
@@ -442,14 +492,12 @@ def test_pocket_repartition_uses_new_seeds_and_preserves_failure_evidence(pocket
     def run(command,**kwargs):
         if 'importlib.metadata' in command[2]:
             return original(command,**kwargs)
-        offset=int(kwargs['env']['MANIMIND_POCKET_SEED_OFFSET'])
-        budget=int(kwargs['env']['MANIMIND_POCKET_CHUNK_TOKENS'])
-        seen.append((offset,budget))
-        assert seen==[(0,32),(6,40)][:len(seen)]
-        assert 'MANIMIND_POCKET_SKIP_TAKES' not in kwargs['env']
-        usage={'model_generations':6 if offset==0 else 0,'chunk_cache_hits':0}
+        seen.append(int(kwargs['env']['MANIMIND_POCKET_SEED_OFFSET']))
+        assert seen==([0] if len(seen)==1 else [0,6])
+        assert json.loads(kwargs['env']['MANIMIND_POCKET_FAILED_GROUPS'])==([] if len(seen)==1 else ['声音有结构。'])
+        usage={'model_generations':6 if len(seen)==1 else 0,'chunk_cache_hits':0}
         return SimpleNamespace(returncode=1,stderr='local_audio_stop_requested' if len(seen)==2 else 'pocket_chunk_quality_failed:0',stdout=
-            '\n'.join(json.dumps(row) for row in rows if offset==0)+'\nMANIMIND_LOCAL_USAGE='+json.dumps(usage))
+            '\n'.join(json.dumps(row) for row in rows if len(seen)==1)+'\nMANIMIND_LOCAL_USAGE='+json.dumps(usage))
     monkeypatch.setattr(tts.subprocess,'run',run)
     monkeypatch.setattr('manimind.execution_control.run_logged_process',run)
     with pytest.raises(RuntimeError,match='adjacent_pitch_drift') as failure:
@@ -471,3 +519,40 @@ def test_pocket_keeps_unmergeable_short_clause_within_token_limit():
     demo = SimpleNamespace(_split_for_generation=lambda model, text, **kw: [text],
                            _tok_len=lambda model, text: len(text))
     assert _generation_pieces(demo, None, ''.join(clauses)) == clauses
+
+
+@pytest.mark.parametrize('provider,text', [('pocket_tts','完整讲稿。'), ('f5_tts','完整讲稿。'), ('remote_speech','完整讲稿。'*130)])
+def test_complete_narration_never_falls_back_to_independent_chunks(monkeypatch,tmp_path,provider,text):
+    monkeypatch.setattr('manimind.tts.subprocess.run',lambda *_,**__:pytest.fail('unsupported backend must not start a model'))
+    with pytest.raises(RuntimeError,match='tts_complete_narration_unsupported'):
+        build_tts_adapter(provider).synthesize(TTSJob('demo',text,str(tmp_path/'whole.wav'),complete_narration=True))
+    assert not list(tmp_path.rglob('*.wav'))
+
+
+def test_elevenlabs_complete_manuscript_uses_one_request_and_keeps_real_alignment(elevenlabs_response,tmp_path):
+    import base64
+    text='第一句。第二句。'
+    alignment={'characters':list(text),'character_start_times_seconds':[i*.001 for i in range(len(text))],
+               'character_end_times_seconds':[(i+1)*.001 for i in range(len(text))]}
+    elevenlabs_response.update(content_type='application/json',
+        url='https://api.elevenlabs.io/v1/text-to-speech/testNarrator/with-timestamps?output_format=pcm_24000',
+        data=json.dumps({'audio_base64':base64.b64encode(b'\0\0'*240).decode(),'alignment':alignment}).encode())
+    job=TTSJob('demo',text,str(tmp_path/'whole.wav'),complete_narration=True)
+    adapter=build_tts_adapter('elevenlabs')
+    path=Path(adapter.synthesize(job))
+    assert adapter.synthesize(job)==str(path) and len(elevenlabs_response['requests'])==1
+    assert elevenlabs_response['requests'][0]['text']==text
+    receipt=json.loads(path.with_suffix('.receipt.json').read_text(encoding='utf-8'))
+    assert receipt['alignment']==alignment and receipt['synthesis_scope']=='complete_narration'
+
+
+def test_formula_readings_are_atomic_and_unknown_formulas_require_a_reading():
+    from manimind.tts import pocket_spoken_text,require_spoken_reading
+    readings=json.loads((Path(__file__).resolve().parents[1]/'configs/speech-pronunciation.json').read_text(encoding='utf-8'))
+    spoken=pocket_spoken_text('最大持续度 MP；N ≥ (d−1)τ；x(t+(d−1)τ)。',readings)
+    assert '最大持续度最大持续' not in spoken and spoken.count('大于等于')==1
+    assert not any(symbol in spoken for symbol in '≥−+')
+    require_spoken_reading(spoken)
+    assert pocket_spoken_text('d=d',{'d':'d等于d','=':'等于'})=='d等于d等于d等于d'
+    with pytest.raises(ValueError,match='formula_reading_required'):
+        require_spoken_reading('未知公式 x^7。')

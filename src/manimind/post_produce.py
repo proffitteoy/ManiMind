@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
+import hashlib
 import json
 import math
 import os
@@ -770,6 +771,11 @@ def _build_final_video(
 def _join_locked_audio(plan, targets: list[str], output: Path) -> str:
     import wave
     timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
+    if timing.get('synthesis_scope') == 'complete_narration' and set(targets)==set(timing['segments']):
+        master = Path(timing['complete_audio_path'])
+        if hashlib.sha256(master.read_bytes()).hexdigest()!=timing.get('complete_audio_sha256'):
+            raise ValueError('complete_narration_waveform_changed')
+        return str(master)
     paths = [Path(timing['segments'][sid]['audio_path']) for sid in targets if sid in timing['segments']]
     if not paths:
         raise RuntimeError('locked_audio_missing')

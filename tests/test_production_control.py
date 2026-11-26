@@ -133,6 +133,8 @@ def test_work_list_counts_all_operations_and_respects_local_tts(plan,monkeypatch
     write(plan,'narration.script',{'script_outline':[{'segment_id':'s1','narration':'你好。'}]})
     listing=work_list(plan,'audio')
     assert listing['totals']['max_sends']==0
+    assert len(listing['allowed'])==1
+    assert listing['allowed'][0]['task_id']=='audio.complete_narration'
     whole=full_work_list(plan)
     assert whole['totals']['max_sends']==sum(p['totals']['max_sends'] for p in whole['phases'])
     assert not state_path(plan).exists()

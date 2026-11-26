@@ -175,7 +175,7 @@ def _install_trace_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
     install_voice(monkeypatch)
     monkeypatch.setattr("manimind.executor.load_llm_runtime_config", lambda: object())
 
-    def _fake_generate_json_for_role(*, cfg, role_id, instructions, prompt):
+    def _fake_generate_json_for_role(*, cfg, role_id, instructions, prompt, **kwargs):
         del cfg, instructions, prompt
         if role_id == "explorer":
             return (

@@ -15,8 +15,21 @@ def _generation_pieces(demo, model, text: str) -> list[str]:
     limit = int(os.environ.get('MANIMIND_POCKET_CHUNK_TOKENS', '32'))
     if limit not in (32, 40):
         raise ValueError('invalid_pocket_chunk_budget')
-    clauses = re.findall(r'[^，。！？；、,!?;：:]*[，。！？；、,!?;：:]|[^，。！？；、,!?;：:]+$', text)
+    # A parameter separator in X(三百，三十) is not a speech boundary.
+    clauses, start, closing = [], 0, []
+    pairs = {'(': ')', '（': '）', '[': ']', '【': '】', '{': '}'}
+    for index, char in enumerate(text):
+        if char in pairs:
+            closing.append(pairs[char])
+        elif closing and char == closing[-1]:
+            closing.pop()
+        if char in '，。！？；、,!?;：:' and not closing:
+            clauses.append(text[start:index+1])
+            start = index+1
+    if start < len(text):
+        clauses.append(text[start:])
     pieces = []
+    failed_groups=set(json.loads(os.environ.get('MANIMIND_POCKET_FAILED_GROUPS','[]')))
     for clause in clauses:
         pieces.extend(demo._split_for_generation(model, clause, limit=limit, min_piece=1))
     # Choose boundaries across the whole paragraph. Greedy forward merging can
@@ -32,6 +45,7 @@ def _generation_pieces(demo, model, text: str) -> list[str]:
             cost, tail = best[stop]
             cost += 1 + max(0, 16-count)**2 + ((count-26)/26)**2
             cost += 2 * sum(group[:-1].count(mark) for mark in '。！？')
+            cost += 16 if group in failed_groups else 0
             choices.append((cost, [group]+tail))
         if not choices:
             raise ValueError('pocket_clause_exceeds_token_limit')
@@ -114,7 +128,21 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
                 torch.manual_seed(seed)
                 generations+=1
                 signal = model.generate_audio(state,piece,copy_state=True).detach().cpu().numpy().squeeze()
-                signal = demo._trim_edge_silence(signal, model.sample_rate)
+                signal = demo._trim_edge_silence(signal, model.sample_rate,
+                    pad=SPEECH_POLICY['max_edge_silence_seconds'])
+                # Keep every voiced sample and all interior pauses. Only add
+                # missing punctuation pauses at the tail; never stretch audio.
+                tail_pause = (SPEECH_POLICY['sentence_tail_pause_seconds']
+                    if re.search(r'[。！？!?][”’」』）)]*$',piece) else
+                    SPEECH_POLICY['clause_tail_pause_seconds'] if re.search(r'[，；、,;：:][”’」』）)]*$',piece) else 0)
+                if tail_pause:
+                    window=max(1,int(.02*model.sample_rate))
+                    voiced=[start for start in range(0,len(signal),window)
+                            if float(np.sqrt(np.mean(signal[start:start+window]**2)))>.002]
+                    if voiced:
+                        tail=len(signal)-min(len(signal),voiced[-1]+window)
+                        missing=max(0,round(tail_pause*model.sample_rate)-tail)
+                        signal=np.pad(signal,(0,missing))
                 sf.write(temporary,signal,model.sample_rate,subtype='PCM_16')
                 covered = {i for phrase in formula_phrases for match in re.finditer(re.escape(phrase), piece)
                            for i in range(match.start(), match.end())}
@@ -126,7 +154,7 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
                                     formula_units=formula_units)
                 check['formula_units'] = formula_units
                 interior = demo._longest_interior_silence(signal, model.sample_rate)
-                if interior > 1.2:
+                if interior > SPEECH_POLICY['max_generation_silence_seconds']:
                     check['issues'].append('long_interior_silence')
                     check['status'] = 'block'
                 # Volume is a deterministic local repair, not a reason to
@@ -141,6 +169,9 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
                     if abs(check['active_rms_dbfs']-target_level)>SPEECH_POLICY['max_adjacent_loudness_db']:
                         check['issues'].append('calibrated_loudness_drift')
                         check['status']='block'
+                check.update(longest_interior_silence_seconds=interior,boundary_tail_pause_seconds=tail_pause)
+                if interior > SPEECH_POLICY['pause_warning_seconds']:
+                    check.setdefault('observations',[]).append('long_interior_pause')
                 if records:
                     pair=compare_delivery(records[-1]['quality'],check)
                     check['previous_delivery_check']=pair
@@ -164,9 +195,6 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
             if not accepted:
                 print(json.dumps({'chunk':index,'text':piece,'failure':'pocket_chunk_quality_failed'},ensure_ascii=False),flush=True)
                 raise RuntimeError(f'pocket_chunk_quality_failed:{index}')
-        rates = [r['quality']['normalized_articulation_rate'] for r in records]
-        if max(rates)/min(rates)>SPEECH_POLICY['max_rate_ratio']:
-            raise RuntimeError('pocket_chunk_rate_drift')
         sf.write(output,np.concatenate(audio_parts),model.sample_rate,subtype='PCM_16')
         print('MANIMIND_CHUNKS='+json.dumps(records,ensure_ascii=False),flush=True)
         print('TN 规范化后文本: '+text,flush=True)

@@ -335,6 +335,11 @@ def require_audio_timing(plan, script: dict) -> None:
     if not timing_path.is_file():
         raise RuntimeError('audio_timing_required:rerun_plan')
     timing = json.loads(timing_path.read_text(encoding="utf-8"))
+    if timing.get('synthesis_scope') != 'complete_narration':
+        raise ValueError('complete_narration_required:legacy_segmented_audio')
+    complete = Path(timing.get('complete_audio_path',''))
+    if not complete.is_file() or timing.get('complete_audio_sha256') != hashlib.sha256(complete.read_bytes()).hexdigest():
+        raise ValueError('complete_narration_waveform_changed')
     from .audio_timeline import narration_identity
     if (timing.get('narration_sha256') != narration_identity(script)
             and timing.get("script_sha256") != fingerprint(script_content(script["script_outline"],script["narrative_contract"]))):
@@ -342,9 +347,28 @@ def require_audio_timing(plan, script: dict) -> None:
     audio = timing.get("audio_quality", {})
     if audio.get("status") != "pass" or audio.get("version") != PRODUCTION_VERSION:
         raise ValueError("audio_quality_required:rerun_plan")
-    from .audio_quality import SPEECH_POLICY
+    from .audio_quality import SPEECH_POLICY, COMPLETE_TAKE_POLICY
     if audio.get('policy')!=SPEECH_POLICY:
         raise ValueError('audio_quality_policy_changed:recheck_audio')
+    whole=audio.get('complete_take_review',{})
+    if (whole.get('status')!='pass' or whole.get('policy')!=COMPLETE_TAKE_POLICY
+            or whole.get('wav_sha256')!=timing['complete_audio_sha256']):
+        raise ValueError('complete_take_content_and_local_audio_review_required')
+    report=Path(whole.get('report_path',''))
+    if not report.is_file() or hashlib.sha256(report.read_bytes()).hexdigest()!=whole.get('report_sha256'):
+        raise ValueError('complete_take_review_evidence_changed')
+    reading_path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
+    if (not reading_path.is_file() or hashlib.sha256(reading_path.read_bytes()).hexdigest()!=timing.get('spoken_narration_sha256')):
+        raise ValueError('spoken_narration_changed:recheck_audio')
+    reading=json.loads(reading_path.read_text(encoding='utf-8'))
+    candidate=reading.get('candidate',{})
+    source=''.join(row['narration'] for row in script['script_outline'])
+    if (reading.get('status')!='pass' or reading.get('source_sha256')!=hashlib.sha256(source.encode()).hexdigest()
+            or reading.get('candidate_sha256')!=fingerprint(candidate)
+            or reading.get('audit',{}).get('status')!='pass'
+            or reading.get('audit',{}).get('candidate_sha256')!=reading.get('candidate_sha256')
+            or whole.get('spoken_text_sha256')!=hashlib.sha256(candidate.get('full_spoken_text','').encode()).hexdigest()):
+        raise ValueError('spoken_narration_audit_binding_changed')
     expected = {s["segment_id"] for s in script["script_outline"] if s.get("narration", "").strip()}
     if set(audio.get("segments", {})) != expected or set(timing.get("segments", {})) != expected:
         raise ValueError("audio_quality_coverage_mismatch")

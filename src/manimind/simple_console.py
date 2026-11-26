@@ -17,7 +17,7 @@ from .production_control import (LISTENING_CHECKS, _read, decide, load_control,
                                  project_lock, rework_preview, retry_block_reason, save_timeline, status)
 from .runtime_store import _write_json
 
-PARTS = {'facts': '资料理解与方向', 'script': '完整讲稿', 'audio': '完整配音',
+PARTS = {'facts': '资料理解与方向', 'script': '完整讲稿', 'spoken-reading':'数学与英文口播转换', 'audio': '完整配音',
          'storyboard': '分镜与代表样片', 'batch': '本批画面', 'final': '最终成片',
          'samples': '代表样片', 'repair': '局部修改', 'delivery': '正式交付'}
 CONTINUE = {'继续', 'c', 'continue'}
@@ -234,9 +234,23 @@ def review_page(plan, current):
                         body.append(f'<p>镜头 {esc(shot["shot_id"])}：{esc(shot.get("title", ""))}</p>')
     if checkpoint == 'audio' and current.get('status') == 'blocked':
         diagnostic = _audio_diagnostic(plan,current)
-        body.append('<h2>配音未完成，不能批准</h2><p>'+esc(_audio_reason(diagnostic))+'</p>')
+        audio = diagnostic.get('audio_path') or current.get('audio_master')
+        completed = bool(audio and Path(audio).is_file())
+        body.append('<h2>'+('音轨已生成，流程尚未完成' if completed else '配音未完成，不能批准')+'</h2><p>'+esc(_audio_reason(diagnostic))+'</p>')
+        if completed:
+            body.append(f'<audio controls src="{esc(Path(audio).resolve().as_uri())}"></audio>')
+            link(audio,'试听已生成的完整音轨（尚未批准）')
+        report_path=Path(diagnostic.get('quality_path') or '')
+        if report_path.is_file():
+            report=json.loads(report_path.read_text(encoding='utf-8')).get('complete_take_review',{})
+            labels={'suspected_speech_repetition':'疑似重复（ASR证据）','suspected_speech_omission':'疑似遗漏（ASR证据）',
+                'dense_explanation_pace':'解释句信息输出偏密','dense_formula_pace':'公式口播偏赶',
+                'fragmented_formula_speech':'公式内部长停顿','local_loudness_jump':'相邻语音响度落差',
+                'insufficient_true_peak_headroom':'真峰值余量不足','flat_top_waveform_suspect':'局部平顶波形疑点'}
+            for item in report.get('findings',[]):
+                body.append(f'<p>{item["start_seconds"]:.2f}–{item["end_seconds"]:.2f}秒：'+esc(labels.get(item['issue'],item['issue']))+'</p>')
         if diagnostic.get('text'):
-            body.append('<p><strong>失败的配音块：</strong>'+esc(diagnostic['text'])+'</p>')
+            body.append('<p><strong>相关口播文本：</strong>'+esc(diagnostic['text'])+'</p>')
         if diagnostic.get('segment_id'):
             body.append('<p>段落：'+esc(diagnostic['segment_id'])+'</p>')
         if isinstance(diagnostic.get('chunk_index'),int):
@@ -264,6 +278,11 @@ def review_page(plan, current):
             if not span['sentences']:
                 body.append('<p>未获得可验证的文字时间边界，不能猜测对齐。可回终端输入“第N段 时间：0-3.5 | 3.5-7”，每个范围对应上文的一句（句号/问号/感叹号分句），秒数须来自试听。</p>')
         body.append('</details>')
+    if checkpoint=='audio':
+        reading_path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
+        if reading_path.is_file():
+            reading=json.loads(reading_path.read_text(encoding='utf-8'))
+            body.append('<details><summary>数学与英文口播转换稿（API）</summary><p>'+esc(reading.get('candidate',{}).get('full_spoken_text',''))+'</p></details>')
     video = current.get('preview', {}).get('video')
     if video:
         body.append(f'<video controls style="max-width:100%" src="{esc(Path(video).resolve().as_uri())}"></video>')

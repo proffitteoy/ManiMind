@@ -974,144 +974,213 @@ def _read_dispatch_worker_limit(default: int = 3) -> int:
         return default
 
 
+def _prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=None) -> list[dict]:
+    """API part: convert notation to Chinese speech, then independently audit it."""
+    from .execution_control import request_task, digest
+    from .runtime_store import _write_json
+    import unicodedata
+    source = ''.join(row['narration'] for row in outline)
+    source_sha = hashlib.sha256(source.encode()).hexdigest()
+    from .production_control import active_feedback
+    reading_feedback=[f['reason'] for f in active_feedback(plan) if f['checkpoint']=='audio'
+                      and re.search(r'读|音译|符号|公式|英文|发音|念',f['reason'])]
+    prompt_dir=Path(__file__).resolve().parents[2]/'resources/prompts/shared'
+    instruction=(prompt_dir/'spoken-reading.md').read_text(encoding='utf-8')
+    review_instruction=(prompt_dir/'spoken-reading-audit.md').read_text(encoding='utf-8')
+    boundaries=[];offset=0
+    for row in outline[:-1]:
+        offset+=len(row['narration']);boundaries.append(offset)
+    policy_sha = digest([2,instruction,review_instruction,reading_feedback,boundaries])
+    path = Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
+    if path.is_file():
+        cached = json.loads(path.read_text(encoding='utf-8'))
+        if (cached.get('source_sha256')==source_sha and cached.get('policy_sha256')==policy_sha
+                and cached.get('status')=='pass' and cached.get('candidate_sha256')==digest(cached.get('candidate'))
+                and cached.get('audit',{}).get('candidate_sha256')==cached.get('candidate_sha256')):
+            candidate = cached['candidate']
+        else:
+            candidate = None
+    else:
+        candidate = None
+    def validate_reading(value):
+        if not isinstance(value,dict) or value.get('source_sha256')!=source_sha:
+            raise ValueError('spoken_reading_source_mismatch')
+        replacements=value.get('replacements')
+        if not isinstance(replacements,list):
+            raise ValueError('spoken_reading_replacements_required')
+        cursor,parts,terms=0,[],{}
+        for item in replacements:
+            if not isinstance(item,dict):raise ValueError('spoken_reading_invalid_source_span')
+            start,end=item.get('start_char'),item.get('end_char')
+            if (type(start) is not int or type(end) is not int or start<cursor or end<=start or end>len(source)
+                    or item.get('written')!=source[start:end] or item.get('kind') not in {'mathematics','english','number'}
+                    or re.search(r'[\u3400-\u9fff]',source[start:end])
+                    or any(start<boundary<end for boundary in boundaries)
+                    or not isinstance(item.get('spoken'),str) or not item['spoken'].strip()
+                    or not re.search(r'[A-Za-z0-9\\$^_⁰¹²³⁴⁵⁶⁷⁸⁹\u0370-\u03ff=+*/<>≥≤×÷∈∑∫√−-]',unicodedata.normalize('NFKC',item['written']))):
+                raise ValueError('spoken_reading_invalid_source_span')
+            if item['written'] in terms and terms[item['written']]!=item['spoken']:
+                raise ValueError('spoken_reading_inconsistent_term')
+            terms[item['written']]=item['spoken']
+            parts.extend([source[cursor:start],item['spoken']]);cursor=end
+        parts.append(source[cursor:])
+        spoken=''.join(parts)
+        if value.get('full_spoken_text')!=spoken:
+            raise ValueError('spoken_reading_reconstruction_mismatch')
+        normalized=unicodedata.normalize('NFKC',spoken)
+        if re.search(r'[A-Za-z0-9\\$^_%\u0370-\u03ff]',normalized) or any(unicodedata.category(c)=='Sm' for c in normalized):
+            raise ValueError('spoken_reading_unconverted_notation')
+        return value
+    schema={'type':'object','required':['source_sha256','replacements','full_spoken_text'],
+        'properties':{'source_sha256':{'type':'string'},'replacements':{'type':'array'},'full_spoken_text':{'type':'string'}}}
+    audit=cached['audit'] if candidate is not None else None
+    def validate_audit(value):
+        if not isinstance(value,dict):raise ValueError('spoken_reading_audit_invalid')
+        checks=value.get('checks',[])
+        if (value.get('candidate_sha256')!=digest(candidate) or value.get('status') not in {'pass','block'}
+                or not isinstance(checks,list) or any(not isinstance(c,dict) for c in checks)
+                or {c.get('name') for c in checks}!={'mathematics','english','coverage','repetition'}
+                or len(checks)!=4 or any(c.get('status') not in {'pass','block'} or not isinstance(c.get('evidence'),str) or not c['evidence'].strip() for c in checks)
+                or (value['status']=='pass' and any(c['status']!='pass' for c in checks))):
+            raise ValueError('spoken_reading_audit_invalid')
+        return value
+    if candidate is None:
+        cfg=cfg or load_llm_runtime_config()
+        _log_progress(session_id,'spoken-reading','口播转换 part：数学书面式与英文转中文读法')
+        payload={'source_sha256':source_sha,'full_narration':source,'pronunciation_feedback':reading_feedback,
+                 'paragraph_boundaries':boundaries}
+        with request_task(plan,session_id,task_id='audio.spoken-reading',stage='plan',profile='script',target='audio',
+                recipe='spoken-reading',dependencies={'source':source_sha,'policy':policy_sha}):
+            candidate,meta=generate_json_for_role(cfg=cfg,role_id='coordinator',instructions=instruction,
+                prompt=json.dumps(payload,ensure_ascii=False),contract=schema,validate=validate_reading)
+        candidate=validate_reading(candidate)
+        candidate_sha=digest(candidate)
+        with request_task(plan,session_id,task_id='audio.spoken-reading-audit',stage='plan',profile='text_audit',target='audio',
+                recipe='spoken-reading-audit',dependencies={'source':source_sha,'candidate':candidate_sha,'policy':policy_sha}):
+            audit,audit_meta=generate_json_for_role(cfg=cfg,role_id='reviewer',instructions=review_instruction,
+                prompt=json.dumps({**payload,'candidate':candidate,'candidate_sha256':candidate_sha},ensure_ascii=False),
+                validate=validate_audit)
+        audit=validate_audit(audit)
+        record={'source_sha256':source_sha,'policy_sha256':policy_sha,'candidate':candidate,'candidate_sha256':candidate_sha,
+            'audit':audit,'status':audit['status'],'requests':[meta,audit_meta],
+            'writer':'API spoken-reading part and independent reviewer','consumers':['tts','audio reviewer'],
+            'lifecycle':'this exact approved written manuscript and reading policy',
+            'invalidation':'written manuscript, conversion rules, candidate or audit changes'}
+        _write_json(path,record)
+        if audit['status']!='pass':
+            raise ValueError('spoken_reading_audit_blocked:'+str(path))
+    candidate=validate_reading(candidate)
+    validate_audit(audit)
+    # Preserve the written segmentation solely as alignment metadata. A formula
+    # replacement may not straddle a frozen visual paragraph boundary.
+    result=[];cursor=0
+    for row in outline:
+        end=cursor+len(row['narration']);local=[];offset=cursor
+        for item in candidate['replacements']:
+            a,b=item['start_char'],item['end_char']
+            if a<end and b>cursor:
+                if a<cursor or b>end:raise ValueError('spoken_reading_crosses_paragraph_boundary')
+                local.extend([source[offset:a],item['spoken']]);offset=b
+        local.append(source[offset:end])
+        result.append({**row,'spoken_text':''.join(local)});cursor=end
+    return result
+
+
 def _synthesize_and_build_timing(
-    *,
-    plan: ProjectPlan,
-    session_id: str,
-    storyboard_outline: list[dict[str, Any]],
-    handoff_notes: dict[str, Any],
-    cfg: LLMRuntimeConfig | None,
+    *, plan: ProjectPlan, session_id: str, storyboard_outline: list[dict[str, Any]],
+    handoff_notes: dict[str, Any], cfg: LLMRuntimeConfig | None,
     only_segments: list[str] | None = None,
 ) -> dict[str, Any]:
-    """在 workers 之前合成 TTS，生成 timing_manifest。
-
-    返回 timing_manifest dict，如果 TTS 不可用则返回空 dict。
-    """
+    """Synthesize the entire manuscript once, then align the received waveform."""
     from .tts import TTSJob, build_tts_adapter
     from .production_quality import NARRATION_PROFILE
-
-    tts_provider = os.environ.get("MANIMIND_TTS_PROVIDER", "powershell_sapi").strip()
-    try:
-        adapter = build_tts_adapter(tts_provider)
-    except (ValueError, RuntimeError) as exc:
-        raise RuntimeError(f"tts_adapter_unavailable:{exc}") from exc
-
-    output_dir = Path(plan.runtime_layout.output_dir) / "audio"
-    output_dir.mkdir(parents=True, exist_ok=True)
-
+    from .production_control import load_control, active_feedback
+    from .audio_timeline import split_complete_audio, narration_identity
+    from .audio_quality import check_production_audio, check_complete_take
+    from .execution_control import digest, request_task
+    from .runtime_store import _write_json
+    from .bootstrap import sanitize_identifier
     from datetime import datetime
 
-    segments_timing: dict[str, Any] = {}
-    old_path = Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
-    old = json.loads(old_path.read_text(encoding='utf-8')) if old_path.exists() else {}
-    from .audio_timeline import narration_identity, timeline_path
-    old_timeline = json.loads(timeline_path(plan).read_text(encoding='utf-8')) if timeline_path(plan).exists() else {}
-    new_identity = narration_identity({'script_outline':storyboard_outline})
-    from .production_control import load_control, active_feedback
+    provider = os.environ.get('MANIMIND_TTS_PROVIDER', 'powershell_sapi').strip()
+    rows = []
+    for entry in storyboard_outline:
+        sid = entry['segment_id']
+        text = (entry.get('narration') or entry.get('narration_text') or
+                handoff_notes.get(sid, {}).get('narration_text', ''))
+        if text:
+            rows.append({**entry, 'narration': text})
+    if provider in {'pocket_tts','f5_tts'}:
+        raise RuntimeError(f'{provider}_failed:tts_complete_narration_unsupported:{provider}')
+    if not os.environ.get('MANIMIND_AUDIO_TRANSCRIPT_COMMAND'):
+        raise RuntimeError('complete_audio_actual_transcript_required:请配置完整音轨的实际ASR命令；不以TTS时间戳冒充转写')
+    rows = _prepare_spoken_narration(plan,session_id,rows,cfg)
+    text = ''.join(row['spoken_text'] for row in rows)
+    if not text.strip():
+        raise ValueError('tts_complete_narration_empty')
     control = load_control(plan)
-
-    repair_round, repair_targets = 0, set()
-    while True:
-        for entry in storyboard_outline:
-            if segments_timing.get(entry.get('segment_id')) and entry.get('segment_id') not in repair_targets:
-                continue
-            seg_id = entry.get("segment_id", "")
-            narration_text = entry.get("narration") or entry.get("narration_text", "")
-            if not narration_text and seg_id in handoff_notes:
-                narration_text = handoff_notes[seg_id].get("narration_text", "")
-            if not narration_text:
-                continue
-
-            from .execution_control import digest
-            voice_revision=control.get('revisions',{}).get('audio:'+seg_id,0)
-            audio_path = output_dir / f"{seg_id}-{digest([narration_text,tts_provider,voice_revision])[:16]}.wav"
-            previous = old.get('segments',{}).get(seg_id)
-            prior_span = old_timeline.get('segments',{}).get(seg_id,{})
-            same_text = (old.get('narration_sha256') == new_identity or prior_span.get('narration')==narration_text)
-            measurement = old.get('audio_quality',{}).get('segments',{}).get(seg_id,{})
-            if previous and same_text and seg_id not in repair_targets and (only_segments is None or seg_id not in only_segments):
-                prior_path = Path(previous['audio_path'])
-                if prior_path.is_file() and measurement.get('wav_sha256') == hashlib.sha256(prior_path.read_bytes()).hexdigest():
-                    segments_timing[seg_id] = previous
-                    continue
-            job = TTSJob(
-                project_id=plan.project_id,
-                script_text=narration_text,
-                output_path=str(audio_path),
-                voice="default",
-                language="zh",
-                generation_revision=control.get('revisions',{}).get('audio:'+seg_id,0)+repair_round,
-                instructions=(NARRATION_PROFILE['delivery']+
-                    '\n本段反馈：'+next((f['reason'] for f in reversed(active_feedback(plan))
-                        if f['checkpoint']=='audio' and f['target'] in {seg_id,'audio'}),'无'))[:2000],
-            )
-            try:
-                from .execution_control import request_task
-                with request_task(plan, session_id, task_id='audio.' + seg_id, stage='plan',
-                                  profile='tts', target=seg_id,
-                                  dependencies={'text': narration_text, 'provider': tts_provider}):
-                    result_path = adapter.synthesize(job)
-                duration = _get_audio_duration(Path(result_path))
-            except Exception as exc:
-                if tts_provider.strip().lower() == 'pocket_tts':
-                    failure = RuntimeError(f'pocket_tts_failed:{seg_id}:{exc}')
-                    failure.audio_diagnostic = {'detail':str(exc)[:2000], **getattr(exc,'audio_diagnostic',{}),
-                                                'segment_id':seg_id, 'provider':'pocket_tts'}
-                    raise failure from exc
-                if tts_provider.strip().lower() in {"remote_speech", "elevenlabs"}:
-                    raise RuntimeError(f"remote_tts_failed:{type(exc).__name__}") from exc
-                raise RuntimeError(f"tts_failed:{seg_id}:{type(exc).__name__}") from exc
-
-            segments_timing[seg_id] = {
-                "audio_path": result_path,
-                "duration_seconds": duration,
-            }
-            _log_progress(session_id, "tts", f"segment={seg_id} duration={duration:.1f}s")
-
-        from .audio_quality import check_production_audio
-        reference_value = (os.environ.get("MANIMIND_POCKET_CALIBRATION_AUDIO") or os.environ.get("MANIMIND_POCKET_REFERENCE_AUDIO", "")) if tts_provider == "pocket_tts" else ""
-        quality = check_production_audio(segments_timing, storyboard_outline,
-                                         reference=Path(reference_value) if reference_value else None)
-        from .bootstrap import sanitize_identifier
-        quality_path = Path(plan.runtime_layout.session_context_root) / sanitize_identifier(session_id) / "artifacts" / "audio-quality.json"
-        quality_path.parent.mkdir(parents=True, exist_ok=True)
-        quality_path.write_text(json.dumps({"writer":"audio analysis", "consumer_roles":["lead","reviewer"],
-            "scope":"short_term", "lifecycle":"current script, WAVs and speech policy",
-            "invalidation":"script, voice, model, waveform or policy changes", **quality},ensure_ascii=False,indent=2),encoding="utf-8")
-        if quality['status']=='pass':
-            break
-        if tts_provider!='pocket_tts':
-            raise RuntimeError(f'audio_quality_failed:{quality_path}')
-        repair_targets = {sid for sid,report in quality['segments'].items() if report['status']!='pass'}
-        for pair in quality.get('adjacent_checks',[]):
-            if pair['status']=='block':
-                repair_targets.update([pair['from_segment'],pair['to_segment']])
-        if not repair_targets:
-            repair_targets = set(segments_timing)
-        repair_round += 1
-        repair_record = {'round':repair_round,'targets':sorted(repair_targets),'quality':quality,
-            'strategy':'regenerate failing units and boundary neighbors; recheck full production'}
-        from .runtime_store import _append_jsonl
-        _append_jsonl(quality_path.parent/'audio-repair.jsonl',repair_record)
-        _log_progress(session_id,'tts',f'全片复查退回，本地自动返修第 {repair_round} 轮：'+','.join(sorted(repair_targets)))
-    timing_manifest = {
-        "generated_at": datetime.now().isoformat(),
-        "tts_provider": tts_provider,
-        "segments": segments_timing,
-        "audio_quality": quality,
-    }
-    from .audio_timeline import narration_identity
-    timing_manifest['narration_sha256'] = narration_identity({'script_outline':storyboard_outline})
-
-    manifest_path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(
-        json.dumps(timing_manifest, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    _log_progress(session_id, "tts", f"timing_manifest saved segments={len(segments_timing)}")
-    return timing_manifest
-
+    # A return changes the next full take. A visual/segment identifier must not
+    # turn the audio job back into independent sentence or paragraph synthesis.
+    revision = digest({key:value for key,value in control.get('revisions', {}).items() if key.startswith('audio:')})
+    output = Path(plan.runtime_layout.output_dir)/'audio/complete'/f'{digest([text,provider,revision])}.wav'
+    output.parent.mkdir(parents=True, exist_ok=True)
+    job = TTSJob(project_id=plan.project_id, script_text=text, output_path=str(output),
+        voice='default', language='zh', complete_narration=True,
+        generation_revision=int(revision[:8],16),
+        instructions=(NARRATION_PROFILE['delivery']+'\n'+ '\n'.join(
+            item['reason'] for item in active_feedback(plan) if item['checkpoint']=='audio'))[:2000])
+    try:
+        with request_task(plan, session_id, task_id='audio.complete_narration', stage='plan',
+                profile='tts', target='audio', dependencies={'text':text,'provider':provider,
+                'synthesis_scope':'complete_narration','revision':revision}):
+            result = Path(build_tts_adapter(provider).synthesize(job))
+    except Exception as exc:
+        prefix = 'remote_tts' if provider in {'remote_speech','elevenlabs'} else provider if provider.endswith('_tts') else 'tts'
+        failure = RuntimeError(f'{prefix}_failed:{exc}')
+        failure.audio_diagnostic = {'detail': str(exc), 'provider':provider,
+            'scope':'complete_narration', **getattr(exc,'audio_diagnostic',{})}
+        raise failure from exc
+    # These are sample slices of one already completed take, never new TTS jobs.
+    segments = split_complete_audio(result, rows)
+    reference_value = (os.environ.get('MANIMIND_POCKET_CALIBRATION_AUDIO') or
+                       os.environ.get('MANIMIND_POCKET_REFERENCE_AUDIO', '')) if provider=='pocket_tts' else ''
+    quality = check_production_audio(segments, rows,
+        reference=Path(reference_value) if reference_value else None)
+    spoken_path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
+    reading=json.loads(spoken_path.read_text(encoding='utf-8')) if spoken_path.is_file() else {}
+    try:
+        quality['complete_take_review']=check_complete_take(result,text,
+            formula_readings=[r['spoken'] for r in reading.get('candidate',{}).get('replacements',[]) if r.get('kind')=='mathematics'],
+            log_path=Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'audio-transcript.log')
+    except Exception as exc:
+        exc.audio_diagnostic={'detail':str(exc),'audio_path':str(result),'scope':'complete_narration'}
+        raise
+    if quality['complete_take_review']['status']!='pass':
+        quality['status']='block'
+        quality.setdefault('issues',[]).extend(quality['complete_take_review']['issues'])
+    quality_path = (Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/
+                    'artifacts/audio-quality.json')
+    _write_json(quality_path, {'writer':'audio analysis','consumer_roles':['lead','reviewer'],
+        'scope':'short_term','lifecycle':'current complete take and speech policy',
+        'invalidation':'manuscript, voice, model, waveform, alignment or policy changes', **quality})
+    if quality['status'] != 'pass':
+        failure = RuntimeError(f'tts_complete_narration_quality_failed:{quality_path}')
+        failure.audio_diagnostic = {'detail':'完整配音未通过检查，已保留完整音轨；不会抽换句子或拼接其他候选。',
+            'audio_path':str(result),'quality_path':str(quality_path),'scope':'complete_narration'}
+        raise failure
+    # Word-level ASR evidence belongs to this session. Project timing keeps a
+    # bound receipt, not a second copy of short-term transcription diagnostics.
+    quality['complete_take_review']={key:value for key,value in quality['complete_take_review'].items() if key!='transcript'}
+    quality['complete_take_review'].update(report_path=str(quality_path),report_sha256=hashlib.sha256(quality_path.read_bytes()).hexdigest())
+    timing = {'generated_at':datetime.now().isoformat(),'tts_provider':provider,
+        'synthesis_scope':'complete_narration','complete_audio_path':str(result),
+        'complete_audio_sha256':hashlib.sha256(result.read_bytes()).hexdigest(),
+        'spoken_narration_sha256':hashlib.sha256(spoken_path.read_bytes()).hexdigest() if spoken_path.is_file() else None,
+        'segments':segments,'audio_quality':quality,
+        'narration_sha256':narration_identity({'script_outline':rows})}
+    _write_json(Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json',timing)
+    _log_progress(session_id,'tts',f'完整通稿一次配音完成，实测对齐 {len(segments)} 个视觉段落')
+    return timing
 
 def _get_audio_duration(audio_path: Path) -> float:
     """获取音频时长；WAV 读取实际采样数，其他格式优先使用 ffprobe。"""

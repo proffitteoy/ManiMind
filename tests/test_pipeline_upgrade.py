@@ -98,27 +98,172 @@ def test_child_logs_are_streamed_and_credentials_redacted(tmp_path,monkeypatch,c
     assert secret not in log.read_text(encoding='utf-8') and secret not in result.stdout
 
 
-def test_full_audio_repair_regenerates_only_bad_units_and_keeps_paid_calls_zero(plan,tmp_path,monkeypatch):
-    from types import SimpleNamespace
+def test_complete_narration_calls_tts_once_then_slices_the_same_pcm(plan,tmp_path,monkeypatch):
     from manimind.executor import _synthesize_and_build_timing
-    from production_fixtures import write_voice
-    calls=[];checks=[]
+    from production_fixtures import install_voice
+    from manimind import tts
+    import wave
+    install_voice(monkeypatch)
+    adapter=tts.build_tts_adapter('fixture')
+    calls=[]
     def synthesize(job):
-        calls.append((job.script_text,job.generation_revision))
-        return write_voice(Path(job.output_path).with_name(f'{len(calls)}.wav'),job.script_text)
-    def inspect(segments,outline,**kwargs):
-        checks.append(list(segments))
-        return {'status':'block' if len(checks)==1 else 'pass','version':2,'issues':[],
-            'segments':{sid:{'status':'block' if len(checks)==1 and sid=='s1' else 'pass'} for sid in segments},
-            'adjacent_checks':[]}
-    monkeypatch.setenv('MANIMIND_TTS_PROVIDER','pocket_tts')
-    monkeypatch.setattr('manimind.tts.build_tts_adapter',lambda _:SimpleNamespace(synthesize=synthesize))
-    monkeypatch.setattr('manimind.audio_quality.check_production_audio',inspect)
-    monkeypatch.setattr('manimind.executor.generate_json_for_role',lambda **_:pytest.fail('local repair must not buy model calls'))
+        calls.append(job)
+        return adapter.synthesize(job)
+    from types import SimpleNamespace
+    monkeypatch.setattr(tts,'build_tts_adapter',lambda _:SimpleNamespace(synthesize=synthesize))
+    monkeypatch.setenv('MANIMIND_TTS_PROVIDER','command')
     rows=[{'segment_id':'s1','narration':'第一个完整句子。'},{'segment_id':'s2','narration':'第二个完整句子。'}]
-    result=_synthesize_and_build_timing(plan=plan,session_id='offline',storyboard_outline=rows,handoff_notes={},cfg=None)
-    assert calls==[('第一个完整句子。',0),('第二个完整句子。',0),('第一个完整句子。',1)]
-    assert len(checks)==2 and result['audio_quality']['status']=='pass'
+    result=_synthesize_and_build_timing(plan=plan,session_id='offline',storyboard_outline=rows,handoff_notes={},cfg=None,only_segments=['s1'])
+    assert len(calls)==1 and calls[0].complete_narration
+    assert calls[0].script_text==''.join(row['narration'] for row in rows)
+    assert result['synthesis_scope']=='complete_narration'
+    with wave.open(result['complete_audio_path'],'rb') as audio:
+        complete=audio.readframes(audio.getnframes())
+    slices=[]
+    for segment in result['segments'].values():
+        with wave.open(segment['audio_path'],'rb') as audio:
+            slices.append(audio.readframes(audio.getnframes()))
+    assert b''.join(slices)==complete
+    from manimind.post_produce import _join_locked_audio
+    assert _join_locked_audio(plan,['s1','s2'],tmp_path/'unused.wav')==result['complete_audio_path']
+    assert not (tmp_path/'unused.wav').exists()
+
+
+def test_complete_take_quality_failure_does_not_regenerate_or_swap_sentences(plan,monkeypatch):
+    from production_fixtures import install_voice
+    from manimind import tts
+    from manimind.executor import _synthesize_and_build_timing
+    from types import SimpleNamespace
+    install_voice(monkeypatch)
+    adapter=tts.build_tts_adapter('fixture');calls=[]
+    def synthesize(job):
+        calls.append(job);return adapter.synthesize(job)
+    monkeypatch.setattr(tts,'build_tts_adapter',lambda _:SimpleNamespace(synthesize=synthesize))
+    monkeypatch.setattr('manimind.audio_quality.check_production_audio',lambda *_,**__: {'status':'block','issues':['test_failure']})
+    with pytest.raises(RuntimeError,match='complete_narration_quality_failed') as error:
+        _synthesize_and_build_timing(plan=plan,session_id='offline',storyboard_outline=[
+            {'segment_id':'s1','narration':'第一句。第二句。'}],handoff_notes={},cfg=None)
+    assert len(calls)==1 and Path(error.value.audio_diagnostic['audio_path']).is_file()
+    assert not (Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').exists()
+
+
+@pytest.mark.parametrize('mode',['pass','block','bad_span','changed_prose','span_rewrites_prose','copied_example_sha'])
+def test_api_spoken_reading_part_audits_exact_replacements_and_reuses_passed_artifact(plan,monkeypatch,mode):
+    from manimind.executor import _prepare_spoken_narration
+    source='空间 R⁹，模型 Transformer。'
+    replacements=[]
+    for written,spoken,kind in [('R⁹','九维实数空间','mathematics'),('Transformer','特兰斯福默','english')]:
+        start=source.index(written)
+        replacements.append({'start_char':start,'end_char':start+len(written),'written':written,'spoken':spoken,'kind':kind})
+    converted=source.replace('R⁹','九维实数空间').replace('Transformer','特兰斯福默')
+    calls=[]
+    def generate(**kwargs):
+        payload=json.loads(kwargs['prompt']);calls.append(kwargs['role_id'])
+        prompt_name='spoken-reading.md' if kwargs['role_id']=='coordinator' else 'spoken-reading-audit.md'
+        prompt_path=Path(__file__).resolve().parents[1]/'resources/prompts/shared'/prompt_name
+        assert kwargs['instructions']==prompt_path.read_text(encoding='utf-8')
+        assert all(tag in kwargs['instructions'] for tag in ('<positive_examples>','<counterexamples>','<worked_example>','JSON'))
+        assert payload['full_narration']==source
+        assert '138faa3fbdcc7c5c876d782776d06a81bc92016bb11e84ca96a7e59a3a02b6b9' not in kwargs['prompt']
+        if kwargs['role_id']=='coordinator':
+            import copy
+            response={'source_sha256':payload['source_sha256'],'replacements':copy.deepcopy(replacements),'full_spoken_text':converted}
+            if mode=='bad_span':response['replacements'][0]['start_char']+=1
+            if mode=='changed_prose':response['full_spoken_text']='改了正文。'+converted
+            if mode=='copied_example_sha':response['source_sha256']='138faa3fbdcc7c5c876d782776d06a81bc92016bb11e84ca96a7e59a3a02b6b9'
+            if mode=='span_rewrites_prose':
+                response['replacements']=[{'start_char':0,'end_char':len(source),'written':source,'spoken':'改写普通中文。','kind':'mathematics'}]
+                response['full_spoken_text']='改写普通中文。'
+        else:
+            response={'candidate_sha256':payload['candidate_sha256'],'status':'block' if mode=='block' else 'pass',
+                'checks':[{'name':name,'status':'block' if mode=='block' else 'pass','evidence':'逐项核对原稿和转换结果'}
+                          for name in ('mathematics','english','coverage','repetition')]}
+        return kwargs['validate'](response),{'route':'offline_stub'}
+    monkeypatch.setattr('manimind.executor.generate_json_for_role',generate)
+    rows=[{'segment_id':'s1','narration':source}]
+    if mode!='pass':
+        with pytest.raises(ValueError,match='spoken_reading_'):
+            _prepare_spoken_narration(plan,'offline',rows,object())
+        assert calls==(['coordinator','reviewer'] if mode=='block' else ['coordinator'])
+        return
+    result=_prepare_spoken_narration(plan,'offline',rows,object())
+    assert calls==['coordinator','reviewer'] and result[0]['spoken_text']==converted
+    assert rows[0]['narration']==source
+    assert _prepare_spoken_narration(plan,'offline',rows,object())==result
+    assert calls==['coordinator','reviewer']
+    # Production must send this API result, rather than reapplying a dictionary
+    # or passing the original written math/English to the voice provider.
+    from production_fixtures import install_voice
+    from manimind import executor,tts
+    from types import SimpleNamespace
+    install_voice(monkeypatch)
+    monkeypatch.setattr(executor,'_prepare_spoken_narration',_prepare_spoken_narration)
+    adapter=tts.build_tts_adapter('fixture');sent=[]
+    def synthesize(job):
+        sent.append(job.script_text);return adapter.synthesize(job)
+    monkeypatch.setattr(tts,'build_tts_adapter',lambda *_:SimpleNamespace(synthesize=synthesize))
+    monkeypatch.setenv('MANIMIND_TTS_PROVIDER','command')
+    executor._synthesize_and_build_timing(plan=plan,session_id='offline',storyboard_outline=rows,handoff_notes={},cfg=object())
+    assert sent==[converted] and calls==['coordinator','reviewer']
+    path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
+    cached=json.loads(path.read_text(encoding='utf-8'));cached['audit']['checks'][0]['status']='block'
+    path.write_text(json.dumps(cached),encoding='utf-8')
+    with pytest.raises(ValueError,match='audit_invalid'):
+        _prepare_spoken_narration(plan,'offline',rows,object())
+
+
+def test_spoken_prompt_worked_examples_have_real_offsets_and_hashes():
+    import re
+    from manimind.execution_control import digest
+    root=Path(__file__).resolve().parents[1]/'resources/prompts/shared'
+    examples=[]
+    for name in ('spoken-reading.md','spoken-reading-audit.md'):
+        text=(root/name).read_text(encoding='utf-8')
+        example=re.search(r'<worked_example>(.*?)</worked_example>',text,re.S)[1]
+        source=json.loads(re.search(r'<input_json>(.*?)</input_json>',example,re.S)[1])
+        result=json.loads(re.search(r'<output_json>(.*?)</output_json>',example,re.S)[1])
+        assert source['source_sha256']==hashlib.sha256(source['full_narration'].encode()).hexdigest()
+        examples.append((source,result))
+    source,candidate=examples[0]
+    cursor=0;parts=[]
+    for item in candidate['replacements']:
+        start,end=item['start_char'],item['end_char']
+        assert source['full_narration'][start:end]==item['written']
+        parts.extend([source['full_narration'][cursor:start],item['spoken']]);cursor=end
+    parts.append(source['full_narration'][cursor:])
+    assert ''.join(parts)==candidate['full_spoken_text']
+    review_input,review_output=examples[1]
+    assert review_input['candidate']==candidate
+    assert review_input['candidate_sha256']==review_output['candidate_sha256']==digest(candidate)
+    assert {check['name'] for check in review_output['checks']}=={'mathematics','english','coverage','repetition'}
+    assert all(check['status']=='pass' for check in review_output['checks'])
+
+
+@pytest.mark.parametrize('written,spoken,accepted',[
+    ('𝑥','艾克斯',True),('b₁','比下标一',True),('𝑥','𝑥',False),('b₁','比₁',False)])
+def test_api_reading_uses_unicode_codepoints_and_rejects_residual_math_glyphs(plan,monkeypatch,written,spoken,accepted):
+    from manimind.executor import _prepare_spoken_narration
+    source='取 '+written+'。';calls=[]
+    def generate(**kwargs):
+        payload=json.loads(kwargs['prompt']);calls.append(kwargs['role_id'])
+        if kwargs['role_id']=='coordinator':
+            value={'source_sha256':payload['source_sha256'],'replacements':[{
+                'start_char':2,'end_char':2+len(written),'written':written,'spoken':spoken,'kind':'mathematics'}],
+                'full_spoken_text':'取 '+spoken+'。'}
+        else:
+            value={'candidate_sha256':payload['candidate_sha256'],'status':'pass','checks':[
+                {'name':name,'status':'pass','evidence':'当前单一符号保留原身份，中文前后文不变'}
+                for name in ('mathematics','english','coverage','repetition')]}
+        return kwargs['validate'](value),{'route':'offline_stub'}
+    monkeypatch.setattr('manimind.executor.generate_json_for_role',generate)
+    rows=[{'segment_id':'s1','narration':source}]
+    if accepted:
+        assert _prepare_spoken_narration(plan,'offline',rows,object())[0]['spoken_text']=='取 '+spoken+'。'
+        assert calls==['coordinator','reviewer']
+    else:
+        with pytest.raises(ValueError,match='unconverted_notation'):
+            _prepare_spoken_narration(plan,'offline',rows,object())
+        assert calls==['coordinator']
 
 
 def test_pending_full_manuscript_matches_current_audit_without_legacy_scene_body(plan,tmp_path):
