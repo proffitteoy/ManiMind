@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .context_assembly import PromptSectionCache
-from .contract_store import validate_role_output, load_contract_for_role
+from .contract_store import validate_role_output
 from .llm_client import (
     LLMRuntimeConfig,
     generate_json_for_role,
@@ -170,17 +170,11 @@ class RoleExecutor:
                 ),
             )
         else:
-            def validate(parsed):
-                error=validate_role_output(self.role_id,parsed,self._recipe.name)
-                if error:
-                    raise ValueError('schema_validation_failed:'+error)
-                return parsed
             parsed, meta = generate_json_for_role(
                 cfg=self._cfg,
                 role_id=self.role_id,
                 instructions=bundle.system_prompt,
                 prompt=bundle.user_prompt,
-                validate=validate,contract=load_contract_for_role(self.role_id,self._recipe.name),
             )
             schema_error = validate_role_output(self.role_id, parsed)
             if schema_error:

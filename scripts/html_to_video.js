@@ -39,7 +39,6 @@ function startServer(dir) {
     '.html': 'text/html', '.js': 'application/javascript',
     '.css': 'text/css', '.json': 'application/json',
     '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml',
-    '.ttf': 'font/ttf', '.woff2': 'font/woff2',
   };
   const server = http.createServer((req, res) => {
     if (req.url === '/favicon.ico') { res.writeHead(204); res.end(); return; }
@@ -193,14 +192,6 @@ async function main() {
       () => window.__timelines && Object.keys(window.__timelines).length > 0,
       { timeout: 10000 }
     );
-    // Resolve local font faces before capturing; network-idle alone can leave
-    // unused faces unloaded and silently substitute a different title font.
-    report.fonts = await page.evaluate(async () => {
-      const local = [...document.fonts];
-      await Promise.all(local.map(face => face.load()));
-      await document.fonts.ready;
-      return local.map(face => ({ family: face.family, status: face.status }));
-    });
 
     report.chart_area_fraction = await page.evaluate(() => {
       const chart = document.querySelector('#chart'), stage = document.querySelector('#stage');

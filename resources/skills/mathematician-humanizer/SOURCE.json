@@ -1,40 +1,8 @@
 {
   "repository": "https://github.com/proffitteoy/Mathematician-Humanizer",
-  "revision": "82013b34476389d39d92a16ab78fc4291207e152",
+  "revision": "0f5d7399f7bb8c136bed573b851e47f352dec6fa",
   "version": "2.0.2",
-  "runtime_files": {
-    "math_reader/__init__.py": "a0d8c5617b562c744b8afd286ff48fb2d3e2115c7f2e06030c921ceaf1d69a08",
-    "math_reader/document.py": "ae07ac7514eb0ecdf84b857a8cf4328c7dcf8ff4d186ffeb00be07feb937c5e3",
-    "math_reader/graph.py": "4155efd1d750db7e605a89ebd199db1aa45b781109a77fe8dcd54ef2a1a81c8a",
-    "math_exposition/__init__.py": "0ff7753b98b8c53c1937dc07e20caaaaf23ca7841fe03e64ebb5d18a44a92b83",
-    "math_exposition/mcp.py": "6b46b2edca9b964504a0535454ed75407c58b991f8aa28f1f98ebb9ee3e0a8c9",
-    "math_exposition/prompts.py": "0751062f9c7c449545fb29f40902ed4658a14b0b06e9ff5d5a8e078c5575aa06",
-    "math_exposition/workflow.py": "f05b1a2c6179d4ef43a603ed661cfbb07481b425074d0c4f2c569d1ff73ef7cb",
-    "style_compiler/__init__.py": "f28a5fd10417ed430ce430d2b25cc5a147976f377111300f2f4e67df997d81c3",
-    "style_compiler/__main__.py": "935a1c1166b0c1ea35a82256345000bf2c73ded718d77773bc27a71ecce28f7d",
-    "style_compiler/cli.py": "3ac08be5c305ed56fe8c6e9786762a8e73a211d05c70be32940c50ae8d9416ca",
-    "style_compiler/contracts.py": "db0a61250becd56e2834eb71a81b93e32b93376d5d8896b4b74fabbbfad3a2c5",
-    "style_compiler/editorial.py": "40c6863c039bfbe800d56ba8e09fb99f56bcd49739f984cc65b5e7066da5aa14",
-    "style_compiler/english.py": "933722a335874d5d077ef23786e35f939baa9fa1804b946c283bda1882327794",
-    "style_compiler/features.py": "6b747335f0783e83bfec6276a85b3fa7947c38a69015c879afe35f5fbfe921b5",
-    "style_compiler/profiles.py": "ff1f139a949209a2248761be8fc4aee9aa5150959cc492dbe1ef0def00f90302",
-    "style_compiler/segmentation.py": "be78057bc27f9d8480c37c1e6160b5cc466385803fb094e1e0878e1171a288e8",
-    "style_compiler/statistics.py": "b9757666509c2755cdc5035c412f4ca80fa1355b1ecff59c817d83c091b80712",
-    "style_compiler/surface.py": "0baa32a88b8f289449be157fce994e877821c61ee153a3d64967c56415ad3265",
-    "style_compiler/linguistic/__init__.py": "96093de1d5099c93edfee1307b396fc63a98932836d818e09631b196594b485e",
-    "style_compiler/linguistic/adapter.py": "7293d7a82d627c1bedf11c6b1b0a05776a424ac8e538f982ebf87eca38221b21",
-    "style_compiler/linguistic/contracts.py": "c94eee6aa233eccbf4338421946c0aa9d89ee020a7ea7e80c65c209159be5ea0",
-    "style_compiler/linguistic/schema.py": "b8705caccc4f8849eed20e4b384469c4a8c25fe7781f4aaf8d3e5319a501ee71",
-    "style_compiler/linguistic/stanza_local.py": "8f8bd29b5d6a5fac673e874bd07105c3b1cde4d52f5ffeef2919868a882c7a81",
-    "style_compiler/linguistic/unicode_scripts.py": "2da9eb8e6162e67c3b4b468c538e0a75251feb6f2bc6f9c9d446969e80c309a4"
-  },
-  "resource_files": {
-    "SKILL.md": "c6c9b60299f7671b8551e063961966ffe270bb3e1511ba1e37c17e12d81bff4c",
-    "references/mathematical-understanding.md": "118f9e2e74b81e54479a5acfe16893c69e2e5efc761e20e4b056f47790148c7e",
-    "references/mathematician-style.md": "e25def69799326119a05e8923f35b60b51d12c45922e349211f4bf161bda6a5c",
-    "references/statistical-style.md": "6649403c1ebafe2722581bfbb35a0229e9e35ea2e2fd78d08c1b5251b24f8699",
-    "references/upstream-LICENSE.txt": "4ac4810254ab36d45419141aeb8e69bf50652cfafe5b2dab947d06d44e5cbf96"
-  },
-  "selection_reason": "Complete local Python package is a pinned dependency. Bundle the complete skill and references; website and deployment code are not used.",
-  "adaptation": "Continuous narration before technical segmentation; formula layout budget applies per visual beat."
+  "files": ["SKILL.md", "references/mathematical-understanding.md", "references/upstream-LICENSE.txt"],
+  "selection_reason": "Preserve the complete writing skill, mathematical evidence protocol and upstream copyright; do not copy server, deployment or linguistic parser implementations.",
+  "adaptation": "Video uses one continuous argument before scene segmentation. Formula layout budget is per visual beat; the document-wide default is not a whole-video formula cap. Visual identity is outside this integration."
 }

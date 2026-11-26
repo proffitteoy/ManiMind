@@ -64,8 +64,8 @@ def rerun(*, plan, session_id: str, source_manifest: str, runner_name: str,
         state = load_control(plan)
         if state['status'] in {'waiting_for_human','complete'}:
             return status(plan)
-        # The project lock excludes a live writer; stale running state resumes
-        # with the same ledger and still cannot replay an unknown request.
+        if state['status']=='running':
+            raise RuntimeError('project_execution_in_progress')
         if runner_name=='plan':
             action='storyboard' if replan_visuals else 'audio' if use_prepared_script else 'script'
             if state['action']!=action:return status(plan)

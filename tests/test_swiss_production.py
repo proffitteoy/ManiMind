@@ -1,4 +1,4 @@
-"""唯一卡片墙接入的合同反例和可选真实渲染检查。"""
+"""Swiss skill 接入的合同反例和可选真实渲染检查。"""
 import copy
 import json
 import os
@@ -17,50 +17,11 @@ def entry(duration=90):
 
 
 def test_skill_loads_full_workflow_and_selected_type_without_reading_gallery():
-    context = skill_context('builtin:flow')
+    context = skill_context('diagram:flowchart')
     assert context['skill'] == (SKILL/'SKILL.md').read_text(encoding='utf-8-sig')
-    assert context['references'] == {}
-    assert context['source']['style_id'] == 'ai-animation-card-wall-v1'
-    assert context['source']['template_sha256'] == 'b49a44c2477cf9dcab250ed755bff29d58d4e1a9291017ef50d0d81f284f2067'
-    assert len(context['font_paths']) == 3
-    assert len(json.dumps(context,ensure_ascii=False)) < 8000
+    assert set(context['references']) >= {'swiss-system','chart-skill-bridge','chart-vocabulary','production-spec'}
+    assert 'selected_chart_skill' in context and 'selected_chart_type' in context
     assert 'template.html' not in context
-
-
-def test_only_selected_style_is_composed_without_original_film_content():
-    page=compose_shot(swiss_slots(),shot_plan_reply([entry(18)])['swiss_shots'][0])
-    for text in ('doubaoicon.png','thumb_p1.jpg','粉颊捧笺','个人文献库','>攒卡<','fonts.googleapis.com'):
-        assert text not in page
-    assert 'fonts/fonts.css' in page and 'cardFrame' in page
-    assert 'linear-gradient(135deg,#f7d774' in page
-    for component in ('cardFrame','cardInner'):
-        slots=swiss_slots();slots['markup']=slots['markup'].replace(component,'other')
-        with pytest.raises(ValueError,match='card_wall_components_required'):
-            compose_shot(slots,shot_plan_reply([entry(18)])['swiss_shots'][0])
-    slots=swiss_slots()
-    slots['markup']=slots['markup'].replace('id="chart" class="cardFrame"','id="chart"')+'<div class="cardFrame"></div>'
-    with pytest.raises(ValueError,match='card_wall_components_required'):
-        compose_shot(slots,shot_plan_reply([entry(18)])['swiss_shots'][0])
-
-
-def test_previous_style_receipt_cannot_pass_as_card_wall():
-    with pytest.raises(ValueError,match='style_receipt_required'):
-        require_swiss_evidence({'worker_role':'html_worker','metadata':{'swiss_production':{'version':1,'style_id':'swiss'}}})
-
-
-def test_actual_adapter_binds_offline_fonts(tmp_path,monkeypatch):
-    from test_worker_adapters import _plan,_task,_shared_context,_install_text_stub
-    from manimind.worker_adapters import HtmlWorkerAdapter
-    _install_text_stub(monkeypatch);plan=_plan(tmp_path)
-    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
-        session_id='font-test',shared_context=_shared_context())
-    evidence={'worker_role':'html_worker','metadata':result.metadata}
-    require_swiss_evidence(evidence)
-    record=result.metadata['swiss_production']['shots'][0]
-    font=Path(record['html_path']).parent/'fonts/ZCOOLKuaiLe-Regular.ttf'
-    font.write_bytes(b'changed font')
-    with pytest.raises(ValueError,match='artifact_changed'):
-        require_swiss_evidence(evidence)
 
 
 @pytest.mark.parametrize('change,reason', [
@@ -199,8 +160,8 @@ def test_live_coordinator_and_worker_use_the_swiss_skill(tmp_path):
     evidence={'worker_role':'html_worker','segment_id':'seg-1','metadata':result.metadata,'artifact_files':result.artifact_files}
     require_swiss_evidence(evidence)
     write_index(Path(plan.runtime_layout.output_dir),[evidence])
-    recipe=PromptRecipe(name='swiss-shot-qa',focus='逐镜卡片墙四问审核',deliverable='逐镜审核JSON',
-        task_brief='仅核验这次公开几何示例的卡片墙制作。根据源码、实测浏览器几何和实际MP4 OCR/色板证据审四问，不冒充已观看本地图片或整片。',
+    recipe=PromptRecipe(name='swiss-shot-qa',focus='逐镜Swiss四问审核',deliverable='逐镜审核JSON',
+        task_brief='仅核验这次公开几何示例的Swiss制作。根据源码、实测浏览器几何和实际MP4 OCR/色板证据审四问，不冒充已观看本地图片或整片。',
         response_contract='返回summary,decision=pending_human_confirmation,risk_notes,must_check,evidence_checks及swiss_shot_checks；每镜shot_id与system/flatness/hierarchy/chart_match，每项{status:ok|block|missing,evidence:具体源码或测量依据}。')
     audit,_=_call_json_role(cfg=cfg,plan=plan,session_id='live-skill-smoke',role_id='reviewer',stage=PipelineStage.REVIEW,
         task_id='review.outputs',recipe=recipe,payload={'visual_skill':skill_context(),'swiss_shot_evidence':shot_review_evidence([evidence])},

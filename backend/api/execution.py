@@ -67,9 +67,8 @@ def execute_run_to_review(request: RunToReviewRequest) -> dict[str, Any]:
             session_id=request.session_id,
             source_manifest=source_manifest,
         )
-    except (RuntimeError,ValueError,OSError) as exc:
-        from manimind.failure import failure_summary
-        raise HTTPException(status_code=409, detail=failure_summary(exc)['message']) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {
         "result": result,
         "project_id": plan.project_id,
@@ -93,9 +92,8 @@ def execute_finalize(request: FinalizeRequest) -> dict[str, Any]:
             session_id=request.session_id,
             tts_provider=request.tts_provider,
         )
-    except (RuntimeError,ValueError,OSError) as exc:
-        from manimind.failure import failure_summary
-        raise HTTPException(status_code=409, detail=failure_summary(exc)['message']) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {
         "result": result,
         "project_id": plan.project_id,
@@ -122,8 +120,7 @@ def execute_rerun(request: RerunRequest) -> dict[str, Any]:
             shot_id=request.shot_id,
         )
     except (RuntimeError, ValueError, PermissionError) as exc:
-        from manimind.failure import failure_summary
-        raise HTTPException(status_code=409, detail=failure_summary(exc)['message']) from exc
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {
         "result": result,
         "project_id": plan.project_id,

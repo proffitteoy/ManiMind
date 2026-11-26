@@ -1,4 +1,4 @@
-"""固定卡片墙的母版与审核；保留历史swiss_*协议名，不参与改写旁白。"""
+"""Swiss skill 的分镜、母版装配和证据校验；不参与改写旁白。"""
 from __future__ import annotations
 
 import hashlib
@@ -9,10 +9,12 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[2]
-SKILL = ROOT / 'resources/skills/html-animation'
+SKILL = ROOT / 'resources/skills/swiss-shot-demos'
 CHART_TYPES = [f'builtin:{name}' for name in (
     'counter', 'bars', 'line', 'timeline', 'cycle', 'flow', 'comparison',
     'matrix', 'nested', 'layers', 'geometry', 'scatter')]
+CHART_TYPES += [f'diagram:{p.stem[5:]}' for p in sorted(
+    (SKILL/'assets/chart-skills/diagram-design/references').glob('type-*.md'))]
 KEY_FRACTIONS = (.02, .5, .75, .96)
 
 
@@ -21,18 +23,22 @@ def sha(path: Path) -> str:
 
 
 def skill_context(chart_type: str | None = None) -> dict:
-    """只读唯一风格的短规范；母版、字体和gallery不进入模型上下文。"""
+    """只读完整规则和选定图型，不把整份模板或 gallery 塞给模型。"""
     source = json.loads((SKILL/'SOURCE.json').read_text(encoding='utf-8'))
     if sha(SKILL/'assets/template.html') != source['template_sha256']:
         raise ValueError('swiss_upstream_template_not_pristine')
     context = {'source': source,
                'skill': (SKILL/'SKILL.md').read_text(encoding='utf-8-sig'),
                'adaptation': (SKILL/'ADAPTATION.md').read_text(encoding='utf-8'),
-               'font_paths': {p.stem: str(p.resolve()) for p in sorted((SKILL/'fonts').glob('*.ttf'))},
-               'references': {},
+               'references': {p.stem: p.read_text(encoding='utf-8-sig')
+                              for p in sorted((SKILL/'references').glob('*.md'))},
                'available_chart_types': CHART_TYPES}
-    if chart_type and chart_type not in CHART_TYPES:
-        raise ValueError('swiss_unknown_chart_type')
+    if chart_type and chart_type.startswith('diagram:'):
+        if chart_type not in CHART_TYPES:
+            raise ValueError('swiss_unknown_chart_type')
+        diagram = SKILL/'assets/chart-skills/diagram-design'
+        context['selected_chart_skill'] = (diagram/'SKILL.md').read_text(encoding='utf-8-sig')
+        context['selected_chart_type'] = (diagram/'references'/f'type-{chart_type.split(":")[1]}.md').read_text(encoding='utf-8-sig')
     return context
 
 
@@ -86,12 +92,6 @@ def compose_shot(slots: dict, shot: dict) -> str:
             raise ValueError('swiss_markup_outside_slot')
     if not all(re.search(rf'id=[\"\']{key}[\"\']', markup) for key in ('head', 'chart')):
         raise ValueError('swiss_head_and_chart_required')
-    layer = re.sub(r'<!--[\s\S]*?-->', '', markup)
-    chart = re.search(r'<[^>]+\bid=[\"\']chart[\"\'][^>]*>', layer)
-    inner = re.match(r'\s*(<[^>]+>)', layer[chart.end():]) if chart else None
-    if (not chart or not re.search(r'class=[\"\'][^\"\']*\bcardFrame\b', chart[0])
-            or not inner or not re.search(r'class=[\"\'][^\"\']*\bcardInner\b', inner[1])):
-        raise ValueError('card_wall_components_required')
     if re.search(r':root|(?:^|[,}\s])(?:body|html)\b|#(?:stage|cam|hud|introZ|chap|src)\b|@|</|url\(', css, re.I):
         raise ValueError('swiss_css_changes_chassis')
     # 检查JS标识符，而不是标签ID或口播注释里的单词（例如 s1-tick-1）。
@@ -107,18 +107,18 @@ def compose_shot(slots: dict, shot: dict) -> str:
     if re.search(r'\bid=[\"\'](?:stage|cam|hud|introZ|chap|src|shot-content)[\"\']', markup):
         raise ValueError('swiss_reserved_id')
     document = (SKILL/'assets/template.html').read_text(encoding='utf-8-sig')
-    # 保留所选卡片墙的原始CSS和底盘，只替换原片内容和专用cue。
+    # 上游原件保持不动；本地导出适配集中在此，升级时可逐字核对。
     document = re.sub(r'<link\b[^>]*>', '', document)
     document = re.sub(r'<title>.*?</title>', '<title>'+html.escape(shot['title'])+'</title>', document)
-    document = document.replace('</head>', '<link rel="stylesheet" href="fonts/fonts.css">'
-                                '<style>'+css+'</style></head>')
-    marker = '  <div id="cam">'
-    start = document.index(marker) + len(marker)
+    css_start = document.index('/* ─', document.index('.fx-draw.in'))
+    css_end = document.index('/* ─', document.index('.fish .say b'))
+    document = document[:css_start] + css + '\n' + document[css_end:]
+    start = document.index('    <!-- [改这里] 画面层')
     end = document.index('\n  </div>', start)
-    document = document[:start]+'\n<div id="shot-content">'+markup+'</div>'+document[end:]
+    document = document[:start]+'<div id="shot-content">'+markup+'</div>'+document[end:]
     document = re.sub(r'const DUR=\d+;', f"const DUR={round((shot['end_seconds']-shot['start_seconds'])*1000)};", document)
-    start = document.index('/* ── 生成：')
-    end = document.rindex('</script>')
+    start = document.index('on(300,')
+    end = document.index('/* ===== [不动] QA 专用', start)
     note = f'// {shot["start_seconds"]:.3f}s segment time / 0s shot time: '+json.dumps(shot['narration_quote'], ensure_ascii=False)+'\n'
     scoped = "(function(){const root=document.querySelector('#shot-content');const $=s=>root.querySelector(s),$$=s=>root.querySelectorAll(s);\n"+cues+'\n})();\n'
     document = document[:start]+note+scoped+document[end:]
@@ -126,27 +126,18 @@ def compose_shot(slots: dict, shot: dict) -> str:
                       lambda m:m[1]+html.escape(shot['shot_id'])+m[2], document)
     document = re.sub(r'(<div class="corner" id="src">).*?(</div>)',
                       lambda m:m[1]+html.escape(shot['source'])+m[2], document)
-    document = re.sub(r'(<div id="hudrow"><span>).*?(</span>)',
-                      lambda m:m[1]+html.escape(shot['title'])+m[2], document)
     bridge = (SKILL/'export-bridge.js').read_text(encoding='utf-8')
     bridge = bridge.replace('__MANIMIND_STYLE_PROFILE__', (ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
     document = document.replace('/* ===== [不动] 时间轴引擎 ===== */', bridge+'\n/* ===== [不动] 时间轴引擎 ===== */')
     contract = """
 window.__timelines={scene:{duration:()=>DUR/1000,seek(seconds){
   const target=Math.round(seconds*1000);
-  if(target<window.__swissClock)throw Error('Card-wall seek must be monotonic; reload for earlier frames');
+  if(target<window.__swissClock)throw Error('Swiss seek must be monotonic; reload for earlier frames');
   while(window.__swissClock<target){window.__swissClock=Math.min(target,window.__swissClock+1000/60);tick(window.__swissClock);}
   tick(window.__swissClock);
 }}};
 """
-    # Long bibliographies need normal word spacing: the template's uppercase
-    # tracking makes OCR read English titles as separate letters and can overlap
-    # the chapter corner. Keep existing short-source exports byte-for-byte.
-    source_style = ('<style>#src{text-transform:none;letter-spacing:normal;'
-                    'max-width:calc(100% - 520px);white-space:normal;'
-                    'line-height:1.3;text-align:right}</style>'
-                    if len(shot['source']) > 80 else '')
-    return document.replace('</body>', source_style+'<script>'+contract+'</script></body>')
+    return document.replace('</body>', '<script>'+contract+'</script></body>')
 
 
 def require_swiss_evidence(entry: dict) -> None:
@@ -157,9 +148,6 @@ def require_swiss_evidence(entry: dict) -> None:
     receipt = meta.get('swiss_production')
     if not isinstance(receipt, dict) or receipt.get('version') != 1:
         raise ValueError('swiss_production_receipt_required')
-    expected_style = skill_context()['source']['style_id']
-    if receipt.get('style_id') != expected_style:
-        raise ValueError('card_wall_style_receipt_required')
     if receipt.get('template_sha256') != sha(SKILL/'assets/template.html'):
         raise ValueError('swiss_template_changed')
     plan_path = Path(receipt['plan_path'])
@@ -171,11 +159,6 @@ def require_swiss_evidence(entry: dict) -> None:
     if [r['shot_id'] for r in records] != [s['shot_id'] for s in planned['shots']]:
         raise ValueError('swiss_shot_evidence_incomplete')
     for shot, record in zip(planned['shots'], records):
-        for font in (SKILL/'fonts').iterdir():
-            if font.is_file():
-                copied = Path(record['html_path']).parent/'fonts'/font.name
-                if record['bindings'].get(str(copied.resolve())) != sha(font):
-                    raise ValueError('card_wall_font_binding_required')
         for path, digest in record['bindings'].items():
             if sha(Path(path)) != digest:
                 raise ValueError('swiss_shot_artifact_changed')
@@ -241,6 +224,6 @@ def write_index(output_dir: Path, evidence: list[dict]) -> Path | None:
             rows.append(f'<tr><td>{html.escape(entry["segment_id"])}</td><td><a href="{link}">{html.escape(shot["title"])}</a></td><td>{shot["end_seconds"]-shot["start_seconds"]:.2f}s</td><td>{html.escape(shot["chart_type"])}</td><td>{shot["page_class"]}</td></tr>')
     if not rows:
         return None
-    path = output_dir/'card-wall-index.html'
-    path.write_text('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>卡片墙镜头总览</title><style>body{background:#F0E5C8;color:#211F1C;margin:64px;font:24px sans-serif}table{width:100%;border-collapse:collapse;background:#FFFDF4;border:3px solid #E8B93A;border-radius:22px}td,th{padding:20px;border-bottom:1px solid #E5D6AC;text-align:left}a{color:#211F1C}h1{background:#211F1C;color:#F7ECD2;border-radius:8px;padding:20px}</style><h1>卡片墙镜头总览</h1><table><tr><th>章节</th><th>镜头</th><th>时长</th><th>图表</th><th>分类</th></tr>'+''.join(rows)+'</table></html>', encoding='utf-8')
+    path = output_dir/'swiss-index.html'
+    path.write_text('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Swiss 镜头总览</title><style>body{background:#F0EFEB;color:#1C1C1A;margin:88px;font:24px sans-serif}table{width:100%;border-collapse:collapse}td,th{padding:20px;border-bottom:1px solid #8F8E88;text-align:left}a{color:#1C1C1A}h1{border-left:8px solid #F5572F;padding-left:24px}</style><h1>Swiss 镜头总览</h1><table><tr><th>章节</th><th>镜头</th><th>时长</th><th>图表</th><th>分类</th></tr>'+''.join(rows)+'</table></html>', encoding='utf-8')
     return path

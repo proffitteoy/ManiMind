@@ -9,11 +9,11 @@ ManiMind 是一个面向数学科普动画生产的多 Agent 编排项目。输�
 
 1. 预启动阶段加载文档与配置，检测工具链，注册能力路径。
 2. 主 Agent 解析论文与笔记，产出研究总结、公式目录与项目状态。
-3. 通稿经数学与语言复核后停等人工确认；配音试听并锁定句级时间轴后，再正式安排分镜和媒介。
+3. 协调 Agent 先完成整片通稿、分镜、数学审核和 Mathematician Humanizer 编辑复核，再生成并检查配音。
 4. 子 Agent 分别回写长期上下文和短期协作上下文。
 5. 实际音频与逐秒画面检查通过后生成 AI 草案；人工审核确认后进入字幕、剪辑拼接。
-6. 唯一风格固定为用户指定的 AI_Animation `shot-4-5_卡片墙越攒越好用.html`：暖纸、金边集换卡、彩色属性槽与贴纸。HTML、SVG、Manim 共用 `configs/visual-style.json` 和项目本地字体；数学仍由 Manim 精确渲染。
-7. 实测音频 → coordinator 镜头表 → HTML worker 内容插槽 → 原样板与确定性 cue/tws 导出 → 实际 MP4 四关键帧/OCR/色板 → AI 逐镜审核 → 人工门禁。固定资源在 `resources/skills/html-animation/`；其他模板入口已移除。详见 [制作质量流程](docs/制作质量流程.md)。
+6. 全部渲染器共用 AI_Animation Swiss 风格：纸灰底、炭黑、细线与橙色焦点；规范在 `configs/visual-style.json`，真实帧同时检查文字负担与色板。数学预审退回会定向返修一次再复审；显式 `--script-draft` 继续未审草稿时同样不能绕过审核。详见 [制作质量流程](docs/制作质量流程.md)。
+7. `swiss-shot-demos` 已接入制作链：实测音频 → coordinator 镜头选型表 → HTML worker 固定母版插槽 → 实际 MP4 四阶段检查 → reviewer 逐镜四问 → Swiss index 总览。失败交回 worker 有界返修，缺证据不得导出审阅视频或批准。
 
 ## 目录结构
 
@@ -35,6 +35,7 @@ ManiMind/
 ├─ resources/
 │  ├─ skills/html-animation/
 │  ├─ skills/manim/
+│  ├─ skills/swiss-shot-demos/
 │  └─ references/hyperframes/
 ├─ runtime/
 ├─ outputs/
@@ -42,8 +43,6 @@ ManiMind/
 ```
 
 ## 输入素材放置
-
-默认上传多份原始资料和一份重点笔记，使用 `source_bundle.documents` 分别声明 `raw_material` 与 `focus_points`。笔记决定重点和取舍，科学事实以原始资料为据；显式 documents 优先，旧字段仍兼容。示例见 `configs/pipeline.example.json`。
 
 - 论文主文档放 `inputs/papers/`（支持 `.md/.txt/.pdf`）。
 - 辅助笔记放 `inputs/notes/`。
@@ -59,13 +58,25 @@ ManiMind/
 powershell -ExecutionPolicy Bypass -File .\scripts\init-workspace.ps1
 ```
 
-2. 第三方同步只刷新 HyperFrames 工具白名单与显式指定的 Manim skill：
+2. 同步第三方精选资产（白名单）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\sync-thirdparty-assets.ps1 -DryRun
+powershell -ExecutionPolicy Bypass -File .\scripts\sync-thirdparty-assets.ps1
 ```
 
-卡片墙模板、短规范、字体与来源已经固定，脚本不会清空或覆盖 `resources/skills/html-animation/`，也不会恢复其他主题。更新该风格须按 `SOURCE.json` 手工核对来源与原件 SHA256。HyperFrames 按白名单更新渲染参考，保留项目适配的风格规则；刷新前先 DryRun 核对。
+注意：
+
+- 该脚本会先清空 `resources/skills/html-animation/` 与 `resources/references/hyperframes/` 后再复制白名单内容。
+- 当前仓库已经带有这两份资源；若未确认上游源码路径存在，不要直接重跑。
+- 需要刷新资源时，优先显式传入上游路径。
+
+源仓库不在项目根目录时，可显式传路径：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\sync-thirdparty-assets.ps1 `
+  -HtmlSkillSource "<AI-Animation-Skill-main 路径>" `
+  -HyperframesSource "<hyperframes-main 路径>"
+```
 
 3. 检查依赖：
 
@@ -84,21 +95,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\check-prerequisites.ps1
 
 ## 编排 CLI（新增）
 
-首轮连续完成资料理解、内部研究、Humanizer写稿和复核，停在完整通稿；后续保留音频、分镜与代表样片、分批粗剪、最终成片停点。研究材料供AI内部使用，不自动打开调研成果页。关闭终端后保留状态；等待期间不调用模型。
+生产入口现在每次只推进到下一个人工停点：事实与方向、通稿、音频、分镜与代表样片、分批粗剪、最终成片。关闭终端后保留状态；等待期间不调用模型。
 
 简单终端：`python -m manimind.main console <manifest.json> --session-id <session>`。每完成一部分，执行子进程退出，自动打开本地成果页；终端只等待“继续”“退出”或修改意见。关闭后重开仍停在原处，等待时不调用模型。文字意见可直接写“第二段标签太小”，目标不明确时只询问具体段落；未确认代表样片不能批量制作。音频成果页说明试听与实测范围，输入“继续”记录本次听审，无需勾选或编辑JSON。原Textual高级面板保留为`console ... --panel`，仅此选项需要`.[console]`或隔离的Textual依赖。默认入口使用标准库。
 
-本地Pocket配音先检查原始声音，再做受限的整块音量匹配并复测；切换备用分组不重复生成已试过的同一候选。声学失败自动更换语义分组与新种子，复用合格块，重做失败单位及必要邻居，再检查整段、跨段和完整WAV，到通过或用户停止。运行故障另行阻断；不会自动切换远程服务。音量匹配不能代替对发音和自然语调的完整试听。
+本地Pocket配音先检查原始声音，再做受限的整块音量匹配并复测；切换备用分组不重复生成已试过的同一候选。配音失败时打开具体句子与原因的本地说明，完整音轨尚未生成也能查看；资料与讲稿的批准保留。音量匹配不能代替对发音和自然语调的完整试听。
 
 费用控制由所有模型及付费TTS共用的持久化账本执行：逻辑任务最多两次实际发送，HTTP重试和内容修复共同消耗；重复执行复用响应；超时/断流等未知结果不自动重发。并发任务先原子预留再发送，未知费用不记为零。项目总预算可选，配置方法和状态生命周期见[制作质量流程](docs/制作质量流程.md)。
-
-Humanizer引文位置由本地精确计算；汇总证据不合格时，流程复用已读材料和候选，在同一请求额度内补读完整主论文并修复。阅读覆盖和数学判断仍须实际核查，不由缓存自动批准。
-
-所有结构化角色共用数据契约与自动修复，协议错误返回原角色，内容退回交写作者返修后重审。输入超量先无损压缩并共享重复内容，保持原预算；中断后按项目锁和原账本恢复。终端/API显示短故障说明，完整诊断留在会话日志，生命周期见[通用harness说明](docs/制作质量流程.md#通用-harness-收口2026-11-26)。
-
-讲稿审核只检查正文，不要求尚未制作的分镜。讲稿页先显示本次停止原因和完整草稿，历史审核与内部诊断收在详情中；旧分镜退回意见不作为当前失败原因或通过回执。
-
-语言编辑请求保留当前完整正文、原文窗口、数学审核和Humanizer任务；不重复携带写稿阶段的旧分镜与规划，使用紧凑JSON以遵守现有输入上限。
 
 - `work-plan <manifest> --all [--output <json>]`：离线汇总全部阶段的发送次数、累计输入/最大输出和图片上限，不调用模型。
 - `rework-plan <manifest> --checkpoint final --segment <id> [--shot <id>]`：只读预览具体返工目标、影响范围与生成额度；面板随选择即时展示。

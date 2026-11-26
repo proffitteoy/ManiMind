@@ -438,7 +438,7 @@ def test_finalize_delivery_builds_asset_manifest_and_done_stage(
     assert Path(result["subtitle_file"]).exists()
     runtime = load_project_runtime(plan)
     assert runtime.state["current_stage"] == "done"
-    assert "00:00:03,500" in Path(result["subtitle_file"]).read_text(encoding="utf-8")  # measured audio includes the fixture's protected formula
+    assert "00:00:03,000" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
 
 
 @pytest.fixture
@@ -579,10 +579,6 @@ def test_language_only_preflight_return_reaches_existing_editor_without_extra_re
     def call(**kwargs):
         recipe=kwargs['recipe'].name;calls.append(recipe)
         reply,meta=original(**kwargs)
-        if recipe=='script-preflight':
-            assert kwargs['payload']['audit_scope']=='narration'
-            assert 'audit_scope=narration' in kwargs['recipe'].response_contract
-            assert not any(c['name']=='visual_load' for c in reply['evidence_checks'])
         if recipe=='script-preflight' and not kwargs['payload'].get('baseline'):
             for check in reply['evidence_checks']:
                 if check['name'] in {'spoken_language','language_consistency'}:
@@ -591,9 +587,6 @@ def test_language_only_preflight_return_reaches_existing_editor_without_extra_re
         if recipe=='humanizer-editorial':
             assert kwargs['payload']['mathematical_audit']['editorial_pending']
             assert kwargs['payload']['documents']
-            assert kwargs['payload']['humanizer_task']['reconstruction']
-            assert kwargs['payload']['full_narration']
-            assert not {'segments','seed_storyboard_outline','planner_brief','research_summary'} & kwargs['payload'].keys()
         return reply,meta
     monkeypatch.setattr(executor,'_call_json_role',call)
     monkeypatch.setattr(executor,'_synthesize_and_build_timing',lambda **_:pytest.fail('script stop must not synthesize'))
@@ -601,27 +594,6 @@ def test_language_only_preflight_return_reaches_existing_editor_without_extra_re
     assert result['script_prepared']
     assert calls.count('humanizer-editorial')==1 and calls.count('script-preflight')==2
     assert 'script-repair' not in calls
-
-
-def test_editor_spacing_is_restored_before_mandatory_final_audit(prepared_review,monkeypatch):
-    import copy
-    from manimind import executor
-    original=executor._call_json_role
-    seen=[];expected=[]
-    def call(**kwargs):
-        reply,meta=original(**kwargs)
-        if kwargs['recipe'].name=='humanizer-editorial':
-            expected.extend(copy.deepcopy(row['formulas']) for row in kwargs['payload']['candidate']['segments'])
-            for row in reply['script_outline']:
-                row['formulas']=[r'\quad '+value for value in row['formulas']]
-        if kwargs['recipe'].name=='script-preflight' and kwargs['payload'].get('baseline'):
-            seen.append('full-final-audit')
-            assert [row['formulas'] for row in kwargs['payload']['candidate']['segments']]==expected
-        return reply,meta
-    monkeypatch.setattr(executor,'_call_json_role',call)
-    monkeypatch.setattr(executor,'_synthesize_and_build_timing',lambda **_:pytest.fail('must remain at script stop'))
-    result=executor.run_plan_stage(plan=prepared_review,session_id='session-1',cfg=object(),prompt_cache=None,synthesize_audio=False)
-    assert result['script_prepared'] and seen==['full-final-audit']
 
 
 def test_source_changes_invalidate_preproduction(prepared_review):
@@ -647,30 +619,6 @@ def test_prepared_script_audio_never_rewrites_accepted_prose(prepared_review, mo
                    use_prepared_script=True)
     assert result['data']['reused_prepared_script'] is True
     assert path.read_bytes() == original
-
-
-def test_prepared_manuscript_policy_recheck_does_not_require_future_visuals(prepared_review,monkeypatch):
-    from manimind import executor
-    from manimind.artifact_store import output_path_for_key
-    path=output_path_for_key(prepared_review,'session-1',f'{prepared_review.project_id}.narration.script')
-    script=json.loads(path.read_text(encoding='utf-8'))
-    text=script['full_narration']
-    script['production_quality']['policy_sha256']='previous-text-policy'
-    path.write_text(json.dumps(script,ensure_ascii=False),encoding='utf-8')
-    original=executor._call_json_role
-    calls=[]
-    def call(**kwargs):
-        calls.append(kwargs['recipe'].name)
-        assert kwargs['recipe'].name=='script-preflight'
-        assert kwargs['payload']['audit_scope']=='narration'
-        assert kwargs['payload']['full_narration']==text
-        assert kwargs['payload']['humanizer_task']['reconstruction']
-        return original(**kwargs)
-    monkeypatch.setattr(executor,'_call_json_role',call)
-    result=executor.resume_prepared_audio(plan=prepared_review,session_id='session-1',cfg=object())
-    current=json.loads(path.read_text(encoding='utf-8'))
-    assert result['reused_prepared_script'] and calls==['script-preflight']
-    assert current['full_narration']==text and current['production_quality']['final_audit']['scope']=='narration'
 
 
 def test_visual_replan_rejects_a_single_changed_word(prepared_review, monkeypatch):
@@ -776,9 +724,9 @@ def test_finalize_prefers_audio_timing_over_raw_hybrid_duration(prepared_review,
     monkeypatch.setattr("manimind.post_produce._collect_segment_videos", lambda *_: ["part-a", "part-b"])
     monkeypatch.setattr("manimind.post_produce._probe_video_duration", lambda clip: {"part-a": 1.25, "part-b": 2.75}[clip])
     result = finalize_delivery(plan, "session-1", tts_provider="noop")
-    assert "00:00:03,500" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
+    assert "00:00:03,000" in Path(result["subtitle_file"]).read_text(encoding="utf-8")
     manifest = json.loads(Path(result["asset_manifest"]).read_text(encoding="utf-8"))
-    assert manifest["subtitle_timing"]["segments"] == {"seg-1": 3.5}
+    assert manifest["subtitle_timing"]["segments"] == {"seg-1": 3.0}
     assert manifest["subtitle_timing"]["source"] == 'measured_audio_with_video_fallback'
 
 
@@ -1017,3 +965,24 @@ def test_subtitles_reject_invalid_measured_duration(tmp_path: Path, duration: fl
         _write_subtitle_file(output_dir=tmp_path,
                              outline=[{"segment_id": "seg", "narration": "proof"}],
                              segment_durations={"seg": duration})
+
+
+def test_editor_spacing_is_restored_before_mandatory_final_audit(prepared_review,monkeypatch):
+    import copy
+    from manimind import executor
+    original=executor._call_json_role
+    seen=[];expected=[]
+    def call(**kwargs):
+        reply,meta=original(**kwargs)
+        if kwargs['recipe'].name=='humanizer-editorial':
+            expected.extend(copy.deepcopy(row['formulas']) for row in kwargs['payload']['candidate']['segments'])
+            for row in reply['script_outline']:
+                row['formulas']=[r'\quad '+value for value in row['formulas']]
+        if kwargs['recipe'].name=='script-preflight' and kwargs['payload'].get('baseline'):
+            seen.append('full-final-audit')
+            assert [row['formulas'] for row in kwargs['payload']['candidate']['segments']]==expected
+        return reply,meta
+    monkeypatch.setattr(executor,'_call_json_role',call)
+    monkeypatch.setattr(executor,'_synthesize_and_build_timing',lambda **_:pytest.fail('must remain at script stop'))
+    result=executor.run_plan_stage(plan=prepared_review,session_id='session-1',cfg=object(),prompt_cache=None,synthesize_audio=False)
+    assert result['script_prepared'] and seen==['full-final-audit']

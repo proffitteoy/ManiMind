@@ -17,7 +17,6 @@ from .models import PipelineStage, SegmentModality, TaskStatus
 from .runtime_store import _write_json, load_execution_task_snapshot, persist_plan_snapshot
 
 CHECKPOINTS = ('facts', 'script', 'audio', 'storyboard', 'batch', 'final')
-HUMAN_CHECKPOINTS = CHECKPOINTS[1:]
 LISTENING_CHECKS = ('pronunciation','sentence_flow','voice_consistency','prosody')
 
 
@@ -27,24 +26,9 @@ def state_path(plan) -> Path:
 
 def load_control(plan) -> dict:
     path = state_path(plan)
-    state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {
-        'version': 2, 'status': 'ready', 'action': 'facts', 'approvals': [],
+    return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {
+        'version': 1, 'status': 'ready', 'action': 'facts', 'approvals': [],
         'revisions': {}, 'feedback': [], 'batch_size': 2, 'completed_batches': []}
-    if state.get('checkpoint')=='facts' and state['status']=='waiting_for_human':
-        state = {**state,'status':'ready','action':'facts','version':2}
-    if state.get('version',1)==1 and state.get('action') not in {'facts','script'}:
-        script_path=output_path_for_key(plan,'unused',f'{plan.project_id}.narration.script')
-        script=json.loads(script_path.read_text(encoding='utf-8')) if script_path.is_file() else {}
-        if script and script.get('writing_version')!=3:
-            # Read-only migration preview. Persist only after explicit advance;
-            # old decisions remain exact historical records, never new approvals.
-            state={**state,'version':2,'status':'ready','action':'facts','checkpoint':None,
-                'targets':[],'active_work':None,'rebuild_facts':True,
-                'legacy_approvals':[*(state.get('legacy_approvals') or []),*state.get('approvals',[])],
-                'approvals':[], 'rewrite_script':True}
-            if script.get('project_id')==plan.project_id and isinstance(script.get('planner_brief'),dict):
-                state['script_draft']=str(script_path)
-    return state
 
 
 def active_feedback(plan) -> list[dict]:
@@ -103,7 +87,8 @@ def _write(plan, name: str, payload: dict) -> None:
 
 
 def _sources(plan) -> dict:
-    paths = plan.source_bundle.source_paths()
+    paths = [plan.source_bundle.paper_path, *plan.source_bundle.note_paths,
+             *(d.path for d in plan.source_bundle.documents)]
     return {str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths}
 
 
@@ -121,9 +106,6 @@ def _work_bindings(plan,action: str) -> dict:
     if action=='script':
         paths+=list((root/'resources/skills/mathematician-humanizer').rglob('*.md'))
     project=Path(plan.runtime_layout.project_context_dir)
-    draft=load_control(plan).get('script_draft')
-    if draft and action in {'facts','script'}:
-        paths.append(Path(draft))
     paths.append(project/'execution-policy.json')
     if action!='facts':
         paths += [output_path_for_key(plan,'unused',f'{plan.project_id}.{key}')
@@ -179,10 +161,6 @@ def checkpoint_binding(plan, checkpoint: str, targets: list[str] | None = None, 
 def sync_routes(plan) -> None:
     """Approved/draft media choices determine task ownership, not formula presence."""
     from .workflow import build_worker_tasks, build_execution_tasks, build_review_checkpoints, build_agent_profiles
-    rows = _read(plan, 'narration.script').get('script_outline', [])
-    if rows and ([r['segment_id'] for r in rows] != [s.id for s in plan.segments]
-                 or _read(plan,'narration.script').get('writing_version')==3):
-        sync_script_segments(plan, rows)
     choices = _read(plan, 'storyboard.master').get('media_choices')
     if not choices:
         return
@@ -207,23 +185,6 @@ def sync_routes(plan) -> None:
     plan.agent_profiles = build_agent_profiles(plan.project_id,workers)
     plan.execution_tasks = generated
     plan.review_checkpoints = build_review_checkpoints(plan.project_id, workers)
-
-
-def sync_script_segments(plan, rows) -> None:
-    from .models import SegmentSpec
-    from .workflow import build_worker_tasks, build_execution_tasks, build_agent_profiles, build_review_checkpoints
-    old = {t.id:t for t in plan.execution_tasks}
-    plan.segments = [SegmentSpec(id=r['segment_id'],title=r.get('title',r['segment_id']),
-        goal=r.get('goal') or r.get('purpose',''),narration=r['narration'],
-        formulas=r.get('formulas',[]),modality=SegmentModality(r.get('modality','hybrid')),
-        estimated_seconds=r.get('estimated_seconds',20)) for r in rows]
-    plan.tasks = [task for segment in plan.segments for task in build_worker_tasks(plan.project_id,segment)]
-    plan.execution_tasks = build_execution_tasks(plan.project_id,plan.tasks)
-    for task in plan.execution_tasks:
-        if task.id in old:
-            task.status = old[task.id].status
-    plan.agent_profiles = build_agent_profiles(plan.project_id,plan.tasks)
-    plan.review_checkpoints = build_review_checkpoints(plan.project_id,plan.tasks)
 
 
 def _media_valid(plan,task_id: str) -> bool:
@@ -259,11 +220,11 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
         count=len(_source_chunks(plan))
         add('summarize', 'explore.references', 'research',count)
         add('summarize', 'summarize.research', 'research',_research_merge_count(count))
-    if action in {'facts', 'script'}:
+    elif action == 'script':
         add('plan', 'plan.research_brief', 'script')
         add('plan', 'plan.storyboard', 'script', 4,
             recipes=['continuous-script', 'coordinator-storyboard', 'script-repair', 'humanizer-editorial'])
-        add('plan', 'plan.storyboard', 'text_audit', 4, recipes=['script-preflight'])
+        add('plan', 'plan.storyboard', 'text_audit', 3, recipes=['script-preflight'])
     elif action == 'audio':
         script = _read(plan, 'narration.script')
         timing_path = Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
@@ -318,9 +279,7 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
     def reuse(row,reason):
         row.update(max_operations=0,max_sends=0,max_input_bytes=0,max_output_tokens=0,max_images=0,reuse=reason)
     if action=='facts' and not new_revision and not state.get('rebuild_facts') and all(_read(plan,k) for k in ('research.summary','glossary','formula.catalog')):
-        if (Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').is_file():
-            for row in rows:
-                if row['stage']=='summarize':reuse(row,'existing_verified_source_candidates')
+        for row in rows:reuse(row,'existing_candidates_pending_human_check')
     if action=='script' and not new_revision and not state.get('rewrite_script'):
         from .production_quality import require_preproduction
         try:
@@ -386,16 +345,6 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
 
 def status(plan) -> dict:
     state = load_control(plan)
-    from .failure import failure_summary
-    if state['status']=='running':
-        try:
-            with project_lock(plan):
-                state={**state,'status':'blocked','error':'interrupted_run','failure':failure_summary('interrupted_run')}
-        except RuntimeError as exc:
-            if str(exc)!='project_execution_in_progress':
-                raise
-    if state['status']=='blocked' and not state.get('failure'):
-        state={**state,'failure':failure_summary(state.get('error') or 'unknown')}
     load_execution_task_snapshot(plan)
     sync_routes(plan)
     next_action=state.get('action','facts')
@@ -452,8 +401,6 @@ def locked_delivery(function):
 
 def require_prior_approvals(plan, state: dict) -> None:
     for approval in state['approvals']:
-        if approval['checkpoint']=='facts':
-            continue  # Historical fact approvals are not new human approvals.
         if approval['checkpoint']=='audio' and any(approval.get('listening_checks',{}).get(key) is not True for key in LISTENING_CHECKS):
             raise RuntimeError('audio_listening_confirmation_required')
         actual = checkpoint_binding(plan,approval['checkpoint'],
@@ -467,7 +414,7 @@ def require_prior_approvals(plan, state: dict) -> None:
 
 def require_delivery_approval(plan) -> None:
     state = load_control(plan)
-    if state['status']!='complete' or not set(HUMAN_CHECKPOINTS).issubset({a['checkpoint'] for a in state['approvals']}):
+    if state['status']!='complete' or not set(CHECKPOINTS).issubset({a['checkpoint'] for a in state['approvals']}):
         raise RuntimeError('production_checkpoints_required')
     covered = {sid for a in state['approvals'] if a['checkpoint'] in {'batch','storyboard'}
                for sid in a.get('targets',[]) if sid not in a.get('revoked_samples',[])}
@@ -519,15 +466,35 @@ def _wait(plan, state: dict, checkpoint: str, next_action: str, targets=None) ->
 
 
 def _existing_script(plan, session, cfg) -> bool:
-    from .production_quality import require_preproduction
-    script = _read(plan,'narration.script')
-    if not script or script.get('writing_version')!=3:
+    from .production_quality import (require_preproduction, require_script_audit, script_content,
+                                     fingerprint, source_fingerprint, policy_fingerprint, validate_script, NARRATION_PROFILE)
+    from .executor import _call_json_role, _relevant_documents
+    from .prompt_system import script_audit_recipe
+    script = _read(plan, 'narration.script')
+    if not script:
         return False
     try:
-        require_preproduction(script,plan)
-    except (ValueError,KeyError,OSError):
-        return False
-    return True
+        require_preproduction(script, plan)
+        return True
+    except ValueError:
+        # Keep exact existing narration; only a real current audit can upgrade
+        # an old receipt. Never manufacture an approval by rewriting its hash.
+        candidate = script_content(script['script_outline'], script['narrative_contract'])
+        require_script_audit(script.get('production_quality', {}).get('final_audit', {}).get('audit', {}),
+                             script.get('production_quality',{}).get('audited_script',candidate),
+                             phase='legacy_script',require_language=False)
+        if validate_script(candidate['segments'], candidate['narrative_contract']):
+            return False
+        audit, _ = _call_json_role(plan=plan, session_id=session, cfg=cfg, role_id='reviewer',
+            stage=PipelineStage.PLAN, task_id='plan.storyboard', recipe=script_audit_recipe(),
+            payload={'candidate':candidate, 'candidate_sha256':fingerprint(candidate),
+                     'documents':_relevant_documents(plan,candidate)}, prompt_cache=PromptSectionCache())
+        receipt = require_script_audit(audit, candidate, phase='current_script')
+        script['production_quality'].update(script_sha256=fingerprint(candidate), policy_sha256=policy_fingerprint(),
+            narration_profile=dict(NARRATION_PROFILE),
+            source_sha256=source_fingerprint(plan), mathematical_audit=receipt, final_audit=receipt)
+        _write(plan, 'narration.script', script)
+        return True
 
 
 def _visual_plan(plan, session, cfg) -> None:
@@ -550,9 +517,6 @@ def _visual_plan(plan, session, cfg) -> None:
                  'audio_timeline':timeline, 'research_summary':_read(plan,'research.summary')},
         prompt_cache=PromptSectionCache())
     outline = _normalize_storyboard_outline(plan, reply.get('script_outline'))
-    if script.get('writing_version')==3:
-        from .humanizer import bind_text
-        bind_text(script['full_narration'],outline)
     original = [(s['segment_id'],s['narration'],s['formulas']) for s in script['script_outline']]
     if [(s['segment_id'],s['narration'],s['formulas']) for s in outline] != original:
         raise ValueError('visual_plan_changed_locked_narration')
@@ -620,12 +584,10 @@ def advance(plan, session_id: str, source_manifest: str) -> dict:
     from .audio_timeline import build_timeline
     with project_lock(plan):
         state = load_control(plan)
-        if state.get('checkpoint')=='facts' and state['status']=='waiting_for_human':
-            state.update(status='ready',action='facts',version=2)
         if state['status'] in {'waiting_for_human','complete'}:
             return status(plan)
-        # Acquiring the OS lock proves the previous writer is no longer alive.
-        # Explicit resume keeps its ledger; sent/unknown requests remain blocked.
+        if state['status'] == 'running':
+            raise RuntimeError('interrupted_work_requires_explicit_return')
         reason = retry_block_reason(plan, state)
         if reason:
             raise RuntimeError(reason)
@@ -635,7 +597,7 @@ def advance(plan, session_id: str, source_manifest: str) -> dict:
         require_prior_approvals(plan,state)
         active_feedback(plan)
         action = state['action']
-        state.update(status='running', session_id=session_id, active_work=work_list(plan), error=None,failure=None)
+        state.update(status='running', session_id=session_id, active_work=work_list(plan), error=None)
         _write_json(state_path(plan), state)
         persist_plan_snapshot(plan=plan, session_id=session_id, source_manifest=source_manifest)
         try:
@@ -648,15 +610,10 @@ def advance(plan, session_id: str, source_manifest: str) -> dict:
             if action == 'facts':
                 if next(t for t in plan.execution_tasks if t.id=='ingest.sources').status!=TaskStatus.COMPLETED:
                     ex.run_ingest_stage(plan=plan,session_id=session_id)
-                if (not all(_read(plan,key) for key in ('research.summary','glossary','formula.catalog'))
-                        or not (Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').is_file()
-                        or state.get('rebuild_facts')):
+                if not all(_read(plan,key) for key in ('research.summary','glossary','formula.catalog')) or state.get('rebuild_facts'):
                     ex.run_summarize_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache())
                 state['rebuild_facts'] = False
-                state['facts_binding'] = checkpoint_binding(plan,'facts')
-                action = 'script'
-                state['action'] = 'script'
-                _write_json(state_path(plan),state)
+                return _wait(plan,state,'facts','script')
             if action == 'script':
                 if state.get('rewrite_script') or not _existing_script(plan,session_id,config()):
                     ex.run_plan_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache(),
@@ -676,7 +633,7 @@ def advance(plan, session_id: str, source_manifest: str) -> dict:
                     timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
                 except (OSError,ValueError,RuntimeError):
                     timing = ex._synthesize_and_build_timing(plan=plan,session_id=session_id,
-                        storyboard_outline=script['script_outline'],handoff_notes=_read(plan,'storyboard.master').get('handoff_notes',{}),cfg=None,
+                        storyboard_outline=script['script_outline'],handoff_notes=_read(plan,'storyboard.master').get('handoff_notes',{}),cfg=config(),
                         only_segments=(state.get('targets') or [s.id for s in plan.segments]) if state.get('redo_audio') else None)
                     timing['script_sha256'] = script['production_quality']['script_sha256']
                     _write_json(Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json',timing)
@@ -735,17 +692,11 @@ def advance(plan, session_id: str, source_manifest: str) -> dict:
             raise ValueError('unknown_production_action:'+action)
         except BaseException as exc:
             from .bootstrap import sanitize_identifier
-            from .failure import failure_summary
-            from .execution_control import redact_log
-            import traceback
-            summary=failure_summary(exc)
             path=Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'failures'/f'{digest([now(),str(exc)])[:20]}.json'
-            _write_json(path,{'exception':type(exc).__name__,'detail':redact_log(str(exc)),
-                             'traceback':redact_log(traceback.format_exc()),'failure':summary,
-                             'request':getattr(exc,'metadata',{}),'work':state.get('active_work'),
+            _write_json(path,{'exception':type(exc).__name__,'detail':str(exc),'work':state.get('active_work'),
                              **({'audio_diagnostic':exc.audio_diagnostic} if hasattr(exc,'audio_diagnostic') else {})})
             state.update(status='blocked',error=type(exc).__name__+':'+str(exc).split(':',1)[0][:120],
-                         error_ref=str(path),active_work=None,failure=summary)
+                         error_ref=str(path),active_work=None)
             _write_json(state_path(plan),state)
             raise
 
@@ -793,8 +744,6 @@ def decide(plan, session_id: str, *, decision: str, checkpoint: str | None = Non
         if checkpoint not in CHECKPOINTS:
             raise ValueError('checkpoint_required')
         if decision in {'approve','approved'}:
-            if checkpoint=='facts':
-                raise ValueError('facts_is_internal_not_human_checkpoint')
             if state['status'] != 'waiting_for_human' or checkpoint != current:
                 raise ValueError('checkpoint_not_waiting')
             actual = checkpoint_binding(plan,checkpoint,state.get('targets') or None)

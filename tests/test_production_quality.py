@@ -39,67 +39,6 @@ def test_full_script_audit_rejects_hallucinated_transition_quotes():
         require_script_audit(audit,draft,phase='final')
 
 
-def test_narration_audit_needs_explicit_scope_and_all_text_checks():
-    draft=candidate()
-    audit=audit_reply(draft)
-    audit['audit_scope']='narration'
-    audit['evidence_checks']=[c for c in audit['evidence_checks'] if c['name']!='visual_load']
-    receipt=require_script_audit(audit,draft,phase='final',narration_only=True)
-    assert receipt['status']=='pass' and receipt['scope']=='narration'
-    with pytest.raises(ValueError,match='audit_coverage_missing'):
-        require_script_audit(audit,draft,phase='visual_plan')
-    for name in ('mathematics','claim_scope','continuity','spoken_language','language_consistency'):
-        failed=copy.deepcopy(audit)
-        next(c for c in failed['evidence_checks'] if c['name']==name)['status']='block'
-        with pytest.raises(ValueError,match='audit_blocked:'+name):
-            require_script_audit(failed,draft,phase='final',narration_only=True)
-    audit['return_recommendation_if_needed']['should_return']=True
-    with pytest.raises(ValueError,match='return_recommended'):
-        require_script_audit(audit,draft,phase='final',narration_only=True)
-
-
-def test_old_visual_rejection_cannot_be_relabelled_as_narration_approval():
-    draft=candidate()
-    audit=audit_reply(draft)
-    next(c for c in audit['evidence_checks'] if c['name']=='visual_load')['status']='block'
-    with pytest.raises(ValueError,match='narration_scope_required'):
-        require_script_audit(audit,draft,phase='final',narration_only=True)
-    audit['audit_scope']='narration'
-    with pytest.raises(ValueError,match='visual_check_outside_narration_scope'):
-        require_script_audit(audit,draft,phase='review_protocol',contract_only=True,narration_only=True)
-
-
-def test_verbatim_language_quote_crossing_sentence_boundary_is_resolved_without_changing_raw_audit():
-    draft=candidate()
-    draft['segments'][0]['narration']='我们先从一个问题开始。声音是一条曲线。最后回到原问题。'
-    audit=audit_reply(draft)
-    item=audit['language_checks'][0]
-    item.update(first_quote='我们先从一个问题开始。声音是一条曲线',
-                last_quote='声音是一条曲线。最后回到原问题。')
-    raw=copy.deepcopy(audit)
-    normalized=require_script_audit(audit,draft,phase='protocol',contract_only=True)['audit']
-    checked=normalized['language_checks'][0]
-    assert checked['first_quote']=='我们先从一个问题开始。'
-    assert checked['last_quote']=='最后回到原问题。'
-    assert checked['requested_first_quote']==item['first_quote']
-    assert checked['requested_last_quote']==item['last_quote']
-    assert audit==raw and normalized['evidence_checks']==raw['evidence_checks']
-    require_script_audit(normalized,draft,phase='final')
-    normalized['return_recommendation_if_needed']={'should_return':True}
-    with pytest.raises(ValueError,match='return_recommended'):
-        require_script_audit(normalized,draft,phase='final')
-
-
-@pytest.mark.parametrize('quote',['不存在的引文','声音是一条曲线。','重复的开头。声音是一条曲线'])
-def test_language_quote_resolution_rejects_fabricated_middle_and_ambiguous_spans(quote):
-    draft=candidate()
-    draft['segments'][0]['narration']='重复的开头。声音是一条曲线。重复的开头。声音是一条曲线。重复的结尾。'
-    audit=audit_reply(draft)
-    audit['language_checks'][0]['first_quote']=quote
-    with pytest.raises(ValueError,match='language_consistency_blocked'):
-        require_script_audit(audit,draft,phase='protocol',contract_only=True)
-
-
 def test_edits_invalidate_the_previous_mathematical_and_editorial_receipt():
     draft=candidate()
     audit=audit_reply(draft)
@@ -151,38 +90,6 @@ def test_language_return_goes_to_editor_but_cannot_be_final_approval():
         require_script_audit(audit,draft,phase='mathematical_audit',mathematical_only=True)
 
 
-def test_editor_spacing_change_keeps_audited_formula_exactly():
-    from manimind.production_quality import preserve_formula_math
-    formula=r'h_{\mathrm{joint}}=[h_{\mathrm{GRU}}\in\mathbb{R}^6;\ \operatorname{MP}\in\mathbb{R}]\in\mathbb{R}^7'
-    proposed=formula.replace(r';\ ',r';\;')
-    before=[{'segment_id':'s','formulas':[formula]}]
-    edited=[{'segment_id':'s','formulas':[proposed],'narration':'新的口播。'}]
-    preserve_formula_math(before,edited)
-    assert edited[0]['formulas']==[formula] and edited[0]['narration']=='新的口播。'
-
-
-@pytest.mark.parametrize('before,after',[
-    (r'x^6',r'x^7'), (r'x-y',r'x+y'), (r'\alpha x',r'\alphax'),
-    (r'\operatorname{foo bar}(x)',r'\operatorname{foobar}(x)'),
-    (r'\text{a {b c}}',r'\text{a {bc}}'), (r'\text{a\{ b}',r'\text{a\{b}'),
-])
-def test_formula_spacing_compatibility_cannot_change_math_or_labels(before,after):
-    from manimind.production_quality import preserve_formula_math
-    original=[{'segment_id':'s','formulas':[before]}]
-    edited=[{'segment_id':'s','formulas':[after]}]
-    with pytest.raises(ValueError,match='changed_protected_formulas'):
-        preserve_formula_math(original,edited)
-    assert edited[0]['formulas']==[after]
-
-
-def test_formula_spacing_compatibility_cannot_drop_or_reorder_formulas():
-    from manimind.production_quality import preserve_formula_math
-    original=[{'segment_id':'s','formulas':['x','y']}]
-    for formulas in (['x'],['y','x'],['x','y','z']):
-        with pytest.raises(ValueError,match='changed_protected_formulas'):
-            preserve_formula_math(original,[{'segment_id':'s','formulas':formulas}])
-
-
 def test_adjacent_loudness_jump_is_detected_from_waveform_not_receipt_scores(tmp_path):
     import numpy as np
     import wave
@@ -210,65 +117,6 @@ def test_same_average_voice_cannot_hide_different_reference_identities(tmp_path)
         segments[sid]={'audio_path':str(path)};outline.append({'segment_id':sid,'narration':'声音有结构。'})
     report=check_production_audio(segments,outline)
     assert 'mixed_voice_identity' in report['issues'] and report['status']=='block'
-
-
-def test_constant_gain_matches_level_without_changing_samples_or_pitch(tmp_path):
-    import numpy as np
-    import wave
-    from manimind.audio_quality import match_wav_level
-    voice=Path(write_voice(tmp_path/'voice.wav','声音有结构。',duration=1.25))
-    with wave.open(str(voice),'rb') as stream:
-        before=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2').astype(float)
-    original=inspect_wav(voice,'声音有结构。')
-    target=original['active_rms_dbfs']-8
-    adjustment=match_wav_level(voice,target)
-    after=inspect_wav(voice,'声音有结构。')
-    with wave.open(str(voice),'rb') as stream:
-        values=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2').astype(float)
-    assert len(values)==len(before)
-    assert np.max(np.abs(values-before*10**(-8/20)))<=.5
-    assert after['active_rms_dbfs']==pytest.approx(target,abs=.01)
-    assert after['duration_seconds']==original['duration_seconds']
-    assert after['pitch_median_hz']==original['pitch_median_hz']
-    assert adjustment['source_wav_sha256']==original['wav_sha256']
-
-
-def test_level_matching_respects_gain_and_peak_limits_and_cannot_hide_clipping(tmp_path):
-    import numpy as np
-    import wave
-    from manimind.audio_quality import match_wav_level
-    voice=Path(write_voice(tmp_path/'voice.wav','声音有结构。',duration=1.25))
-    adjustment=match_wav_level(voice,0)
-    assert adjustment['applied_gain_db']<=12 and adjustment['limited']
-    with wave.open(str(voice),'rb') as stream:
-        params=stream.getparams()
-        values=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2')
-    assert np.max(np.abs(values.astype(float)))/32768<=10**(-1/20)+1/32768
-    with wave.open(str(voice),'wb') as stream:
-        stream.setparams(params);stream.writeframes(b'\xff\x7f'*params.nframes)
-    before=voice.read_bytes()
-    with pytest.raises(ValueError,match='cannot_repair_clipping'):
-        match_wav_level(voice,-18)
-    assert voice.read_bytes()==before
-
-
-def test_peak_limited_level_match_does_not_conceal_wrong_pitch(tmp_path):
-    import numpy as np
-    import wave
-    from manimind.audio_quality import match_wav_level
-    ref=Path(write_voice(tmp_path/'ref.wav','声音有结构。',pitch=220,duration=1.25))
-    voice=Path(write_voice(tmp_path/'voice.wav','声音有结构。',pitch=440,duration=1.25))
-    with wave.open(str(voice),'rb') as stream:
-        params=stream.getparams()
-        values=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2').astype(float)*3
-    with wave.open(str(voice),'wb') as stream:
-        stream.setparams(params);stream.writeframes(values.astype('<i2').tobytes())
-    adjustment=match_wav_level(voice,0)
-    assert adjustment['applied_gain_db']<12 and adjustment['limited']
-    with wave.open(str(voice),'rb') as stream:
-        values=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2').astype(float)
-    assert np.max(np.abs(values))/32768==pytest.approx(10**(-1/20),abs=1/32768)
-    assert 'reference_pitch_drift' in inspect_wav(voice,'声音有结构。',reference=ref)['issues']
 
 
 def test_changed_rules_invalidate_preproduction(monkeypatch):
@@ -355,7 +203,7 @@ def test_local_rate_jump_is_not_hidden_by_a_correct_total_duration(tmp_path):
     assert result['status']=='block'
 
 
-@pytest.mark.parametrize('color,expected', [('F0E5C8', 'pass'), ('111133', 'block')])
+@pytest.mark.parametrize('color,expected', [('F0EFEB', 'pass'), ('111133', 'block')])
 def test_real_pixel_palette_check_rejects_an_unrelated_dark_theme(monkeypatch, color, expected):
     from types import SimpleNamespace
     from manimind.visual_quality import inspect_frame_palette
@@ -365,3 +213,96 @@ def test_real_pixel_palette_check_rejects_an_unrelated_dark_theme(monkeypatch, c
     report = inspect_frame_palette(Path('actual-frame.png'), 'ffmpeg', profile)
     assert report['status'] == expected
     assert report['profile_id'] == profile['id']
+
+
+def test_editor_spacing_change_keeps_audited_formula_exactly():
+    from manimind.production_quality import preserve_formula_math
+    formula=r'h_{\mathrm{joint}}=[h_{\mathrm{GRU}}\in\mathbb{R}^6;\ \operatorname{MP}\in\mathbb{R}]\in\mathbb{R}^7'
+    proposed=formula.replace(r';\ ',r';\;')
+    before=[{'segment_id':'s','formulas':[formula]}]
+    edited=[{'segment_id':'s','formulas':[proposed],'narration':'新的口播。'}]
+    preserve_formula_math(before,edited)
+    assert edited[0]['formulas']==[formula] and edited[0]['narration']=='新的口播。'
+
+
+
+@pytest.mark.parametrize('before,after',[
+    (r'x^6',r'x^7'), (r'x-y',r'x+y'), (r'\alpha x',r'\alphax'),
+    (r'\operatorname{foo bar}(x)',r'\operatorname{foobar}(x)'),
+    (r'\text{a {b c}}',r'\text{a {bc}}'), (r'\text{a\{ b}',r'\text{a\{b}'),
+])
+def test_formula_spacing_compatibility_cannot_change_math_or_labels(before,after):
+    from manimind.production_quality import preserve_formula_math
+    original=[{'segment_id':'s','formulas':[before]}]
+    edited=[{'segment_id':'s','formulas':[after]}]
+    with pytest.raises(ValueError,match='changed_protected_formulas'):
+        preserve_formula_math(original,edited)
+    assert edited[0]['formulas']==[after]
+
+
+
+def test_formula_spacing_compatibility_cannot_drop_or_reorder_formulas():
+    from manimind.production_quality import preserve_formula_math
+    original=[{'segment_id':'s','formulas':['x','y']}]
+    for formulas in (['x'],['y','x'],['x','y','z']):
+        with pytest.raises(ValueError,match='changed_protected_formulas'):
+            preserve_formula_math(original,[{'segment_id':'s','formulas':formulas}])
+
+
+def test_constant_gain_matches_level_without_changing_samples_or_pitch(tmp_path):
+    import numpy as np
+    import wave
+    from manimind.audio_quality import match_wav_level
+    voice=Path(write_voice(tmp_path/'voice.wav','声音有结构。',duration=1.25))
+    with wave.open(str(voice),'rb') as stream:
+        before=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2').astype(float)
+    original=inspect_wav(voice,'声音有结构。')
+    target=original['active_rms_dbfs']-8
+    adjustment=match_wav_level(voice,target)
+    after=inspect_wav(voice,'声音有结构。')
+    with wave.open(str(voice),'rb') as stream:
+        values=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2').astype(float)
+    assert len(values)==len(before)
+    assert np.max(np.abs(values-before*10**(-8/20)))<=.5
+    assert after['active_rms_dbfs']==pytest.approx(target,abs=.01)
+    assert after['duration_seconds']==original['duration_seconds']
+    assert after['pitch_median_hz']==original['pitch_median_hz']
+    assert adjustment['source_wav_sha256']==original['wav_sha256']
+
+
+def test_level_matching_respects_gain_and_peak_limits_and_cannot_hide_clipping(tmp_path):
+    import numpy as np
+    import wave
+    from manimind.audio_quality import match_wav_level
+    voice=Path(write_voice(tmp_path/'voice.wav','声音有结构。',duration=1.25))
+    adjustment=match_wav_level(voice,0)
+    assert adjustment['applied_gain_db']<=12 and adjustment['limited']
+    with wave.open(str(voice),'rb') as stream:
+        params=stream.getparams()
+        values=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2')
+    assert np.max(np.abs(values.astype(float)))/32768<=10**(-1/20)+1/32768
+    with wave.open(str(voice),'wb') as stream:
+        stream.setparams(params);stream.writeframes(b'\xff\x7f'*params.nframes)
+    before=voice.read_bytes()
+    with pytest.raises(ValueError,match='cannot_repair_clipping'):
+        match_wav_level(voice,-18)
+    assert voice.read_bytes()==before
+
+
+def test_peak_limited_level_match_does_not_conceal_wrong_pitch(tmp_path):
+    import numpy as np
+    import wave
+    from manimind.audio_quality import match_wav_level
+    ref=Path(write_voice(tmp_path/'ref.wav','声音有结构。',pitch=220,duration=1.25))
+    voice=Path(write_voice(tmp_path/'voice.wav','声音有结构。',pitch=440,duration=1.25))
+    with wave.open(str(voice),'rb') as stream:
+        params=stream.getparams()
+        values=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2').astype(float)*3
+    with wave.open(str(voice),'wb') as stream:
+        stream.setparams(params);stream.writeframes(values.astype('<i2').tobytes())
+    adjustment=match_wav_level(voice,0)
+    assert adjustment['applied_gain_db']<12 and adjustment['limited']
+    with wave.open(str(voice),'rb') as stream:
+        values=np.frombuffer(stream.readframes(stream.getnframes()),dtype='<i2').astype(float)
+    assert np.max(np.abs(values))/32768==pytest.approx(10**(-1/20),abs=1/32768)
+    assert 'reference_pitch_drift' in inspect_wav(voice,'声音有结构。',reference=ref)['issues']

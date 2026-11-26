@@ -92,7 +92,7 @@ def pack_units(units: list[dict], max_images: int = 8, max_text_bytes: int | Non
 def unit_review_recipe() -> PromptRecipe:
     return PromptRecipe('visual-unit-review','核对实际帧与目标内容','逐镜审核JSON',
         '图片已作为实际图像输入。依据图片、相关旁白、公式及源码检查图形含义、标签、遮挡和衔接；不把OCR成功当成图形正确。',
-        '返回summary、decision=pending_human_confirmation、risk_notes、must_check、evidence_checks，另有unit_checks，逐项含unit_id、status=ok|block、evidence。卡片墙镜头还需swiss_shot_checks，逐项含shot_id和system/flatness/hierarchy/chart_match四项，每项status与具体evidence，分别核对卡片组件、纸面/金边材质、层级、内容图型匹配，允许样板中的渐变与阴影。任何未看清或缺证据写block。')
+        '返回summary、decision=pending_human_confirmation、risk_notes、must_check、evidence_checks，另有unit_checks，逐项含unit_id、status=ok|block、evidence。Swiss镜头还需swiss_shot_checks，逐项含shot_id和system/flatness/hierarchy/chart_match四项，每项status与具体evidence，分别核对共享规范、扁平表达、层级、内容图型匹配。任何未看清或缺证据写block。')
 
 
 def unit_packet(batch: list[dict]) -> tuple[dict, list[dict]]:

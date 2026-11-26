@@ -1,0 +1,17 @@
+{
+  "repository": "https://github.com/Unclecheng-li/AI_Animation",
+  "commit": "3d17ba3eb0b0ea631b593bc646b01b83c8d861e4",
+  "path": "skills/swiss-shot-demos/references/swiss-system.md",
+  "license": "MIT",
+  "selection": "Swiss Style: paper, ink, hairlines, single orange focus, chart-first",
+  "adaptation": "Historical extracted reference. Formal production now consumes resources/skills/swiss-shot-demos/SOURCE.json, including the full skill, immutable template and explicit export adaptation.",
+  "full_checkout": "runtime/cache/AI_Animation",
+  "selected_files": [
+    "swiss-system.md",
+    "chart-vocabulary.md",
+    "production-spec.md",
+    "chart-skill-bridge.md",
+    "master.css"
+  ],
+  "css_origin": "skills/swiss-shot-demos/assets/template.html :root through Swiss component library; local fonts and fixed title override only"
+}
