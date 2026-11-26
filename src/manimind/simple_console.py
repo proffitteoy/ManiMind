@@ -129,13 +129,19 @@ def _pending_script(plan, current):
         except (ValueError,OSError):
             continue
     for index,record in enumerate(records):
-        if record.get('recipe') not in {'coordinator-storyboard','script-repair','humanizer-editorial'}:
+        if record.get('recipe') not in {'continuous-script','coordinator-storyboard','script-repair','humanizer-editorial'}:
             continue
         draft = record.get('response',{})
         formula_error = None
         try:
-            rows = _normalize_storyboard_outline(plan,draft.get('script_outline'))
-            if record['recipe']=='humanizer-editorial':
+            if isinstance(draft.get('full_narration'),str) and (record.get('writing_version')==3 or not draft.get('script_outline')):
+                from .humanizer import text_outline
+                from .executor import _extract_formulas
+                rows = text_outline(draft['full_narration'],draft['narrative_contract'],
+                    _extract_formulas(draft['full_narration']),[s.id for s in plan.segments])
+            else:
+                rows = _normalize_storyboard_outline(plan,draft.get('script_outline'))
+            if record['recipe']=='humanizer-editorial' and record.get('writing_version')!=3 and draft.get('script_outline'):
                 previous=next((r['response'] for r in records[index+1:]
                                if r.get('recipe') in {'script-repair','coordinator-storyboard'}),None)
                 if previous:
@@ -177,19 +183,44 @@ def review_page(plan, current):
             link(path, Path(path).name)
     elif checkpoint in {'script', 'storyboard'}:
         payload = _read(plan, 'narration.script' if checkpoint == 'script' else 'storyboard.master')
+        audit, detail = {}, ''
         if checkpoint=='script' and current.get('status')=='blocked':
             draft,audit = _pending_script(plan,current)
             payload = draft or payload
+            detail = current.get('error') or ''
+            try:
+                ref = Path(current.get('error_ref') or '')
+                if ref.is_file() and ref.resolve().is_relative_to(Path(plan.runtime_layout.session_context_root).resolve()):
+                    detail = json.loads(ref.read_text(encoding='utf-8')).get('detail') or detail
+            except (OSError,ValueError,AttributeError):
+                pass
             body.append('<h2>待修改草稿：尚未通过完整审核，不会开始配音</h2>')
+            reason = ('本次请求在发送前因输入容量超限停止，尚未取得后续编辑或审核结果。'
+                      if 'request_resource_limit' in detail else
+                      '本次讲稿流程尚未完成，停止原因和审核意见保留在下方详情中。')
+            body.append('<p>'+reason+'分镜将在正文确认、配音锁定后制作。</p>')
+        if checkpoint=='script':
+            text = payload.get('full_narration') or '\n\n'.join(r.get('narration','') for r in payload.get('script_outline',[]))
+            body.append('<article style="white-space:pre-wrap">'+esc(text)+'</article>')
+            body.append('<details><summary>运行与审核详情</summary>')
+            if detail:
+                body.append('<p>本次停止原因：<code>'+esc(detail)+'</code></p>')
             if audit:
+                body.append('<h2>最近一次审核记录</h2><p>这是该草稿的审核记录，不等于本次停止原因或完整通过回执。</p>')
+                if any(c.get('name')=='visual_load' for c in audit.get('evidence_checks',[])):
+                    body.append('<p>这份历史记录含分镜意见；讲稿阶段尚未制作正式分镜，不能据此要求补画面或认定稿件已通过数学与语言审核。</p>')
                 body.append('<p>'+esc(audit.get('summary',''))+'</p>')
                 for check in audit.get('evidence_checks',[]):
                     if check.get('status')!='ok':
-                        body.append('<p><strong>退回原因：</strong>'+esc(check.get('evidence',''))+'</p>')
+                        body.append('<p><strong>审核意见：</strong>'+esc(check.get('evidence',''))+'</p>')
+                for check in audit.get('humanizer_review',{}).get('checks',[]):
+                    if check.get('status')!='pass':
+                        body.append('<p><strong>'+esc(check.get('id',''))+'：</strong>'+esc(check.get('reason',''))+'</p>')
                 for check in audit.get('language_checks',[]):
                     if check.get('status')!='ok':
                         body.append('<p><strong>'+esc(check.get('segment_id',''))+'：</strong>'+esc(check.get('evidence',''))+'</p>')
-        for index, row in enumerate(payload.get('script_outline', []), 1):
+            body.append('</details>')
+        for index, row in enumerate(payload.get('script_outline', []) if checkpoint=='storyboard' else [], 1):
             sid = row['segment_id']
             body.extend([f'<h2>第{index}段 · {esc(sid)}</h2>', f'<p>{esc(row.get("narration", ""))}</p>'])
             if checkpoint == 'storyboard':
@@ -222,6 +253,7 @@ def review_page(plan, current):
             body.append(f'<audio controls src="{esc(Path(audio).resolve().as_uri())}"></audio>')
             link(audio, '用本地播放器打开完整音轨')
         timeline = json.loads(timeline_path(plan).read_text(encoding='utf-8'))
+        body.append('<details><summary>分段音频与实测时间</summary>')
         for index, segment in enumerate(plan.segments, 1):
             span = timeline['segments'][segment.id]
             body.append(f'<h2>第{index}段 · {esc(segment.title)}</h2>')
@@ -231,6 +263,7 @@ def review_page(plan, current):
                 body.append(f'<p>范围{number}：{mark["start_seconds"]:.3f}–{mark["end_seconds"]:.3f}秒 · {esc(mark["text"])}</p>')
             if not span['sentences']:
                 body.append('<p>未获得可验证的文字时间边界，不能猜测对齐。可回终端输入“第N段 时间：0-3.5 | 3.5-7”，每个范围对应上文的一句（句号/问号/感叹号分句），秒数须来自试听。</p>')
+        body.append('</details>')
     video = current.get('preview', {}).get('video')
     if video:
         body.append(f'<video controls style="max-width:100%" src="{esc(Path(video).resolve().as_uri())}"></video>')
@@ -364,6 +397,8 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 print('最终成片已批准；输入“继续”导出正式交付。')
             else:
                 print(('这一部分未完成，已停下。' if current['status']=='blocked' else '准备开始：')+PARTS.get(current['action'], current['action']))
+                if current['status']=='blocked' and current.get('failure'):
+                    print(current['failure']['message'])
                 if current['status']=='blocked' and current['action'] in {'script','audio'}:
                     page = review_page(plan,current)
                     signature = page.read_bytes()

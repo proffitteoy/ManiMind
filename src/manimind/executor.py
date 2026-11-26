@@ -1270,6 +1270,17 @@ def run_ingest_stage(
     }
 
 
+def _research_payload_fits(plan, session_id, payload, recipe, prompt_cache):
+    from .execution_control import PROFILES
+    policy_path=Path(plan.runtime_layout.project_context_dir)/'execution-policy.json'
+    policy=json.loads(policy_path.read_text(encoding='utf-8')) if policy_path.is_file() else {}
+    limit=policy.get('profiles',{}).get('research',{}).get('input_bytes',PROFILES['research']['input_bytes'])
+    bundle=build_prompt_bundle(plan=plan,session_id=session_id,role_id='lead',stage=PipelineStage.SUMMARIZE,
+        recipe=recipe,payload=payload,cache=prompt_cache)
+    # Include JSON escaping and reserve space for either supported wire envelope.
+    return len(json.dumps({'instructions':bundle.system_prompt,'input':bundle.user_prompt},ensure_ascii=False).encode())+2048<=limit
+
+
 def _source_findings_cache(plan, chunks):
     """Resume source scans as unreviewed candidates, never as approvals."""
     from .execution_control import digest
@@ -1309,17 +1320,6 @@ def _source_findings_cache(plan, chunks):
         except (OSError,ValueError,KeyError,TypeError):
             pass
     return path,identity,None
-
-
-def _research_payload_fits(plan, session_id, payload, recipe, prompt_cache):
-    from .execution_control import PROFILES
-    policy_path=Path(plan.runtime_layout.project_context_dir)/'execution-policy.json'
-    policy=json.loads(policy_path.read_text(encoding='utf-8')) if policy_path.is_file() else {}
-    limit=policy.get('profiles',{}).get('research',{}).get('input_bytes',PROFILES['research']['input_bytes'])
-    bundle=build_prompt_bundle(plan=plan,session_id=session_id,role_id='lead',stage=PipelineStage.SUMMARIZE,
-        recipe=recipe,payload=payload,cache=prompt_cache)
-    # Include JSON escaping and reserve space for either supported wire envelope.
-    return len(json.dumps({'instructions':bundle.system_prompt,'input':bundle.user_prompt},ensure_ascii=False).encode())+2048<=limit
 
 
 def run_summarize_stage(
@@ -1714,13 +1714,30 @@ def resume_prepared_audio(*, plan: ProjectPlan, session_id: str, cfg: LLMRuntime
         quality = script['production_quality']
         if quality.get('source_sha256') != source_fingerprint(plan) or validate_script(candidate['segments'],candidate['narrative_contract']):
             raise ValueError('prepared_script_sources_or_contract_changed') from exc
-        require_script_audit(quality['final_audit']['audit'],candidate,phase='previous_preparation')
+        require_script_audit(quality['final_audit']['audit'],candidate,phase='previous_preparation',
+                             narration_only=script.get('writing_version')==3 and quality['final_audit'].get('scope')=='narration')
         policy_sha = policy_fingerprint()
+        narration_only = script.get('writing_version')==3
+        audit_input={'candidate':candidate,'candidate_sha256':fingerprint(candidate),
+            'narration_user_accepted':True,'timing_status':'pending_audio',
+            'documents':_relevant_documents(plan,candidate)}
+        if narration_only:
+            from . import humanizer
+            evidence=json.loads((Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').read_text(encoding='utf-8'))
+            record=quality['humanizer']
+            audit_input.update(audit_scope='narration',full_narration=script['full_narration'],
+                production_brief=_load_summarize_context(plan,session_id)['production_brief'],
+                humanizer_task=humanizer.stage('mathematical_audit',evidence,
+                    baseline=record['baseline'],candidate=script['full_narration']))
         audit, _ = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,role_id='reviewer',stage=PipelineStage.PLAN,
-            task_id='plan.storyboard',recipe=script_audit_recipe(),payload={'candidate':candidate,
-                'candidate_sha256':fingerprint(candidate),'narration_user_accepted':True,'timing_status':'pending_audio',
-                'documents':_document_payloads(_load_sources(plan)['docs'])},prompt_cache=PromptSectionCache())
-        receipt = require_script_audit(audit,candidate,phase='accepted_text_policy_recheck')
+            task_id='plan.storyboard',recipe=script_audit_recipe(narration_only=narration_only),
+            payload=audit_input,prompt_cache=PromptSectionCache())
+        receipt = require_script_audit(audit,candidate,phase='accepted_text_policy_recheck',narration_only=narration_only)
+        if narration_only:
+            quality['humanizer']={**record,'final':humanizer.audit(evidence,record['baseline'],
+                script['full_narration'],audit.get('humanizer_review'))}
+            script['focus_coverage']=audit.get('focus_coverage',[])
+            humanizer.focus_coverage(audit_input['production_brief'],script['focus_coverage'],script['full_narration'])
         if policy_sha != policy_fingerprint():
             raise ValueError('policy_changed_during_recheck')
         script['production_quality']={**quality,'policy_sha256':policy_sha,'mathematical_audit':receipt,
@@ -1761,7 +1778,7 @@ def run_plan_stage(
     if draft is not None and (not isinstance(draft, dict) or draft.get('project_id') != plan.project_id
             or not isinstance(draft.get('planner_brief'), dict)
             or not isinstance(draft.get('narrative_contract'), dict)
-            or [row.get('segment_id') for row in draft.get('script_outline', [])] != [s.id for s in plan.segments]):
+            or not draft.get('script_outline')):
         raise ValueError('invalid_unreviewed_script_draft')
     summarize_context = _load_summarize_context(plan, session_id)
     research_summary = summarize_context["research_summary"]
@@ -1772,7 +1789,12 @@ def run_plan_stage(
     explorer_risk_flags = summarize_context["explorer_risk_flags"]
     source_highlights = summarize_context["source_highlights"]
 
+    from . import humanizer
+    evidence = json.loads((Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').read_text(encoding='utf-8'))
+
     planner_payload = {
+        'production_brief':summarize_context['production_brief'],
+        'humanizer_task':humanizer.stage('motivation',evidence),
         "project_id": plan.project_id,
         "title": plan.title,
         "segments": [segment.to_dict() for segment in plan.segments],
@@ -1847,119 +1869,117 @@ def run_plan_stage(
         "seed_storyboard_outline": _default_storyboard_outline(plan),
     }
     from .prompt_system import continuous_script_recipe, humanizer_edit_recipe, script_audit_recipe, script_repair_recipe
-    from .production_quality import (PRODUCTION_VERSION, fingerprint, script_content, policy_fingerprint, source_fingerprint,
-                                     validate_script, require_script_audit, NARRATION_PROFILE)
-    source_sha, policy_sha = source_fingerprint(plan),policy_fingerprint()
-    source_documents = _relevant_documents(plan,coordinator_payload)
-    treatment, _ = ({'full_narration':'\n\n'.join(row['narration'] for row in draft['script_outline']),
+    from .production_quality import (PRODUCTION_VERSION, fingerprint, script_content, policy_fingerprint,
+                                     source_fingerprint, validate_script, require_script_audit, NARRATION_PROFILE)
+    from . import humanizer
+    from .production_control import sync_script_segments
+    evidence = json.loads((Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').read_text(encoding='utf-8'))
+    brief = summarize_context['production_brief']
+    source_sha, policy_sha = source_fingerprint(plan), policy_fingerprint()
+    source_documents = _relevant_documents(plan, coordinator_payload)
+    coordinator_payload.update(production_brief=brief, humanizer_task=humanizer.stage('exposition',evidence))
+    treatment, _ = ({'full_narration':draft.get('full_narration') or humanizer.full_text(draft['script_outline']),
                       'narrative_contract':draft['narrative_contract']}, {}) if draft else _call_json_role(
-        cfg=cfg, plan=plan, session_id=session_id, role_id="coordinator",
-        stage=PipelineStage.PLAN, task_id="plan.storyboard", recipe=continuous_script_recipe(),
-        payload={**coordinator_payload, "documents": source_documents}, prompt_cache=prompt_cache,
-    )
-    continuous = treatment.get("full_narration")
-    narrative = treatment.get("narrative_contract")
-    if not isinstance(continuous, str) or not continuous.strip() or not isinstance(narrative, dict):
-        raise ValueError("continuous_script_required")
-    coordinator_payload.update(continuous_script=continuous, narrative_contract=narrative)
+        cfg=cfg,plan=plan,session_id=session_id,role_id='coordinator',stage=PipelineStage.PLAN,
+        task_id='plan.storyboard',recipe=continuous_script_recipe(),
+        payload={**coordinator_payload,'documents':source_documents},prompt_cache=prompt_cache)
+    continuous, narrative = treatment.get('full_narration'), treatment.get('narrative_contract')
+    if not isinstance(narrative,dict):
+        raise ValueError('narrative_contract_required')
+    baseline_text = continuous
+    storyboard_outline = humanizer.text_outline(continuous,narrative,_extract_formulas(continuous),[s.id for s in plan.segments])
+    if isinstance((draft or {}).get('revision_request'),dict):
+        repaired, _ = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,role_id='coordinator',
+            stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=script_repair_recipe(),
+            payload={'candidate':script_content(storyboard_outline,narrative),'full_narration':continuous,
+                'audit':draft['revision_request'],'documents':source_documents,'production_brief':brief},
+            prompt_cache=prompt_cache)
+        continuous = repaired.get('full_narration')
+        narrative = repaired.get('narrative_contract',narrative)
+        storyboard_outline = humanizer.text_outline(continuous,narrative,_extract_formulas(continuous),[s.id for s in plan.segments])
+    # Temporary paragraph views exist only to let the existing reviewer quote
+    # adjacent prose. No scene count/medium is imposed on the writer or editor.
     for attempt in range(2):
-        coordinator_outputs, coordinator_meta = (draft, {'source':'unreviewed_script_draft'}) if draft and attempt == 0 else _call_json_role(
-            cfg=cfg, plan=plan, session_id=session_id, role_id="coordinator",
-            stage=PipelineStage.PLAN, task_id="plan.storyboard", recipe=coordinator_recipe(),
-            payload=coordinator_payload, prompt_cache=prompt_cache,
-        )
-        storyboard_outline = _normalize_storyboard_outline(plan, coordinator_outputs.get("script_outline"))
-        issues = validate_script(storyboard_outline, narrative)
-        if re.sub(r"\s", "", "".join(s["narration"] for s in storyboard_outline)) != re.sub(r"\s", "", continuous):
-            issues.append({'reason':'storyboard_changed_continuous_script'})
-        if not issues:
-            break
-        if attempt == 1:
-            raise ValueError("script_contract_failed:" + json.dumps(issues, ensure_ascii=False))
-        coordinator_payload.update(previous_candidate=coordinator_outputs, contract_issues=issues,
-            repair_instruction='只修复列出的契约错误；逐字切分原通稿；input_from填前一段原始segment_id；不改写旁白。')
-    baseline = script_content(storyboard_outline, narrative)
-    repair_requested = isinstance((draft or {}).get('revision_request'), dict)
-    if repair_requested:
-        repaired, _ = _call_json_role(
-            cfg=cfg, plan=plan, session_id=session_id, role_id='coordinator', stage=PipelineStage.PLAN,
-            task_id='plan.storyboard', recipe=script_repair_recipe(),
-            payload={'candidate':baseline, 'audit':draft['revision_request'], 'documents':source_documents,
-                     'research_summary':research_summary, 'formula_catalog':formula_catalog}, prompt_cache=prompt_cache,
-        )
-        storyboard_outline = _normalize_storyboard_outline(plan, repaired.get('script_outline'))
-        narrative = repaired.get('narrative_contract', narrative)
-        issues = validate_script(storyboard_outline, narrative)
-        if issues:
-            raise ValueError('repaired_script_contract_failed:'+json.dumps(issues, ensure_ascii=False))
-        baseline = script_content(storyboard_outline, narrative)
-        coordinator_outputs.update(repaired)
-    for attempt in range(1 if repair_requested else 2):
-        audit_input = {"candidate": baseline, "candidate_sha256": fingerprint(baseline),
-                       "documents": source_documents, "research_summary": research_summary,
-                       "formula_catalog": formula_catalog}
-        math_audit, _ = _call_json_role(
-            cfg=cfg, plan=plan, session_id=session_id, role_id="reviewer", stage=PipelineStage.PLAN,
-            task_id="plan.storyboard", recipe=script_audit_recipe(), payload=audit_input, prompt_cache=prompt_cache,
-        )
+        baseline = script_content(storyboard_outline,narrative)
+        audit_input = {'audit_scope':'narration','candidate':baseline,'candidate_sha256':fingerprint(baseline),
+            'full_narration':continuous,'production_brief':brief,'documents':source_documents,
+            'research_summary':research_summary,'formula_catalog':formula_catalog,
+            'humanizer_task':humanizer.stage('mathematical_audit',evidence,
+                baseline=continuous,candidate=continuous)}
+        math_audit, _ = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,
+            role_id='reviewer',stage=PipelineStage.PLAN,task_id='plan.storyboard',
+            recipe=script_audit_recipe(narration_only=True),payload=audit_input,prompt_cache=prompt_cache)
         try:
-            math_receipt = require_script_audit(math_audit, baseline, phase="mathematical_audit", mathematical_only=True)
+            math_receipt = require_script_audit(math_audit,baseline,phase='mathematical_audit',mathematical_only=True,
+                                                 narration_only=True)
+            upstream_audit = humanizer.audit(evidence,continuous,continuous,math_audit.get('humanizer_review'))
+            break
+        except ValueError:
+            if attempt:
+                raise
+            repaired, _ = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,
+                role_id='coordinator',stage=PipelineStage.PLAN,task_id='plan.storyboard',
+                recipe=script_repair_recipe(),payload={**audit_input,'audit':math_audit,
+                    'revision_request':(draft or {}).get('revision_request')},prompt_cache=prompt_cache)
+            continuous = repaired.get('full_narration')
+            narrative = repaired.get('narrative_contract',narrative)
+            storyboard_outline = humanizer.text_outline(continuous,narrative,_extract_formulas(continuous),[s.id for s in plan.segments])
+    baseline_text = continuous
+    edited, editor_meta = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,
+        role_id='coordinator',stage=PipelineStage.PLAN,task_id='plan.storyboard',
+        recipe=humanizer_edit_recipe(),
+        # Editorial already receives the exact manuscript, source windows and
+        # Humanizer reconstruction. Old planning/scene seeds only duplicate
+        # context here and can push the request past the script input limit.
+        payload={'project_id':plan.project_id,'title':plan.title,'audience':plan.source_bundle.audience,
+            'candidate':baseline,'full_narration':continuous,
+            'documents':source_documents,'production_brief':brief,'mathematical_audit':math_receipt,
+            'humanizer_task':humanizer.stage('editorial',evidence,baseline=continuous,
+                candidate=continuous,audit=upstream_audit)},prompt_cache=prompt_cache)
+    full_narration = edited.get('full_narration')
+    narrative = edited.get('narrative_contract',narrative)
+    storyboard_outline = humanizer.text_outline(full_narration,narrative,_extract_formulas(full_narration),[s.id for s in plan.segments])
+    humanizer.bind_text(full_narration,storyboard_outline)
+    if validate_script(storyboard_outline,narrative):
+        raise ValueError('edited_script_contract_failed')
+    candidate = script_content(storyboard_outline,narrative)
+    for final_attempt in range(2):
+        final_input={**audit_input,'candidate':candidate,'baseline':baseline,'mathematical_audit':math_receipt,
+            'candidate_sha256':fingerprint(candidate),'full_narration':full_narration,
+            'documents':_relevant_documents(plan,candidate),
+            'humanizer_task':humanizer.stage('mathematical_audit',evidence,
+                baseline=baseline_text,candidate=full_narration)}
+        final_audit, _ = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,
+            role_id='reviewer',stage=PipelineStage.PLAN,task_id='plan.storyboard',
+            recipe=script_audit_recipe(narration_only=True),payload=final_input,prompt_cache=prompt_cache)
+        try:
+            final_receipt=require_script_audit(final_audit,candidate,phase='final_audit',narration_only=True)
+            final_upstream=humanizer.audit(evidence,baseline_text,full_narration,final_audit.get('humanizer_review'))
+            focus_checks=final_audit.get('focus_coverage',[])
+            humanizer.focus_coverage(brief,focus_checks,full_narration)
             break
         except ValueError as exc:
-            if attempt == 1 or repair_requested:
+            if final_attempt:
                 raise
-            repaired, _ = _call_json_role(
-                cfg=cfg, plan=plan, session_id=session_id, role_id='coordinator', stage=PipelineStage.PLAN,
-                task_id='plan.storyboard', recipe=script_repair_recipe(),
-                payload={**audit_input, 'audit':math_audit, 'failure':str(exc)}, prompt_cache=prompt_cache,
-            )
-            storyboard_outline = _normalize_storyboard_outline(plan, repaired.get('script_outline'))
-            narrative = repaired.get('narrative_contract', narrative)
-            issues = validate_script(storyboard_outline, narrative)
-            if issues:
-                raise ValueError('repaired_script_contract_failed:'+json.dumps(issues, ensure_ascii=False))
-            baseline = script_content(storyboard_outline, narrative)
-            coordinator_outputs.update(repaired)
-    coordinator_payload.update(continuous_script='\n\n'.join(row['narration'] for row in storyboard_outline),
-                               narrative_contract=narrative)
-    # Select sources for the actual repaired candidate and outstanding audit
-    # questions; the original planning query may omit newly named numbers.
-    source_documents = _relevant_documents(plan, {'candidate':baseline, 'audit':math_audit})
-    edited, editor_meta = _call_json_role(
-        cfg=cfg, plan=plan, session_id=session_id, role_id="coordinator", stage=PipelineStage.PLAN,
-        task_id="plan.storyboard", recipe=humanizer_edit_recipe(),
-        payload={**coordinator_payload, "candidate": baseline, "mathematical_audit": math_receipt,
-                 "documents": source_documents,
-                 "instruction": "整片通读后编辑；语义切分可以保留，禁止逐段重复启动主题。必须处理mathematical_audit.audit内的口播与术语退回；把条件讲给观众听，不把‘必须注明’‘不能写成’‘叙事参考’等制作指令读进旁白。未核实数值先回原文确认，否则删去数值而保留真实结论范围。"},
-        prompt_cache=prompt_cache,
-    )
-    edited_outline = _normalize_storyboard_outline(plan, edited.get("script_outline"))
-    edited_narrative = edited.get("narrative_contract", narrative)
-    if not isinstance(edited_narrative, dict):
-        raise ValueError("edited_narrative_contract_invalid")
-    from .production_quality import preserve_formula_math
-    preserve_formula_math(storyboard_outline, edited_outline)
-    issues = validate_script(edited_outline, edited_narrative)
-    if issues:
-        raise ValueError("edited_script_contract_failed:" + json.dumps(issues, ensure_ascii=False))
-    candidate = script_content(edited_outline, edited_narrative)
-    final_audit, _ = _call_json_role(
-        cfg=cfg, plan=plan, session_id=session_id, role_id="reviewer", stage=PipelineStage.PLAN,
-        task_id="plan.storyboard", recipe=script_audit_recipe(),
-        payload={**audit_input, "candidate": candidate, "candidate_sha256": fingerprint(candidate),
-                 "documents": source_documents,
-                 "baseline": baseline, "mathematical_audit": math_receipt}, prompt_cache=prompt_cache,
-    )
-    final_receipt = require_script_audit(final_audit, candidate, phase="final_audit")
+            _log_progress(session_id,'script-repair','最终审核退回，按具体意见返修并重新完整审核')
+            edited,editor_meta=_call_json_role(cfg=cfg,plan=plan,session_id=session_id,
+                role_id='coordinator',stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=script_repair_recipe(),
+                payload={**final_input,'audit':final_audit,'local_validation_error':str(exc),
+                         'protected_baseline':baseline_text},prompt_cache=prompt_cache)
+            full_narration=edited['full_narration'];narrative=edited['narrative_contract']
+            storyboard_outline=humanizer.text_outline(full_narration,narrative,_extract_formulas(full_narration),[s.id for s in plan.segments])
+            humanizer.bind_text(full_narration,storyboard_outline)
+            if validate_script(storyboard_outline,narrative):
+                raise ValueError('repaired_script_contract_failed')
+            candidate=script_content(storyboard_outline,narrative)
     if source_sha != source_fingerprint(plan) or policy_sha != policy_fingerprint():
         raise ValueError('inputs_changed_during_script_preparation')
-    production_quality = {"version": PRODUCTION_VERSION, "script_sha256": fingerprint(candidate),
-                          'narration_profile':dict(NARRATION_PROFILE),
-                          "policy_sha256": policy_sha,
-                          "source_sha256": source_sha,
-                          "mathematical_audit": math_receipt, "final_audit": final_receipt,
-                          "humanizer_revision": "0f5d7399f7bb8c136bed573b851e47f352dec6fa"}
-    storyboard_outline, narrative = edited_outline, edited_narrative
+    production_quality = {'version':PRODUCTION_VERSION,'script_sha256':fingerprint(candidate),
+        'narration_profile':dict(NARRATION_PROFILE),'source_sha256':source_sha,'policy_sha256':policy_sha,
+        'mathematical_audit':math_receipt,'final_audit':final_receipt,'humanizer_revision':humanizer.REVISION,
+        'humanizer':{'baseline':baseline_text,'mathematical':upstream_audit,'final':final_upstream}}
+    sync_script_segments(plan,storyboard_outline)
+    coordinator_outputs = edited
     coordinator_meta = editor_meta
     # Narrative and visual plan come from one final edited version.
     for key in ("storyboard_master", "handoff_notes"):
@@ -1968,9 +1988,13 @@ def run_plan_stage(
     handoff_notes = coordinator_outputs.get("handoff_notes")
     if not isinstance(handoff_notes, dict):
         handoff_notes = {}
+    for row in storyboard_outline:
+        handoff_notes.setdefault(row['segment_id'],{'narration_text':row['narration'],
+            'purpose':row['purpose'],'input_state':row['input_state'],'output_state':row['output_state']})
     storyboard_master = coordinator_outputs.get("storyboard_master")
     if not isinstance(storyboard_master, dict):
         storyboard_master = {}
+    storyboard_master.setdefault('segments',storyboard_outline)
 
     _write_role_output(
         plan=plan,
@@ -1982,6 +2006,9 @@ def run_plan_stage(
             "task_id": "plan.storyboard",
             "output_key": f"{plan.project_id}.narration.script",
             "script_outline": storyboard_outline,
+            "full_narration": full_narration,
+            "writing_version": 3,
+            "focus_coverage": focus_checks,
             "narrative_contract": narrative,
             "production_quality": production_quality,
             "style": style_guide,
@@ -1999,6 +2026,9 @@ def run_plan_stage(
             "task_id": "plan.storyboard",
             "output_key": f"{plan.project_id}.storyboard.master",
             "script_outline": storyboard_outline,
+            "full_narration": full_narration,
+            "writing_version": 3,
+            "focus_coverage": focus_checks,
             "narrative_contract": narrative,
             "production_quality": production_quality,
             "storyboard_master": storyboard_master,

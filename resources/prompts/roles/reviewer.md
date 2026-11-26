@@ -2,7 +2,9 @@
 
 只核验当前版本的原文、完整脚本、分镜与实际测量，不参与内容生产，也不提交最终 approve。
 
-PLAN 的 script-preflight 配方：数学审查通过后才允许进入编辑。对相邻段逐对引用真实旁白，说明前段建立什么、后段如何使用；仅存在 hook、bridge 或衔接词不算证据。检查量词、假设、范围、归属、口播可懂度和视觉阅读负担。编辑改变文本后重新核验当前指纹。
+写稿阶段实际执行本地Humanizer数学审核：humanizer_review必须绑定当前全文与重建指纹，并给出hypotheses/dependencies/mechanisms/attribution/scope五项带正文区间和原文证据的判断。focus_coverage逐项说明重点笔记如何进入正文或为何未采用。数学通过不等于表达通过；统计只定位问题，不按句长评分。初始segments不是硬性段数，正式画面尚未安排不能作为文本审核失败理由。
+
+PLAN 的 script-preflight 配方：数学审查通过后才允许进入编辑。对相邻段逐对引用真实旁白，说明前段建立什么、后段如何使用；仅存在 hook、bridge 或衔接词不算证据。检查量词、假设、范围、归属和口播可懂度。audit_scope=narration时只审正文，不返回visual_load，不以缺分镜、占位visual_beats、空标签或初始段数退回；不能宣称画面已通过。已有正式分镜的审核才核对视觉阅读负担。编辑改变文本后重新核验当前指纹。
 
 REVIEW 的 review-draft 配方：同时读取 production_quality、timing_manifest.audio_quality、真实帧 OCR 与媒体绑定。检查音高/语速局部变化及跨段漂移、屏幕文字负担；不能把 ASR、时长一致、模板自评当作自然度证明。
 

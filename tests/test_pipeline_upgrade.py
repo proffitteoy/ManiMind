@@ -35,6 +35,32 @@ def review(item,text):
 
 
 
+def test_real_humanizer_measures_current_prose_and_rejects_stale_review(tmp_path):
+    item=evidence(tmp_path)
+    text='重复投影不改变结果，因为 $P^2=P$。'
+    receipt=humanizer.audit(item,text,text,review(item,text))
+    assert receipt['statistics']['status']=='measured'
+    assert receipt['statistics']['quality_score'] is None
+    task=humanizer.stage('editorial',item,baseline=text,candidate=text,audit=receipt)
+    assert task['measured_feedback']['text_sha256']==hashlib.sha256(text.encode()).hexdigest()
+    humanizer.require_receipt(receipt,item,text,text)
+    with pytest.raises(ValueError,match='humanizer_review_binding_mismatch'):
+        humanizer.audit(item,text,text+'新条件。',review(item,text))
+    with pytest.raises(ValueError,match='protection_blocked'):
+        changed=text.replace('P^2=P','P^2=0')
+        humanizer.audit(item,text,changed,review(item,changed))
+
+
+
+def test_real_graph_rejects_fabricated_source_quote(tmp_path):
+    item=evidence(tmp_path)
+    annotations=json.loads(json.dumps(item['annotations']))
+    annotations['nodes'][0]['anchor']['quote']='并未出现的结论'
+    with pytest.raises(ValueError,match='quote_not_in_unchanged_source'):
+        humanizer.understanding([item['document']],annotations)
+
+
+
 def test_typed_materials_override_legacy_paths_and_focus_is_not_evidence(plan,tmp_path):
     raw=Path(plan.source_bundle.paper_path)
     focus=tmp_path/'重点.md';focus.write_text('重点解释构造为何有用。',encoding='utf-8')
@@ -49,6 +75,26 @@ def test_typed_materials_override_legacy_paths_and_focus_is_not_evidence(plan,tm
 
 
 
+def test_full_narration_has_lossless_paragraph_spans_without_scene_quota():
+    text='\n\n第一个完整论证。它还需要解释。\n\n第二个论证。\n\n第三个论证。'
+    rows=humanizer.text_outline(text,{'central_question':'问题','throughline':'构造','ending_answer':'结果'},segment_ids=['old'])
+    assert len(rows)==3
+    assert ''.join(text[r['start_char']:r['end_char']] for r in rows)==text
+    with pytest.raises(ValueError,match='segmentation'):
+        humanizer.bind_text(text,[{**rows[0],'narration':'摘要'}])
+
+
+
+def test_focus_coverage_requires_actual_narration_or_explicit_omission():
+    brief=[{'path':'重点.md','text':'解释构造。'}]
+    check={'path':'重点.md','start_char':0,'end_char':5,'source_quote':'解释构造。','status':'covered','narration_quote':'构造'}
+    humanizer.focus_coverage(brief,[check],'这里解释构造。')
+    with pytest.raises(ValueError,match='unsupported'):
+        humanizer.focus_coverage(brief,[check],'无关正文。')
+    humanizer.focus_coverage(brief,[{**check,'status':'omitted','reason':'原始资料不足，留待核对'}],'无关正文。')
+
+
+
 def test_child_logs_are_streamed_and_credentials_redacted(tmp_path,monkeypatch,capsys):
     secret='private-test-token-123456789'
     monkeypatch.setenv('MANIMIND_TEST_API_KEY',secret)
@@ -57,3 +103,37 @@ def test_child_logs_are_streamed_and_credentials_redacted(tmp_path,monkeypatch,c
         'import os; print("[manimind] stage complete"); print("Bearer "+os.environ["MANIMIND_TEST_API_KEY"])'],log_path=log)
     assert result.returncode==0 and 'stage complete' in capsys.readouterr().out
     assert secret not in log.read_text(encoding='utf-8') and secret not in result.stdout
+
+
+
+def test_pending_full_manuscript_matches_current_audit_without_legacy_scene_body(plan,tmp_path):
+    from manimind.simple_console import _pending_script
+    from manimind.runtime_store import _write_json
+    from manimind.production_quality import script_content,fingerprint
+    text='这是完整待审正文。\n\n后段承接前段结果。'
+    narrative={'central_question':'问题','throughline':'推理','ending_answer':'结论'}
+    rows=humanizer.text_outline(text,narrative,segment_ids=[s.id for s in plan.segments])
+    folder=Path(plan.runtime_layout.session_context_root)/'new'/ 'script-preparation'
+    _write_json(folder/'draft.json',{'recipe':'humanizer-editorial','writing_version':3,
+        'response':{'full_narration':text,'narrative_contract':narrative,'script_outline':[]}})
+    _write_json(folder/'audit.json',{'recipe':'script-preflight','response':{
+        'candidate_sha256':fingerprint(script_content(rows,narrative)),'summary':'待核条件'}})
+    draft,audit=_pending_script(plan,{'session_id':'new'})
+    assert draft['full_narration']==text and audit['summary']=='待核条件'
+
+
+
+def test_legacy_resume_previews_reaudit_and_keeps_original_decisions_on_disk(plan):
+    from manimind.production_control import load_control,state_path
+    from manimind.runtime_store import _write_json
+    from manimind.artifact_store import output_path_for_key
+    original={'version':1,'status':'blocked','action':'audio',
+        'approvals':[{'checkpoint':'script','binding':'historical'}]}
+    _write_json(state_path(plan),original)
+    _write_json(output_path_for_key(plan,'old',f'{plan.project_id}.narration.script'),
+        {'project_id':plan.project_id,'planner_brief':{},'script_outline':[]})
+    before=state_path(plan).read_bytes()
+    preview=load_control(plan)
+    assert preview['action']=='facts' and preview['approvals']==[]
+    assert preview['legacy_approvals']==original['approvals']
+    assert preview['script_draft'] and state_path(plan).read_bytes()==before
