@@ -393,4 +393,3 @@ MAR 的字段、原文锚点、完成条件和工具衔接见 [数学理解协�
 上游将其规则来源说明为 Wikipedia 的 [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing)、WikiProject AI Cleanup 和相关文本审阅；本项目直接改编的是上述 Humanizer 固定版本。
 
 参考数学家的博客阅读来源、统计范围和局限见风格卡。上述原创例子与工程检查不证明模仿保真度或真人偏好。
-

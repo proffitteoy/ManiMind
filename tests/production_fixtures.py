@@ -70,6 +70,27 @@ def audit_reply(candidate):
             'return_recommendation_if_needed':{'should_return':False}}
 
 
+def understanding_reply(reply,payload):
+    sources=payload.get('humanizer_sources')
+    if not sources:
+        return reply
+    doc=sources[0]
+    # Fixture source text is available from the local canonical extraction;
+    # real models must supply these annotations from explorer's source evidence.
+    from manimind.ingest import _read_pdf
+    path=Path(doc['source'])
+    text=_read_pdf(path)[0] if path.suffix=='.pdf' else path.read_text(encoding='utf-8')
+    anchor={'document_id':doc['document_id'],'start':0,'end':len(text),'quote':text}
+    reply['humanizer_annotations']={'document_id':doc['document_id'],
+        'nodes':[{'id':'fixture-result','kind':'external_result','anchor':anchor}],
+        'main_theorems':['fixture-result'],'edges':[],'claims':[],
+        'reading_coverage':[anchor], 'coverage':{'fixture-result':{'status':'reviewed','evidence':[anchor]}},
+        'arguments':{'fixture-result':{'statement':anchor,'hypotheses':[],'conclusion':anchor,
+            **{k:{'text':'fixture evidence for '+k,'evidence':[anchor]} for k in ('obstruction','mechanism','idea')},
+            'status':'reviewed'}}}
+    return reply
+
+
 def wrap_role(call):
     def wrapped(**kwargs):
         if kwargs['recipe'].name=='audio-visual-plan':

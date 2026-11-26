@@ -1,4 +1,6 @@
 # Assets with byte-level source fingerprints must retain their original bytes.
 resources/skills/html-animation/assets/template.html -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+resources/skills/mathematician-humanizer/SKILL.md -text
+resources/skills/mathematician-humanizer/references/** -text
 # Retain the original whitespace in upstream font license notices.
 resources/skills/html-animation/fonts/OFL-*.txt whitespace=-blank-at-eol
