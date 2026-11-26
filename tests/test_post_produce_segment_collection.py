@@ -155,7 +155,7 @@ def test_mixed_frame_rate_clips_keep_their_combined_real_duration(tmp_path,monke
     for index,fps in enumerate([12,15],1):
         video=tmp_path/f'scene-{index}.mp4'
         duration = (1.4 if index==1 else .8) if with_audio_timing else 1
-        subprocess.run([ffmpeg,'-y','-v','error','-f','lavfi','-i',f'color=c=0xF0EFEB:s=160x90:r={fps}:d={duration}',
+        subprocess.run([ffmpeg,'-y','-v','error','-f','lavfi','-i',f'color=c=0xF0E5C8:s=160x90:r={fps}:d={duration}',
                         '-c:v','libx264','-pix_fmt','yuv420p',str(video)],check=True,capture_output=True)
         medium='manim' if index==1 else 'html'
         records.append({'output_key':f'{plan.project_id}.{medium}.seg-{index}.approved','artifact_files':[str(video)]})

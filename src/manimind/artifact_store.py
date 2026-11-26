@@ -69,11 +69,9 @@ def review_input_bindings(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
         for item in script.get("planner_brief", {}).get("segment_priorities", [])
         if isinstance(item, dict) and isinstance(item.get("segment_id"), str)
     }
-    files = {evidence_path, script_path, Path(plan.source_bundle.paper_path)}
+    files = {evidence_path, script_path, *(Path(p) for p in plan.source_bundle.source_paths())}
     from .production_quality import policy_files
     files.update(policy_files())
-    files.update(Path(path) for path in plan.source_bundle.note_paths)
-    files.update(Path(doc.path) for doc in plan.source_bundle.documents)
     timing = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
     if timing.exists():
         files.add(timing)

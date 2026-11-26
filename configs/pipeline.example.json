@@ -10,6 +10,18 @@
     "style_refs": [
       "先直觉后公式",
       "偏明亮的科普视觉"
+    ],
+    "documents": [
+      {
+        "path": "inputs/papers/riemann-zeta.pdf",
+        "role": "raw_material",
+        "title": "原始论文"
+      },
+      {
+        "path": "inputs/notes/outline.md",
+        "role": "focus_points",
+        "title": "视频重点与制作约束"
+      }
     ]
   },
   "segments": [

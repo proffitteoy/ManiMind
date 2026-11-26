@@ -37,13 +37,13 @@ def shot_plan_reply(entries):
 
 def swiss_slots():
     return {'css':'#shot-content #head{position:absolute;left:88px;top:88px} #shot-content #chart{position:absolute;left:88px;top:270px;width:1744px;height:720px}',
-            'markup':'<div id="head"><div class="eyebrow">构造 · 示意</div><div class="h1">同一对象的变化</div></div><svg id="chart" viewBox="0 0 1744 720"><path d="M200 360H1500" stroke="var(--ink)"/><circle id="focus" cx="200" cy="360" r="24" fill="var(--accent)"/></svg>',
+            'markup':'<div id="head"><div class="eyebrow">构造 · 示意</div><div class="h1">同一对象的变化</div></div><div id="chart" class="cardFrame"><div class="cardInner"><svg viewBox="0 0 1744 720" style="width:100%;height:100%"><path d="M200 360H1500" stroke="var(--ink)" stroke-width="4"/><circle id="focus" cx="200" cy="360" r="24" fill="var(--focus)"/></svg></div></div>',
             'cue_code':"on(0,()=>{tws.push({t:0,d:1000,e:eo,f:p=>$('#focus').setAttribute('cx',200+1000*p)});});"}
 
 
 def coordinator_reply(reply, payload):
     reply['narrative_contract']=payload.get('narrative_contract',NARRATIVE)
-    reply['full_narration']='\n\n'.join(s['narration'] for s in reply['script_outline'])
+    reply['full_narration']='\n\n'.join(s['narration']+''.join('$'+f+'$' for f in s.get('formulas',[])) for s in reply['script_outline'])
     previous='given objects'
     previous_id=''
     for row in reply['script_outline']:
@@ -55,23 +55,68 @@ def coordinator_reply(reply, payload):
     return reply
 
 
-def audit_reply(candidate):
+def audit_reply(candidate, payload=None):
     rows=candidate['segments']
-    return {'summary':'fixture audit','decision':'pending_human_confirmation','risk_notes':[], 'must_check':[],
+    reply = {'summary':'fixture audit','decision':'pending_human_confirmation','risk_notes':[], 'must_check':[],
             'candidate_sha256':fingerprint(candidate),
             'evidence_checks':[{'name':name,'status':'ok','evidence':'checked fixture source and complete narration'}
                                for name in ['mathematics','claim_scope','continuity','spoken_language','language_consistency','visual_load']],
             'language_checks':[{'segment_id':row['segment_id'],'status':'ok',
-                'first_quote':row['narration'][:1],'last_quote':row['narration'][-1:],
+                'first_quote':row['narration'].strip()[:1],'last_quote':row['narration'].strip()[-1:],
                 'evidence':'fixture reads within-segment and cross-segment register, viewpoint and terms'} for row in rows],
             'continuity_pairs':[{'from_segment':a['segment_id'],'to_segment':b['segment_id'],
                 'from_quote':a['narration'],'to_quote':b['narration'],'reason':'the second uses the established result','status':'ok'}
                 for a,b in zip(rows,rows[1:])],
             'return_recommendation_if_needed':{'should_return':False}}
+    if payload and payload.get('humanizer_task'):
+        import hashlib
+        task=payload['humanizer_task']
+        text=payload['full_narration']
+        source=next(node['anchor'] for node in task['reconstruction']['nodes'] if 'anchor' in node)
+        reply['humanizer_review']={'document_id':task['document_id'],
+            'candidate_sha256':hashlib.sha256(text.encode()).hexdigest(),
+            'reconstruction_sha256':task['reconstruction']['reconstruction_sha256'],
+            'checks':[{'id':key,'status':'pass','start':0,'end':len(text),'quote':text,
+                'reason':'deterministic external content reviewer fixture','evidence':[source]}
+                for key in ('hypotheses','dependencies','mechanisms','attribution','scope')]}
+        import re
+        reply['focus_coverage']=[{'path':item['path'],'start_char':m.start(),'end_char':m.end(),
+            'source_quote':m.group(),'status':'omitted','reason':'fixture deliberately records an omission'}
+            for item in payload.get('production_brief',[]) for m in re.finditer(r'[^\n]+',item['text']) if m.group().strip()]
+    if payload and payload.get('audit_scope')=='narration':
+        reply['audit_scope']='narration'
+        reply['evidence_checks']=[c for c in reply['evidence_checks'] if c['name']!='visual_load']
+    return reply
+
+
+def understanding_reply(reply,payload):
+    sources=payload.get('humanizer_sources')
+    if not sources:
+        return reply
+    doc=sources[0]
+    # Fixture source text is available from the local canonical extraction;
+    # real models must supply these annotations from explorer's source evidence.
+    from manimind.ingest import _read_pdf
+    path=Path(doc['source'])
+    text=_read_pdf(path)[0] if path.suffix=='.pdf' else path.read_text(encoding='utf-8')
+    anchor={'document_id':doc['document_id'],'start':0,'end':len(text),'quote':text}
+    reply['humanizer_annotations']={'document_id':doc['document_id'],
+        'nodes':[{'id':'fixture-result','kind':'external_result','anchor':anchor}],
+        'main_theorems':['fixture-result'],'edges':[],'claims':[],
+        'reading_coverage':[anchor], 'coverage':{'fixture-result':{'status':'reviewed','evidence':[anchor]}},
+        'arguments':{'fixture-result':{'statement':anchor,'hypotheses':[],'conclusion':anchor,
+            **{k:{'text':'fixture evidence for '+k,'evidence':[anchor]} for k in ('obstruction','mechanism','idea')},
+            'status':'reviewed'}}}
+    return reply
+
 
 
 def wrap_role(call):
     def wrapped(**kwargs):
+        if kwargs['recipe'].name=='humanizer-editorial':
+            return {'full_narration':kwargs['payload']['full_narration'],
+                'narrative_contract':kwargs['payload']['candidate']['narrative_contract'],
+                'script_outline':[],'storyboard_master':{},'handoff_notes':{}},{'model':'fixture-editor'}
         if kwargs['recipe'].name=='audio-visual-plan':
             import copy
             script=copy.deepcopy(kwargs['payload']['candidate'])
@@ -92,11 +137,13 @@ def wrap_role(call):
                     'storyboard_master':{}, 'handoff_notes':{}}, {'model':'fixture-visual-plan'}
         if kwargs['recipe'].name == 'script-repair':
             candidate = kwargs['payload']['candidate']
-            return {'script_outline':candidate['segments'], 'narrative_contract':candidate['narrative_contract'],
+            return {'full_narration':kwargs['payload']['full_narration'], 'script_outline':candidate['segments'], 'narrative_contract':candidate['narrative_contract'],
                     'storyboard_master':{}, 'handoff_notes':{}}, {'model':'fixture-repair'}
         if kwargs['recipe'].name=='script-preflight':
-            return audit_reply(kwargs['payload']['candidate']),{'model':'fixture-auditor'}
+            return audit_reply(kwargs['payload']['candidate'],kwargs['payload']),{'model':'fixture-auditor'}
         reply,meta=call(**kwargs)
+        if kwargs['role_id']=='lead':
+            reply=understanding_reply(reply,kwargs['payload'])
         if kwargs['role_id']=='coordinator':
             reply=coordinator_reply(reply,kwargs['payload'])
         if kwargs['role_id']=='reviewer':
@@ -106,10 +153,13 @@ def wrap_role(call):
 
 
 def wrap_generator(call):
-    def wrapped(**kwargs):
+    def respond(**kwargs):
         payload=json.loads(kwargs['prompt'].split('输入载荷（JSON）：\n',1)[1])
         if kwargs.get('images'):
             return unit_review_reply(payload),{'model':'fixture-image-reviewer'}
+        if kwargs['role_id']=='coordinator' and payload.get('humanizer_task',{}).get('stage')=='editorial':
+            return {'full_narration':payload['full_narration'],'narrative_contract':payload['candidate']['narrative_contract'],
+                'script_outline':[],'storyboard_master':{},'handoff_notes':{}},{'model':'fixture-editor'}
         if kwargs['role_id'] == 'coordinator' and 'entries' in payload:
             return shot_plan_reply(payload['entries']), {'model':'fixture-shot-planner'}
         if kwargs['role_id'] == 'coordinator' and 'audit' in payload:
@@ -117,13 +167,20 @@ def wrap_generator(call):
             return {'script_outline':candidate['segments'], 'narrative_contract':candidate['narrative_contract'],
                     'storyboard_master':{}, 'handoff_notes':{}}, {'model':'fixture-repair'}
         if kwargs['role_id']=='reviewer' and 'candidate_sha256' in payload:
-            return audit_reply(payload['candidate']),{'model':'fixture-auditor'}
+            return audit_reply(payload['candidate'],payload),{'model':'fixture-auditor'}
         reply,meta=call(**kwargs)
+        if kwargs['role_id']=='lead':
+            reply=understanding_reply(reply,payload)
         if kwargs['role_id']=='coordinator':
             reply=coordinator_reply(reply,payload)
         if kwargs['role_id']=='reviewer':
             reply=final_review_reply(reply, payload)
         return reply,meta
+    def wrapped(**kwargs):
+        validate=kwargs.pop('validate',None)
+        kwargs.pop('contract',None)
+        reply,meta=respond(**kwargs)
+        return (validate(reply) if validate else reply),meta
     return wrapped
 
 
@@ -188,7 +245,8 @@ def wrap_render(call):
         result.metadata['visual_quality']=quality
         result.artifact_files += [quality['report_path'],quality['samples'][0]['path']]
         if kwargs['task'].owner_role == 'html_worker':
-            from manimind.swiss_production import SKILL, sha, compose_shot, KEY_FRACTIONS
+            from manimind.swiss_production import SKILL, sha, compose_shot, KEY_FRACTIONS, skill_context
+            import shutil
             entry=next(r for r in kwargs['shared_context']['storyboard_outline'] if r['segment_id']==kwargs['segment'].id)
             shots=[s for s in kwargs['shared_context']['swiss_shots'] if s['segment_id']==entry['segment_id']]
             plan_path=video.parent/'shot-plan.json'
@@ -198,17 +256,18 @@ def wrap_render(call):
                 folder=video.parent/shot['shot_id'];folder.mkdir(exist_ok=True)
                 slots=folder/'slots.json';slots.write_text(json.dumps(swiss_slots()),encoding='utf-8')
                 page=folder/'index.html';page.write_text(compose_shot(swiss_slots(),shot),encoding='utf-8')
+                shutil.copytree(SKILL/'fonts',folder/'fonts',dirs_exist_ok=True)
                 clip=folder/'scene.mp4';clip.write_bytes(b'external renderer fixture')
                 browser=clip.with_suffix('.render.json')
                 browser.write_text(json.dumps({'errors':[],'chart_area_fraction':.6,'source_sha256':sha(page)}),encoding='utf-8')
                 report=visual_report(clip,key_times=[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS])
-                paths=[slots,page,clip,browser,Path(report['report_path']),Path(report['samples'][0]['path'])]
+                paths=[slots,page,clip,browser,Path(report['report_path']),Path(report['samples'][0]['path'])] + list((folder/'fonts').iterdir())
                 records.append({'shot_id':shot['shot_id'],'html_path':str(page),'slots_path':str(slots),
                     'video_path':str(clip),'browser_report':str(browser),'visual_report':report['report_path'],
                     'bindings':{str(p):sha(p) for p in paths}})
                 result.artifact_files.extend(map(str,paths))
             result.artifact_files.append(str(plan_path))
-            result.metadata['swiss_production']={'version':1,'template_sha256':sha(SKILL/'assets/template.html'),
+            result.metadata['swiss_production']={'version':1,'style_id':skill_context()['source']['style_id'],'template_sha256':sha(SKILL/'assets/template.html'),
                 'plan_path':str(plan_path),'plan_sha256':sha(plan_path),'shots':records}
         return result
     return wrapped

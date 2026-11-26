@@ -71,11 +71,15 @@ def load_source_documents(
     bundle: SourceBundle,
     base_dir: Path | None = None,
 ) -> list[SourceDocument]:
+    if bundle.documents:
+        return load_multi_documents(bundle, base_dir)
     root = base_dir or Path.cwd()
     raw_paths = [bundle.paper_path, *bundle.note_paths]
     docs: list[SourceDocument] = []
 
     for raw in raw_paths:
+        if not raw:
+            continue
         path = Path(raw)
         if not path.is_absolute():
             path = root / path
@@ -171,6 +175,13 @@ def load_multi_documents(
         )
 
     return docs
+
+
+def production_brief(docs: list[SourceDocument]) -> list[dict[str, Any]]:
+    """User priorities are instructions for production, never scientific evidence."""
+    return [{"path": d.path, "role": d.doc_role, "text": d.text,
+             "start_char": 0, "end_char": len(d.text)} for d in docs
+            if d.doc_role in {"focus_points", "arrangement_guide"}]
 
 
 def documents_for_role(

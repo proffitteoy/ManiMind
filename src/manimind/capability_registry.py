@@ -50,10 +50,10 @@ CAPABILITY_DEFINITIONS: list[dict[str, object]] = [
         "stages": ["summarize", "plan", "dispatch"],
         "purpose": "HTML template and motion patterns for intro/bridge/explainer segments",
         "summary": (
-            "HTML 科普动画 skill，提供 PPT 轮播和流程图两种模式。"
-            "包含 25+ 级别二模板和 14 个动画模板。"
+            "HTML 科普动画 skill，仅使用用户指定的卡片墙样板。"
+            "暖纸、金边集换卡、彩色属性槽与贴纸；共用本地字体。"
             "适用于开头引子、段间衔接、弱科普说明和轻量信息卡。"
-            "入口文档：SKILL.md；模板目录：templates/。"
+            "入口文档：SKILL.md、ADAPTATION.md；唯一模板：assets/template.html。"
         ),
     },
     {

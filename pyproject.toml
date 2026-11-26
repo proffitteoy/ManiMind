@@ -8,7 +8,9 @@ version = "0.1.0"
 description = "Multi-agent orchestration for mathematical explainer animation production."
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+  "style-compiler @ git+https://github.com/proffitteoy/Mathematician-Humanizer.git@82013b34476389d39d92a16ab78fc4291207e152",
+]
 
 [project.optional-dependencies]
 console = ["textual>=0.89,<9"]

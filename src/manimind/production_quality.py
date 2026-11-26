@@ -25,21 +25,22 @@ def policy_files() -> list[Path]:
              Path(__file__).with_name('prompt_system.py'),Path(__file__).with_name('visual_quality.py'),
              Path(__file__).with_name('context_assembly.py'),
              Path(__file__).with_name('swiss_production.py'), Path(__file__).with_name('worker_adapters.py'),
+             Path(__file__).with_name('humanizer.py'), Path(__file__).with_name('tts.py'),
              root/'scripts/html_to_video.js',root/'scripts/frame-ocr.ps1',root/'configs/visual-style.json']
     files += list((root/'resources/prompts').rglob('*.md'))
     files += list((root/'resources/skills/mathematician-humanizer').rglob('*.*'))
-    files += [p for p in (root/'resources/references/ai-animation-swiss').rglob('*') if p.is_file()]
-    files += [p for p in (root/'resources/skills/swiss-shot-demos').rglob('*') if p.is_file()]
+    files += [p for p in (root/'resources/skills/html-animation').rglob('*') if p.is_file()]
     return sorted(files)
 
 
 def policy_fingerprint() -> str:
     root = Path(__file__).resolve().parents[2]
-    paths = [root/'resources/prompts/shared/anti-bad-script.md']
+    paths = [root/'resources/prompts/shared/anti-bad-script.md',Path(__file__).with_name('humanizer.py')]
     paths += list((root/'resources/skills/mathematician-humanizer').rglob('*.*'))
     from dataclasses import asdict
     from .prompt_system import script_audit_recipe, humanizer_edit_recipe
-    return fingerprint({'version':'text-policy-v3','audit':asdict(script_audit_recipe()),
+    return fingerprint({'version':'text-policy-v5','audit':asdict(script_audit_recipe()),
+                        'narration_audit':asdict(script_audit_recipe(narration_only=True)),
                         'narration_profile':NARRATION_PROFILE,
                         'editor':asdict(humanizer_edit_recipe()),
                         'files':{str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -48,15 +49,15 @@ def policy_fingerprint() -> str:
 
 def source_fingerprint(plan) -> str:
     from .artifact_store import output_path_for_key
-    paths={Path(plan.source_bundle.paper_path)}
-    paths.update(Path(p) for p in plan.source_bundle.note_paths)
-    paths.update(Path(d.path) for d in plan.source_bundle.documents)
+    paths={Path(p) for p in plan.source_bundle.source_paths()}
+    evidence = Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json'
+    if evidence.is_file():
+        paths.add(evidence)
     paths.update(output_path_for_key(plan,'unused',f'{plan.project_id}.{key}') for key in
                  ['research.summary','glossary','formula.catalog'])
     bundle = plan.source_bundle.to_dict()
     bundle.pop('style_refs', None)
     return fingerprint({'source_bundle':bundle,
-        'segments':[{k:v for k,v in s.to_dict().items() if k not in {'modality','html_motion_notes','requires_svg_motion'}} for s in plan.segments],
         'files':{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths)}})
 
 
@@ -108,7 +109,6 @@ def preserve_formula_math(baseline: list[dict], edited: list[dict]) -> None:
         after['formulas']=list(before['formulas'])
 
 
-
 def validate_script(outline: list[dict], narrative: dict) -> list[dict]:
     issues = []
     for field in ("central_question", "throughline", "ending_answer"):
@@ -154,26 +154,45 @@ def validate_script(outline: list[dict], narrative: dict) -> list[dict]:
 
 
 def require_script_audit(audit: dict, candidate: dict, *, phase: str, require_language: bool = True,
-                         mathematical_only: bool = False) -> dict:
+                         mathematical_only: bool = False, contract_only: bool = False,
+                         narration_only: bool = False) -> dict:
+    if not isinstance(audit,dict):
+        raise ValueError(f'{phase}:audit_object_required')
     if audit.get("candidate_sha256") != fingerprint(candidate):
         raise ValueError(f"{phase}:audit_version_mismatch")
     checks = audit.get("evidence_checks")
     required = {"mathematics", "claim_scope"} if mathematical_only else {"mathematics", "claim_scope", "continuity", "spoken_language", "visual_load"}
+    if narration_only:
+        required.discard('visual_load')
+        if audit.get('audit_scope') != 'narration':
+            raise ValueError(f'{phase}:narration_scope_required')
     if require_language and not mathematical_only:
         required.add('language_consistency')
-    by_name = {c.get("name"): c for c in checks or [] if isinstance(c, dict)}
+    if (not isinstance(checks,list)
+            or any(not isinstance(c,dict) or not isinstance(c.get('name'),str)
+                   or c.get('status') not in ('ok','block','missing') for c in checks)):
+        raise ValueError(f'{phase}:audit_unique_typed_checks_required')
+    by_name = {c['name']:c for c in checks}
+    if narration_only and 'visual_load' in by_name:
+        raise ValueError(f'{phase}:visual_check_outside_narration_scope')
+    if len(by_name)!=len(checks):
+        raise ValueError(f'{phase}:audit_unique_typed_checks_required')
     if not required.issubset(by_name):
         raise ValueError(f"{phase}:audit_coverage_missing")
     for name in required:
         check = by_name[name]
-        if check.get("status") != "ok" or not isinstance(check.get("evidence"), str) or not check["evidence"].strip():
+        if ((not contract_only and check.get("status") != "ok")
+                or not isinstance(check.get("evidence"), str) or not check["evidence"].strip()):
             raise ValueError(f"{phase}:audit_blocked:{name}")
     if mathematical_only:
         # This is permission to edit the mathematically checked baseline,
         # never a language approval or permission to synthesize speech.
-        return {"phase": phase, "candidate_sha256": fingerprint(candidate), "status": "pass",
+        return {"phase": phase, "candidate_sha256": fingerprint(candidate), "status": "contract_valid" if contract_only else "pass",
                 "scope": "mathematics_and_claim_scope", "editorial_pending": True, "audit": audit}
-    if audit.get("return_recommendation_if_needed", {}).get("should_return") is not False:
+    recommendation=audit.get('return_recommendation_if_needed')
+    if not isinstance(recommendation,dict) or type(recommendation.get('should_return')) is not bool:
+        raise ValueError(f'{phase}:return_recommendation_required')
+    if not contract_only and recommendation['should_return'] is not False:
         raise ValueError(f"{phase}:return_recommended_or_unknown")
     # The auditor must cite the actual adjacent narration, not merely say
     # 'has bridge'. Verify quoted spans; the LLM supplies the semantic judgment.
@@ -187,33 +206,76 @@ def require_script_audit(audit: dict, candidate: dict, *, phase: str, require_la
         if not isinstance(pair,dict):
             raise ValueError(f'{phase}:invalid_continuity_pair')
         key = (pair.get("from_segment"), pair.get("to_segment"))
-        if key not in expected or key in seen:
+        if any(not isinstance(k,str) for k in key) or key not in expected or key in seen:
             raise ValueError(f"{phase}:invalid_continuity_pair")
         seen.add(key)
         left, right = expected[key]
+        if contract_only and pair.get('status') in ('block','missing') and pair.get('reason'):
+            continue
         if (pair.get("status") != "ok" or not pair.get("reason")
                 or not pair.get("from_quote") or pair["from_quote"] not in left["narration"]
                 or not pair.get("to_quote") or pair["to_quote"] not in right["narration"]):
             raise ValueError(f"{phase}:unsupported_continuity_claim")
     if require_language:
         language=audit.get('language_checks',[])
+        if not isinstance(language,list) or any(not isinstance(c,dict) or not isinstance(c.get('segment_id'),str) for c in language):
+            raise ValueError(f'{phase}:language_checks_array_required')
+        if contract_only:
+            # A model may quote across the sentence boundary. Resolve only a
+            # unique, verbatim span and keep its actual intersection with the
+            # required sentence; never rewrite its assessment or source text.
+            language=[dict(item) for item in language]
+            audit={**audit,'language_checks':language}
         by_segment={c.get('segment_id'):c for c in language if isinstance(c,dict)}
         if len(language)!=len(segments) or set(by_segment)!={s['segment_id'] for s in segments}:
             raise ValueError(f'{phase}:language_coverage_missing')
         for segment in segments:
             item=by_segment[segment['segment_id']]
+            if contract_only and item.get('status') in ('block','missing') and str(item.get('evidence','')).strip():
+                continue
             sentences=[s for s in re.split(r'(?<=[。！？!?])\s*',segment['narration']) if s.strip()]
             if not sentences:
                 raise ValueError(f'{phase}:language_empty_narration')
+            if contract_only:
+                narration=segment['narration']
+                for key,sentence in [('first_quote',sentences[0]),('last_quote',sentences[-1])]:
+                    quote=item.get(key)
+                    if not isinstance(quote,str) or not quote:
+                        continue
+                    start=narration.find(quote)
+                    if start<0 or narration.find(quote,start+1)>=0:
+                        continue
+                    boundary=narration.find(sentence) if key=='first_quote' else narration.rfind(sentence)
+                    left,right=max(start,boundary),min(start+len(quote),boundary+len(sentence))
+                    if left>=right:
+                        continue
+                    resolved=narration[left:right]
+                    resolved=resolved[:80] if key=='first_quote' else resolved[-80:]
+                    if resolved!=quote:
+                        item['requested_'+key]=quote
+                        item[key]=resolved
             if (item.get('status')!='ok' or not str(item.get('evidence','')).strip()
                 or any(not isinstance(item.get(key),str) or not item[key].strip() or len(item[key])>80
                        or item[key] not in sentence for key,sentence in
                        [('first_quote',sentences[0]),('last_quote',sentences[-1])])):
                 raise ValueError(f'{phase}:language_consistency_blocked:{segment["segment_id"]}')
-    return {"phase": phase, "candidate_sha256": fingerprint(candidate), "status": "pass", "audit": audit}
+    return {"phase": phase, "candidate_sha256": fingerprint(candidate),
+            "status": "contract_valid" if contract_only else "pass", "audit": audit,
+            **({'scope':'narration'} if narration_only else {})}
 
 
 def require_preproduction(script: dict, plan=None) -> None:
+    if script.get('writing_version') == 3:
+        from . import humanizer
+        humanizer.bind_text(script['full_narration'], [dict(row) for row in script['script_outline']])
+        record = script['production_quality'].get('humanizer', {})
+        if plan is None:
+            raise ValueError('humanizer_source_plan_required')
+        evidence = json.loads((Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').read_text(encoding='utf-8'))
+        humanizer.require_receipt(record.get('final',{}), evidence, record['baseline'], script['full_narration'])
+        from .ingest import production_brief, load_source_documents
+        humanizer.focus_coverage(production_brief(load_source_documents(plan.source_bundle)),
+                                 script.get('focus_coverage',[]),script['full_narration'])
     content = script_content(script.get("script_outline", []), script.get("narrative_contract", {}))
     quality = script.get("production_quality", {})
     if quality.get("version") != PRODUCTION_VERSION or quality.get("script_sha256") != fingerprint(content):
@@ -236,7 +298,8 @@ def require_preproduction(script: dict, plan=None) -> None:
     from .audio_timeline import narration_identity
     if narration_identity({'script_outline': audited['segments']}) != narration_identity(script):
         raise ValueError('audited_narration_changed')
-    require_script_audit(final.get("audit", {}), audited, phase="final_audit")
+    require_script_audit(final.get("audit", {}), audited, phase="final_audit",
+                         narration_only=script.get('writing_version')==3 and final.get('scope')=='narration')
 
 
 def require_media_quality(evidence: list[dict]) -> None:

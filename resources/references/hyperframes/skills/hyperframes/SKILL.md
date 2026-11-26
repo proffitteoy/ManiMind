@@ -24,16 +24,7 @@ For small edits (fix a color, adjust timing, add one element), skip straight to 
 <HARD-GATE>
 Before writing ANY composition HTML, you MUST have a visual identity defined. Do NOT write compositions with default or generic colors.
 
-Check in this order:
-
-1. **DESIGN.md exists in the project?** → Read it. Use its exact colors, fonts, motion rules, and "What NOT to Do" constraints.
-2. **visual-style.md exists?** → Read it. Apply its `style_prompt_full` and structured fields. (Note: `visual-style.md` is a project-specific file. `visual-styles.md` is the style library with 8 named presets — different files.)
-3. **User named a style** (e.g., "Swiss Pulse", "dark and techy", "luxury brand")? → Read [visual-styles.md](./visual-styles.md) for the 8 named presets. Generate a minimal DESIGN.md with: `## Style Prompt` (one paragraph), `## Colors` (3-5 hex values with roles), `## Typography` (1-2 font families), `## What NOT to Do` (3-5 anti-patterns).
-4. **None of the above?** → Ask 3 questions before writing any HTML:
-   - What's the mood? (explosive / cinematic / fluid / technical / chaotic / warm)
-   - Light or dark canvas?
-   - Any specific brand colors, fonts, or visual references?
-     Then generate a minimal DESIGN.md from the answers.
+ManiMind pins the user-selected AI_Animation card-wall style. Read `configs/visual-style.json` and `resources/skills/html-animation/SKILL.md`; use their warm paper, gold cards, fonts and motion rules. Do not select a preset, ask another style questionnaire, or use a theme gallery. This project adaptation removes the upstream style-selection menu; rendering APIs remain unchanged.
 
 Every composition must trace its palette and typography back to a DESIGN.md, visual-style.md, or explicit user direction. If you're reaching for `#333`, `#3b82f6`, or `Roboto` — you skipped this step.
 </HARD-GATE>
