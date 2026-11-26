@@ -15,20 +15,24 @@ def write(plan,key,payload):
     _write_json(output_path_for_key(plan,'one',f'{plan.project_id}.{key}'),payload)
 
 
-def test_public_executor_stops_after_facts_and_waits_without_loading_models(plan,monkeypatch):
+def test_public_executor_stops_after_script_and_waits_without_loading_models(plan,monkeypatch):
     from manimind.executor import run_to_review
     for key in ('research.summary','glossary','formula.catalog','style.guide'):
         write(plan,key,{'value':'existing candidate'})
-    monkeypatch.setattr('manimind.executor.load_llm_runtime_config',lambda:pytest.fail('waiting must not load LLM config'))
+    from test_executor_review_flow import _install_executor_stubs
+    _install_executor_stubs(monkeypatch)
     first=run_to_review(plan,'one','demo.json')
+    monkeypatch.setattr('manimind.executor.load_llm_runtime_config',lambda:pytest.fail('waiting must not load LLM config'))
     before=state_path(plan).read_bytes()
     second=run_to_review(plan,'reopened','demo.json')
     assert first['status']==second['status']=='waiting_for_human'
-    assert first['checkpoint']=='facts' and second['costs']['sends']==0
+    assert first['checkpoint']=='script' and second['costs']['sends']==0
     assert state_path(plan).read_bytes()==before
 
 
 def test_checkpoint_approval_rejects_changed_artifacts(plan,monkeypatch):
+    from test_executor_review_flow import _install_executor_stubs
+    _install_executor_stubs(monkeypatch)
     for key in ('research.summary','glossary','formula.catalog','style.guide'):
         write(plan,key,{'value':'existing candidate'})
     advance(plan,'one','demo.json')
@@ -64,15 +68,15 @@ def test_all_six_checkpoints_resume_and_use_locked_audio(plan,monkeypatch):
                 decide(plan,'one',decision='approve')
             samples(plan,'one','demo.json')
         decide(plan,'one',decision='approve',listening_checks={key:True for key in LISTENING_CHECKS} if current['checkpoint']=='audio' else None)
-    assert seen==['facts','script','audio','storyboard','batch','final']
+    assert seen==['script','audio','storyboard','batch','final']
     require_delivery_approval(plan)
     state=load_control(plan)
-    assert state['status']=='complete' and len(state['approvals'])==6
+    assert state['status']=='complete' and len(state['approvals'])==5
     audio_before=Path(json.loads(timeline_path(plan).read_text(encoding='utf-8'))['segments']['s1']['audio_path']).read_bytes()
     decide(plan,'one',decision='return',checkpoint='final',segment_id='s1',reason='只改这个镜头的标签')
     assert load_control(plan)['action']=='repair'
     assert Path(json.loads(timeline_path(plan).read_text(encoding='utf-8'))['segments']['s1']['audio_path']).read_bytes()==audio_before
-    assert {'facts','script','audio','storyboard'}.issubset({a['checkpoint'] for a in load_control(plan)['approvals']})
+    assert {'script','audio','storyboard'}.issubset({a['checkpoint'] for a in load_control(plan)['approvals']})
     assert all('s1' not in a.get('targets',[]) for a in load_control(plan)['approvals'] if a['checkpoint']=='batch')
     repaired=advance(plan,'repair-session','demo.json')
     assert repaired['targets']==['s1']
@@ -105,7 +109,7 @@ def test_audio_failure_diagnostics_persist_without_reverting_script_approval(pla
     from test_executor_review_flow import _install_executor_stubs
     from manimind import executor as ex
     _install_executor_stubs(monkeypatch)
-    for checkpoint in ('facts','script'):
+    for checkpoint in ('script',):
         assert advance(plan,'one','demo.json')['checkpoint']==checkpoint
         decide(plan,'one',decision='approve')
     approvals=load_control(plan)['approvals']
@@ -158,7 +162,7 @@ def test_rework_preview_is_local_read_only_and_rejects_unknown_shots(plan):
 def test_explicit_rework_preview_does_not_count_existing_facts_as_free_reuse(plan):
     for key in ('research.summary','glossary','formula.catalog'):
         write(plan,key,{'value':'candidate'})
-    assert work_list(plan,'facts')['totals']['max_sends']==0
+    assert work_list(plan,'facts')['totals']['max_sends']>0  # still includes writing and audits
     assert rework_preview(plan,'facts')['work_list']['totals']['max_sends']>0
 
 
@@ -166,7 +170,7 @@ def test_interrupted_storyboard_keeps_first_request_inputs_stable_for_response_r
     from test_executor_review_flow import _install_executor_stubs
     from manimind import executor as ex
     _install_executor_stubs(monkeypatch)
-    for _ in range(3):
+    for _ in range(2):
         current=advance(plan,'one','demo.json')
         if current['checkpoint']=='audio':
             script=json.loads(output_path_for_key(plan,'one',f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))

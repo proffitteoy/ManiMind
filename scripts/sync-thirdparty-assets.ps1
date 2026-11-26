@@ -14,15 +14,8 @@ param(
     [switch]$DryRun
 )
 
-if ([string]::IsNullOrWhiteSpace($HtmlSkillSource)) {
-    $htmlDefaultRoot = Join-Path $Root "AI-Animation-Skill-main"
-    $htmlNestedRoot = Join-Path $htmlDefaultRoot "AI-Animation-Skill-main"
-    if (Test-Path -LiteralPath $htmlNestedRoot) {
-        $HtmlSkillSource = $htmlNestedRoot
-    }
-    else {
-        $HtmlSkillSource = $htmlDefaultRoot
-    }
+if (-not [string]::IsNullOrWhiteSpace($HtmlSkillSource)) {
+    throw "HTML style is pinned. Update resources/skills/html-animation/SOURCE.json manually; bulk HTML sync is disabled."
 }
 
 if ([string]::IsNullOrWhiteSpace($HyperframesSource)) {
@@ -40,18 +33,12 @@ $htmlTarget = Join-Path $Root "resources\skills\html-animation"
 $hyperframesTarget = Join-Path $Root "resources\references\hyperframes"
 $manimSkillTarget = Join-Path $Root "resources\skills\manim\SKILL.md"
 
-$htmlAllowlist = @(
-    "SKILL.md",
-    "LICENSE",
-    "assets\templates\Animation",
-    "assets\templates\PPT",
-    "assets\templates\PPT Template-level2"
-)
-
 $hyperframesAllowlist = @(
     "LICENSE",
     "skills\gsap",
-    "skills\hyperframes",
+    "skills\hyperframes\data-in-motion.md",
+    "skills\hyperframes\patterns.md",
+    "skills\hyperframes\references",
     "skills\hyperframes-cli",
     "skills\hyperframes-registry",
     "docs\guides\common-mistakes.mdx",
@@ -68,32 +55,8 @@ $hyperframesAllowlist = @(
     "registry\blocks\ui-3d-reveal",
     "registry\components\grain-overlay",
     "registry\components\grid-pixelate-wipe",
-    "registry\components\shimmer-sweep",
-    "registry\examples\decision-tree",
-    "registry\examples\kinetic-type",
-    "registry\examples\nyt-graph",
-    "registry\examples\swiss-grid",
-    "registry\examples\warm-grain"
+    "registry\components\shimmer-sweep"
 )
-
-function Assert-InsideRoot {
-    param([string]$Path, [string]$WorkspaceRoot)
-    $resolved = (Resolve-Path -LiteralPath $Path).Path
-    if (-not $resolved.StartsWith($WorkspaceRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "Path escapes workspace: $resolved"
-    }
-}
-
-function Reset-Directory {
-    param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) {
-        New-Item -ItemType Directory -Path $Path -Force | Out-Null
-        return
-    }
-
-    Assert-InsideRoot -Path $Path -WorkspaceRoot $Root
-    Get-ChildItem -LiteralPath $Path -Force | Remove-Item -Recurse -Force
-}
 
 function Copy-AllowlistedItems {
     param(
@@ -118,8 +81,8 @@ function Copy-AllowlistedItems {
         }
     }
 
-    if (-not $DryRun) {
-        Reset-Directory -Path $TargetRoot
+    if (-not $DryRun -and -not (Test-Path -LiteralPath $TargetRoot)) {
+        New-Item -ItemType Directory -Path $TargetRoot -Force | Out-Null
     }
 
     $copied = @()
@@ -197,21 +160,20 @@ if (-not $DryRun -and -not [string]::IsNullOrWhiteSpace($ManimSkillSource) -and 
     $manimCopied = $true
 }
 
-$resolvedHtmlSource = Resolve-SourceRoot -SourceRoot $HtmlSkillSource -ProbePaths @("SKILL.md", "LICENSE")
 $resolvedHyperframesSource = Resolve-SourceRoot -SourceRoot $HyperframesSource -ProbePaths @("LICENSE", "skills\hyperframes")
 
-$htmlResult = Copy-AllowlistedItems -SourceRoot $resolvedHtmlSource -TargetRoot $htmlTarget -Allowlist $htmlAllowlist
 $hyperframesResult = Copy-AllowlistedItems -SourceRoot $resolvedHyperframesSource -TargetRoot $hyperframesTarget -Allowlist $hyperframesAllowlist
 
 $report = [ordered]@{
     root = $Root
     dry_run = [bool]$DryRun
     html_skill = [ordered]@{
-        source = $resolvedHtmlSource
+        source = "resources/skills/html-animation/SOURCE.json"
         target = $htmlTarget
-        source_exists = $htmlResult.source_exists
-        copied = $htmlResult.copied
-        missing = $htmlResult.missing
+        pinned = $true
+        copied = @()
+        skill_exists = (Test-Path -LiteralPath (Join-Path $htmlTarget "SKILL.md"))
+        template_exists = (Test-Path -LiteralPath (Join-Path $htmlTarget "assets/template.html"))
     }
     hyperframes = [ordered]@{
         source = $resolvedHyperframesSource
@@ -227,9 +189,8 @@ $report = [ordered]@{
     }
     # 固定生产skill不在本脚本的清空/同步目标中；升级按SOURCE.json手工白名单核对。
     frozen_production_skills = [ordered]@{
-        swiss_source = "resources/skills/swiss-shot-demos/SOURCE.json"
-        swiss_skill_exists = (Test-Path -LiteralPath (Join-Path $Root "resources/skills/swiss-shot-demos/SKILL.md"))
-        swiss_template_exists = (Test-Path -LiteralPath (Join-Path $Root "resources/skills/swiss-shot-demos/assets/template.html"))
+        card_wall_source = "resources/skills/html-animation/SOURCE.json"
+        card_wall_style = "ai-animation-card-wall-v1"
     }
     timestamp = (Get-Date).ToString("s")
 }
@@ -240,9 +201,8 @@ if (-not $DryRun) {
 }
 
 Write-Host "Third-party asset sync finished."
-Write-Host ("HTML source path: " + $resolvedHtmlSource)
+Write-Host "HTML style: pinned card wall (not modified)"
 Write-Host ("HyperFrames source path: " + $resolvedHyperframesSource)
-Write-Host ("HTML source exists: " + $htmlResult.source_exists)
 Write-Host ("HyperFrames source exists: " + $hyperframesResult.source_exists)
 if (-not $DryRun) {
     Write-Host ("Report: " + $reportPath)

@@ -28,8 +28,8 @@ WORKSPACE_DIRECTORIES = [
 ]
 
 EXTERNAL_PATHS = {
-    "swiss_skill": "resources/skills/swiss-shot-demos/SKILL.md",
-    "swiss_template": "resources/skills/swiss-shot-demos/assets/template.html",
+    "card_wall_skill": "resources/skills/html-animation/SKILL.md",
+    "card_wall_template": "resources/skills/html-animation/assets/template.html",
     "html_skill_root": "resources/skills/html-animation",
     "hyperframes_root": "resources/references/hyperframes",
     "manim_skill_file": "resources/skills/manim/SKILL.md",
@@ -130,6 +130,13 @@ def check_tools() -> dict[str, bool]:
                 return True
         return False
 
+    try:
+        from .humanizer import runtime_identity
+        runtime_identity()
+        humanizer_ok = True
+    except (ImportError,RuntimeError,OSError,KeyError,ValueError):
+        humanizer_ok = False
+
     local_app_data = os.environ.get("LOCALAPPDATA", "")
     user_profile = os.environ.get("USERPROFILE", "")
     python_root = Path(local_app_data) / "Programs" / "Python" / "Python312"
@@ -177,6 +184,7 @@ def check_tools() -> dict[str, bool]:
         "manimce": ce_ok,
         "manimgl": gl_ok,
         "xelatex": which("xelatex") is not None,
+        "humanizer": humanizer_ok,
         "dvisvgm": which("dvisvgm") is not None,
         "hyperframes": _tool_available(
             "npx",

@@ -30,8 +30,8 @@ def test_repo_includes_html_worker_reference_assets() -> None:
 
     assert capability_paths["html_skill_root"] is True
     assert capability_paths["hyperframes_root"] is True
-    assert capability_paths['swiss_skill'] is True
-    assert capability_paths['swiss_template'] is True
+    assert capability_paths['card_wall_skill'] is True
+    assert capability_paths['card_wall_template'] is True
     assert (
         root / "resources" / "skills" / "html-animation" / "SKILL.md"
     ).is_file()

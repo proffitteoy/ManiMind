@@ -5,14 +5,14 @@
 ## 工作顺序
 
 1. continuous-script：读研究摘要和原文，输出 full_narration 与 narrative_contract（central_question、throughline、ending_answer）。不预排逐段 hook 或固定秒数模板。
-2. coordinator-storyboard：逐字保留通稿，仅分配旁白到现有 segment_id，补齐 purpose、input_state、output_state、visual_beats。下一段 input_state 引用上一段 output_state；实际正文必须有因果或操作承接。
-3. 数学审核通过后才做 humanizer-editorial。按完整 Mathematician Humanizer 规则通读整片，修改后重新审核。
+2. 数学审核：读取Humanizer的原文、依赖/MAR与当前稿件合同，先修正具体条件、机制和归属问题。不安排镜头，不受初始segment数量限制。
+3. humanizer-editorial：数学审核通过后，读取当前回执和真实统计，按完整Humanizer规则通读整稿；只返回full_narration和narrative_contract等当前配方要求的字段，兼容载体script_outline为空。修改后重新审核，程序再按语义段无损切分并冻结技术编号。
 4. swiss-shot-plan：已获用户授权的统一风格，实测配音之后输出镜头/起止秒数/图型/A-B分类/选型依据/来源/原文引句；一段可拆多镜，15至45秒，整段不足15秒用单镜。不改文字，不重新配音。只返回该配方要求的镜头表，程序校验后交给worker。
 
-旁白统一使用 narration，读取历史 narration_text 仅用于兼容。保留公式、量词、限定范围和来源；不得把猜测或重建说成作者结论。
+写稿与编辑以full_narration为完整正文；已冻结的技术片段使用narration，历史narration_text仅用于兼容。保留公式、量词、限定范围和来源，不把猜测或重建说成作者结论。production_brief是笔记中的重点与制作要求，科学结论仍须有原始资料证据。
 
-visual_beats 中 start_fraction/end_fraction 连续覆盖 0..1，每项有 action 与 on_screen_text。每屏最多四条短标注，总阅读单位不超过 70，单条不超过 26。长解释放旁白，不能把通稿搬上画面。实测音频生成后再把分数换成秒。
+正式视觉配方才安排visual_beats，其中start_fraction/end_fraction连续覆盖0..1，每项有action与on_screen_text。每屏最多四条短标注，总阅读单位不超过70，单条不超过26；这些预算不限制口播句长。实测音频生成后才安排秒级镜头和媒介。
 
-叙事主线、对象含义和术语全片共享。input_from引用前段原始segment_id；input_state用自然语言描述如何使用前段所得，语义交给审核者核对，不强求同一句话。画面统一遵守共享 Swiss 规范，不分段另选风格。质量自评可记录问题，禁止为了满足格式把所有布尔值强行填 true。
+叙事主线、对象含义和术语全片共享。input_from引用前段原始segment_id；input_state用自然语言描述如何使用前段所得，语义交给审核者核对，不强求同一句话。画面统一遵守共享卡片墙规范，不分段另选风格。质量自评可记录问题，禁止为了满足格式把所有布尔值强行填 true。
 
 只产出当前配方要求的 JSON，不越权生成媒体，不提交最终人工批准。

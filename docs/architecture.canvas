@@ -1,484 +1,553 @@
 {
-    "nodes":  [
-                  {
-                      "id":  "title",
-                      "type":  "text",
-                      "x":  120,
-                      "y":  -640,
-                      "width":  560,
-                      "height":  100,
-                      "text":  "# ManiMind 架构白板\n\n编排内核、状态落盘、外部能力边界"
-                  },
-                  {
-                      "id":  "group-input",
-                      "type":  "group",
-                      "x":  -1440,
-                      "y":  -420,
-                      "width":  380,
-                      "height":  660,
-                      "label":  "输入与约束"
-                  },
-                  {
-                      "id":  "group-entry",
-                      "type":  "group",
-                      "x":  -930,
-                      "y":  -420,
-                      "width":  410,
-                      "height":  940,
-                      "label":  "CLI 与编排入口"
-                  },
-                  {
-                      "id":  "group-core",
-                      "type":  "group",
-                      "x":  -360,
-                      "y":  -420,
-                      "width":  960,
-                      "height":  1500,
-                      "label":  "编排核心"
-                  },
-                  {
-                      "id":  "group-runtime",
-                      "type":  "group",
-                      "x":  700,
-                      "y":  -420,
-                      "width":  980,
-                      "height":  920,
-                      "label":  "状态与产物"
-                  },
-                  {
-                      "id":  "group-external",
-                      "type":  "group",
-                      "x":  1780,
-                      "y":  -420,
-                      "width":  420,
-                      "height":  980,
-                      "label":  "第三方能力"
-                  },
-                  {
-                      "id":  "node-manifest",
-                      "type":  "text",
-                      "x":  -1390,
-                      "y":  -320,
-                      "width":  300,
-                      "height":  160,
-                      "text":  "# Manifest\n\n- `project_id / segments`\n- `audience / style`\n- `inputs`"
-                  },
-                  {
-                      "id":  "node-docs",
-                      "type":  "text",
-                      "x":  -1390,
-                      "y":  -100,
-                      "width":  300,
-                      "height":  210,
-                      "text":  "# 约束文档\n\n- `AGENTS.md`\n- `强前置条件约束.md`\n- `通用项目架构模板.md`",
-                      "color":  "6"
-                  },
-                  {
-                      "id":  "node-main",
-                      "type":  "text",
-                      "x":  -880,
-                      "y":  -320,
-                      "width":  300,
-                      "height":  190,
-                      "text":  "# main.py\n\n- `plan`\n- `context-pack`\n- `task-update`\n- `run-to-review`\n- `rerun`\n- `trace`\n- `--session-id`",
-                      "color":  "1"
-                  },
-                  {
-                      "id":  "node-bootstrap",
-                      "type":  "text",
-                      "x":  -880,
-                      "y":  -40,
-                      "width":  300,
-                      "height":  150,
-                      "text":  "# bootstrap.py\n\n- 路径蓝图\n- 依赖检查\n- 参考归档检查",
-                      "color":  "2"
-                  },
-                  {
-                      "id":  "node-backend-api",
-                      "type":  "text",
-                      "x":  -880,
-                      "y":  160,
-                      "width":  300,
-                      "height":  180,
-                      "text":  "# backend API\n\n- `projects` 路由\n- `tasks` 路由\n- `contexts` 路由\n- 复用编排内核",
-                      "color":  "4"
-                  },
-                  {
-                      "id":  "node-frontend-console",
-                      "type":  "text",
-                      "x":  -880,
-                      "y":  390,
-                      "width":  300,
-                      "height":  200,
-                      "text":  "# frontend/manimind-console\n\n- Next.js live console\n- overview / tasks / review / artifacts\n- real backend API data\n- /mock only for static demo",
-                      "color":  "4"
-                  },
-                  {
-                      "id":  "node-models",
-                      "type":  "text",
-                      "x":  -300,
-                      "y":  -320,
-                      "width":  320,
-                      "height":  210,
-                      "text":  "# models.py\n\n- `PipelineStage`\n- `AgentMode`\n- `ContextRecord`\n- `ExecutionTask`\n- `ProjectPlan`"
-                  },
-                  {
-                      "id":  "node-roles",
-                      "type":  "text",
-                      "x":  -300,
-                      "y":  40,
-                      "width":  320,
-                      "height":  230,
-                      "text":  "# 角色分布\n\n- `lead`\n- `explorer / planner`\n- `coordinator`\n- `html / manim / svg_worker`\n- `reviewer / human_reviewer`\n- reviewer: PLAN文本预审与编辑后复核；REVIEW媒体草案",
-                      "color":  "2"
-                  },
-                  {
-                      "id":  "node-workflow",
-                      "type":  "text",
-                      "x":  160,
-                      "y":  -340,
-                      "width":  340,
-                      "height":  210,
-                      "text":  "# workflow.py + stage_orchestrator.py\n\n- `context blueprint`\n- `agent profiles`\n- `execution DAG`\n- `stage runners / rerun`\n- `media routing`\n- `review checkpoints`",
-                      "color":  "4"
-                  },
-                  {
-                      "id":  "node-context",
-                      "type":  "text",
-                      "x":  160,
-                      "y":  -60,
-                      "width":  340,
-                      "height":  190,
-                      "text":  "# context_assembly.py + prompt_system.py\n\n- context packet / role recipes\n- executor: source text <= 200000 chars/document + truncation -> explorer / lead / reviewer\n- source changes -> rebuild per-request source context\n- CE or GL generation + repair\n- static / dynamic context assembly\n- measured audio timing -> worker storyboard / segment\n- timing + local / remote speech receipts\n- section cache",
-                      "color":  "5"
-                  },
-                  {
-                      "id":  "node-taskboard",
-                      "type":  "text",
-                      "x":  160,
-                      "y":  200,
-                      "width":  340,
-                      "height":  190,
-                      "text":  "# task_board.py + review_workflow.py\n\n- owner / blocker check\n- AI draft -> human approval\n- artifact_store SHA256 bindings\n- recheck current inputs before finalize",
-                      "color":  "3"
-                  },
-                  {
-                      "id":  "node-runtime-store",
-                      "type":  "text",
-                      "x":  160,
-                      "y":  460,
-                      "width":  340,
-                      "height":  180,
-                      "text":  "# runtime_store.py\n\n- 静态快照写入\n- 动态 `context packet`\n- 动态 `task update`\n- `events.jsonl`\n- trace summary 聚合",
-                      "color":  "1"
-                  },
-                  {
-                      "id":  "node-runtime-module",
-                      "type":  "text",
-                      "x":  -300,
-                      "y":  360,
-                      "width":  320,
-                      "height":  180,
-                      "text":  "# runtime.py\n\n- `ProjectRuntime`\n- `load_project_runtime`\n- `apply_runtime_snapshot`\n- `derive_current_stage`",
-                      "color":  "3"
-                  },
-                  {
-                      "id":  "node-project-runtime",
-                      "type":  "text",
-                      "x":  770,
-                      "y":  -320,
-                      "width":  360,
-                      "height":  230,
-                      "text":  "# Project Runtime\n\n`runtime/projects/\u003cproject_id\u003e/`\n\n- 静态事实：`context-records.json`\n- 运行状态：`state.json` / `execution-tasks.json`\n- 计划快照：`project-plan.json`\n- 审计：`events.jsonl`"
-                  },
-                  {
-                      "id":  "node-session-runtime",
-                      "type":  "text",
-                      "x":  1210,
-                      "y":  -320,
-                      "width":  360,
-                      "height":  220,
-                      "text":  "# Session Runtime\n\n`runtime/sessions/\u003csession_id\u003e/`\n\n- 协作链路：`context-packets/*.json`\n- 状态推进：`task-updates/*.json`\n- LLM traces：`traces/*.json`\n- 最近快照：`*-latest.json`\n- 审计：`events.jsonl`"
-                  },
-                  {
-                      "id":  "node-outputs",
-                      "type":  "text",
-                      "x":  770,
-                      "y":  20,
-                      "width":  360,
-                      "height":  150,
-                      "text":  "# Outputs\n\noutputs/\u003cproject_id\u003e/\n\n- approved artifacts / CE-GL media\n- remote audio + immutable receipts\n- measured segment subtitle timing\n- asset manifest (success required)",
-                      "color":  "4"
-                  },
-                  {
-                      "id":  "node-sync-rule",
-                      "type":  "text",
-                      "x":  770,
-                      "y":  250,
-                      "width":  800,
-                      "height":  190,
-                      "text":  "# 维护规则\n\n结构变化同步画布和架构文档；制作质量流程v2见docs/制作质量流程.md；旧片已退回，不复用历史批准。",
-                      "color":  "6"
-                  },
-                  {
-                      "id":  "node-external-capabilities",
-                      "type":  "text",
-                      "x":  1830,
-                      "y":  -300,
-                      "width":  320,
-                      "height":  540,
-                      "text":  "# 外部与可选执行能力\n\n- `pdf/` -> ingest 增强\n- `resources/skills/html-animation/`\n- `resources/references/hyperframes/`\n- `resources/skills/manim/SKILL.md`\n- 隔离 ManimGL -> worker_adapters\n- 独立 GPU speech_service -> tts\n- ElevenLabs 官方 HTTPS TTS -> tts.py\n- Pocket TTS 中文模型 + 独立 Python -> tts.py\n- 原始声学门禁 -> 有界恒定增益 -> PCM复测\n- 32/40分组共享已尝试文字/种子，避免重复推理\n- 本地参考音频 + 文件指纹 -> 音频缓存\n- WAV + 回执 -> timing / review / finalize\n- HTTPS 或维护者已有私有隧道\n\n只调用外部引擎；凭据、主机与权重不入仓库",
-                      "color":  "5"
-                  },
-                  {
-                      "id":  "node-production-quality",
-                      "type":  "text",
-                      "x":  -300,
-                      "y":  800,
-                      "width":  800,
-                      "height":  240,
-                      "color":  "3",
-                      "text":  "# 制作质量v2\n\nexecutor: 事实 → 通稿/数学范围预审 → 语言编辑 → 完整数学与语体复审 → 人批准 → 配音试听 → 锁定音轨与句子/关键词时间轴 → 分镜/样片 → 分批制作 → 最终审核\nproduction_quality.py: 文本/来源/规则SHA门禁；纯TeX间距恢复已审原字节，其他公式修改阻断\naudio_quality.py + pocket_worker.py: 实测分块速度/音高/响度、相邻漂移/声音身份、合格候选\nvisual_quality.py + frame-ocr.ps1: 真实帧OCR/色板；人工完整视听\nscript-only停在配音前，plan.storyboard未完成；失败不得批准与finalize\n预审退回 → coordinator定向返修一次 → 重新数学审查；仍不通过就阻断\n显式script-draft只作为未审输入；不继承旧回执，当前来源下重审/编辑/复核\n已认可稿：锁定旁白/公式 → Swiss视觉重排与复审 → 配音续跑；规则变化只复审、不改稿\n发声速度与停顿分测；发音字典绑定声音回执；真实帧失败进入限定修复\nREVIEW按容量发送真实关键帧图片与SHA、必要源码最多24000字符；未变逐镜审核复用，最终短摘要汇总\n显式配置渲染器优先于全局PATH；视频末尾按WAV对齐，差异超1秒阻断\nAI门禁通过 → review-cut MP4，不伪造人工批准；正式finalize仍须人工审核"
-                  },
-                  {
-                      "id":  "node-shared-design",
-                      "type":  "text",
-                      "x":  1830,
-                      "y":  340,
-                      "width":  320,
-                      "height":  300,
-                      "color":  "5",
-                      "text":  "# 固定规则与统一画面\n\nHumanizer 2.0.2：理解 → 编辑 → 重审\nresources/skills/swiss-shot-demos：完整skill/四份references/原母版/按需diagram图型\nconfigs/visual-style.json：纸灰/炭黑/橙、字体/网格/动效\n实测WAV → coordinator选型表 → HTML worker插槽 → 固定母版+cue/tws导出桥接\nswiss_production.py：连续时长、母版与证据校验、index总览\n真实MP4四关键帧+逐秒OCR/色板+浏览器零错误 → reviewer逐镜四问 → 既有人工门禁\n失败返回worker一次；缺表/少帧/旧自由HTML拒绝\n上游整库仅作runtime/cache只读参考；不接入吉祥物、其他风格或NC图表库"
-                  },
-                  {"id": "node-terminal-control", "type": "text", "x": -880, "y": 660, "width": 300, "height": 220, "color": "4", "text": "# simple_console.py / console.py\n\n- 默认文字交互；--panel可选高级面板\n- 每部分子进程退出；继续 / 退出 / 文字返工\n- 自动打开本地稿件 / 音频 / 视频成果页；退回稿按SHA展示问题\n- 配音失败页展示具体文本块/原因/日志SHA，无时间轴也能打开\n- 句子/关键词标记\n- 有界CLI子进程\n- 退出停止新增请求"},
-                  {"id": "node-production-control", "type": "text", "x": 770, "y": 560, "width": 800, "height": 240, "color": "4", "text": "# production_control.py\n\n- 六类持久化人工停点；批次默认两个段落\n- 分镜批准前必须有代表样片\n- 项目OS写锁；退出/换会话不重置批准\n- 冻结目标、配方、直接依赖和累计资源上限；相同失败清单不原样重试\n- 文本 / 音轨 / 镜头 / 批次分开失效；音频四项听审与时间标记分别确认\n- 项目只保存反馈指纹引用，正文在会话目录\n- audio_timeline：实测采样 + 人工句子/关键词 → 节拍/切点/字幕\n- review_evidence：真实图片、容量合并、未变镜头审核复用"},
-                  {"id": "node-request-control", "type": "text", "x": 770, "y": 850, "width": 800, "height": 240, "color": "1", "text": "# execution_control.py\n\n- 所有模型与付费TTS统一准入\n- SQLite事务先预留，后发送，再结算\n- 每任务两次实际发送；HTTP/JSON/代码修复共用\n- 跨进程防重复；未知结果不自动重发、不释放预留\n- 原始usage与请求ID；缓存/推理子集不重复计价\n- 输出上界含推理+正文；truncated结算保留，原样恢复零发送阻断\n- 项目金额预算可选，价格必须属于实际渠道\n- 项目账本只存依赖哈希/统计/响应指针；旧追踪快照单列\n- Pocket本地生成/缓存/耗时单记local-compute，不计API费\n- runtime/cache：响应与原文技术缓存；会话：请求诊断"}
-              ],
-    "edges":  [
-                  {"id": "edge-terminal-control", "fromNode": "node-terminal-control", "fromSide": "right", "toNode": "node-production-control", "toSide": "left", "label": "CLI有界子进程"},
-                  {"id": "edge-main-control", "fromNode": "node-main", "fromSide": "bottom", "toNode": "node-production-control", "toSide": "top", "label": "生产入口共用门禁"},
-                  {"id": "edge-api-control", "fromNode": "node-backend-api", "fromSide": "right", "toNode": "node-production-control", "toSide": "left", "label": "同一检查点/写锁"},
-                  {"id": "edge-control-requests", "fromNode": "node-production-control", "fromSide": "bottom", "toNode": "node-request-control", "toSide": "top", "label": "冻结任务后准入"},
-                  {"id": "edge-requests-runtime", "fromNode": "node-request-control", "fromSide": "top", "toNode": "node-project-runtime", "toSide": "bottom", "label": "SQLite原子预留/结算"},
-                  {"id": "edge-control-session", "fromNode": "node-production-control", "fromSide": "right", "toNode": "node-session-runtime", "toSide": "bottom", "label": "短期反馈与诊断引用"},
-                  {
-                      "id":  "edge-manifest-main",
-                      "fromNode":  "node-manifest",
-                      "toNode":  "node-main",
-                      "fromSide":  "right",
-                      "toSide":  "left",
-                      "label":  "输入"
-                  },
-                  {
-                      "id":  "edge-docs-main",
-                      "fromNode":  "node-docs",
-                      "toNode":  "node-main",
-                      "fromSide":  "right",
-                      "toSide":  "left"
-                  },
-                  {
-                      "id":  "edge-main-bootstrap",
-                      "fromNode":  "node-main",
-                      "toNode":  "node-bootstrap",
-                      "fromSide":  "bottom",
-                      "toSide":  "top",
-                      "label":  "初始化"
-                  },
-                  {
-                      "id":  "edge-main-workflow",
-                      "fromNode":  "node-main",
-                      "toNode":  "node-workflow",
-                      "fromSide":  "right",
-                      "toSide":  "left",
-                      "label":  "plan"
-                  },
-                  {
-                      "id":  "edge-main-context",
-                      "fromNode":  "node-main",
-                      "toNode":  "node-context",
-                      "fromSide":  "right",
-                      "toSide":  "left",
-                      "label":  "context-pack"
-                  },
-                  {
-                      "id":  "edge-main-taskboard",
-                      "fromNode":  "node-main",
-                      "toNode":  "node-taskboard",
-                      "fromSide":  "right",
-                      "toSide":  "left",
-                      "label":  "task-update"
-                  },
-                  {
-                      "id":  "edge-manifest-backend",
-                      "fromNode":  "node-manifest",
-                      "toNode":  "node-backend-api",
-                      "fromSide":  "right",
-                      "toSide":  "left",
-                      "label":  "API payload"
-                  },
-                  {
-                      "id":  "edge-docs-frontend",
-                      "fromNode":  "node-docs",
-                      "toNode":  "node-frontend-console",
-                      "fromSide":  "right",
-                      "toSide":  "left"
-                  },
-                  {
-                      "id":  "edge-frontend-backend",
-                      "fromNode":  "node-frontend-console",
-                      "toNode":  "node-backend-api",
-                      "fromSide":  "top",
-                      "toSide":  "bottom",
-                      "label":  "REST / SSE"
-                  },
-                  {
-                      "id":  "edge-backend-workflow",
-                      "fromNode":  "node-backend-api",
-                      "toNode":  "node-workflow",
-                      "fromSide":  "right",
-                      "toSide":  "left"
-                  },
-                  {
-                      "id":  "edge-backend-context",
-                      "fromNode":  "node-backend-api",
-                      "toNode":  "node-context",
-                      "fromSide":  "right",
-                      "toSide":  "left"
-                  },
-                  {
-                      "id":  "edge-backend-taskboard",
-                      "fromNode":  "node-backend-api",
-                      "toNode":  "node-taskboard",
-                      "fromSide":  "right",
-                      "toSide":  "left"
-                  },
-                  {
-                      "id":  "edge-workflow-models",
-                      "fromNode":  "node-workflow",
-                      "toNode":  "node-models",
-                      "fromSide":  "left",
-                      "toSide":  "right"
-                  },
-                  {
-                      "id":  "edge-context-models",
-                      "fromNode":  "node-context",
-                      "toNode":  "node-models",
-                      "fromSide":  "left",
-                      "toSide":  "right"
-                  },
-                  {
-                      "id":  "edge-taskboard-models",
-                      "fromNode":  "node-taskboard",
-                      "toNode":  "node-models",
-                      "fromSide":  "left",
-                      "toSide":  "right"
-                  },
-                  {
-                      "id":  "edge-runtime-module-models",
-                      "fromNode":  "node-runtime-module",
-                      "toNode":  "node-models",
-                      "fromSide":  "top",
-                      "toSide":  "bottom"
-                  },
-                  {
-                      "id":  "edge-runtime-store-runtime-module",
-                      "fromNode":  "node-runtime-store",
-                      "toNode":  "node-runtime-module",
-                      "fromSide":  "left",
-                      "toSide":  "right"
-                  },
-                  {
-                      "id":  "edge-workflow-roles",
-                      "fromNode":  "node-workflow",
-                      "toNode":  "node-roles",
-                      "fromSide":  "left",
-                      "toSide":  "right",
-                      "label":  "定义角色"
-                  },
-                  {
-                      "id":  "edge-workflow-runtime-store",
-                      "fromNode":  "node-workflow",
-                      "toNode":  "node-runtime-store",
-                      "fromSide":  "bottom",
-                      "toSide":  "top"
-                  },
-                  {
-                      "id":  "edge-context-runtime-store",
-                      "fromNode":  "node-context",
-                      "toNode":  "node-runtime-store",
-                      "fromSide":  "bottom",
-                      "toSide":  "top"
-                  },
-                  {
-                      "id":  "edge-taskboard-runtime-store",
-                      "fromNode":  "node-taskboard",
-                      "toNode":  "node-runtime-store",
-                      "fromSide":  "bottom",
-                      "toSide":  "top"
-                  },
-                  {
-                      "id":  "edge-runtime-store-project-runtime",
-                      "fromNode":  "node-runtime-store",
-                      "toNode":  "node-project-runtime",
-                      "fromSide":  "right",
-                      "toSide":  "left",
-                      "label":  "项目状态"
-                  },
-                  {
-                      "id":  "edge-runtime-store-session-runtime",
-                      "fromNode":  "node-runtime-store",
-                      "toNode":  "node-session-runtime",
-                      "fromSide":  "right",
-                      "toSide":  "left",
-                      "label":  "会话状态"
-                  },
-                  {
-                      "id":  "edge-runtime-store-outputs",
-                      "fromNode":  "node-runtime-store",
-                      "toNode":  "node-outputs",
-                      "fromSide":  "right",
-                      "toSide":  "left",
-                      "label":  "产物引用"
-                  },
-                  {
-                      "id":  "edge-bootstrap-external",
-                      "fromNode":  "node-bootstrap",
-                      "toNode":  "node-external-capabilities",
-                      "fromSide":  "right",
-                      "toSide":  "left",
-                      "label":  "检查引用"
-                  },
-                  {
-                      "id":  "edge-quality-context",
-                      "fromNode":  "node-shared-design",
-                      "fromSide":  "left",
-                      "toNode":  "node-context",
-                      "toSide":  "right",
-                      "label":  "共享规则/风格"
-                  },
-                  {
-                      "id":  "edge-quality-gates",
-                      "fromNode":  "node-production-quality",
-                      "fromSide":  "top",
-                      "toNode":  "node-taskboard",
-                      "toSide":  "bottom",
-                      "label":  "dispatch/approve/finalize门禁"
-                  },
-                  {
-                      "id":  "edge-quality-session",
-                      "fromNode":  "node-production-quality",
-                      "fromSide":  "right",
-                      "toNode":  "node-session-runtime",
-                      "toSide":  "bottom",
-                      "label":  "短期测量/审核回执"
-                  },
-                  {
-                      "id":  "edge-quality-state",
-                      "fromNode":  "node-production-quality",
-                      "fromSide":  "right",
-                      "toNode":  "node-project-runtime",
-                      "toSide":  "bottom",
-                      "label":  "正式稿/来源/规则指纹"
-                  }
-              ]
+  "nodes": [
+    {
+      "id": "title",
+      "type": "text",
+      "x": 120,
+      "y": -640,
+      "width": 560,
+      "height": 100,
+      "text": "# ManiMind 架构白板\n\n编排内核、状态落盘、外部能力边界"
+    },
+    {
+      "id": "group-input",
+      "type": "group",
+      "x": -1440,
+      "y": -420,
+      "width": 380,
+      "height": 660,
+      "label": "输入与约束"
+    },
+    {
+      "id": "group-entry",
+      "type": "group",
+      "x": -930,
+      "y": -420,
+      "width": 410,
+      "height": 1320,
+      "label": "CLI 与编排入口"
+    },
+    {
+      "id": "group-core",
+      "type": "group",
+      "x": -360,
+      "y": -420,
+      "width": 960,
+      "height": 1500,
+      "label": "编排核心"
+    },
+    {
+      "id": "group-runtime",
+      "type": "group",
+      "x": 700,
+      "y": -420,
+      "width": 980,
+      "height": 1600,
+      "label": "状态与产物"
+    },
+    {
+      "id": "group-external",
+      "type": "group",
+      "x": 1780,
+      "y": -420,
+      "width": 420,
+      "height": 980,
+      "label": "第三方能力"
+    },
+    {
+      "id": "node-manifest",
+      "type": "text",
+      "x": -1390,
+      "y": -320,
+      "width": 300,
+      "height": 160,
+      "text": "# Manifest\n\n- `project_id / segments`\n- `audience / style`\n- `inputs`"
+    },
+    {
+      "id": "node-docs",
+      "type": "text",
+      "x": -1390,
+      "y": -100,
+      "width": 300,
+      "height": 210,
+      "text": "# 约束文档\n\n- `AGENTS.md`\n- `强前置条件约束.md`\n- `通用项目架构模板.md`",
+      "color": "6"
+    },
+    {
+      "id": "node-main",
+      "type": "text",
+      "x": -880,
+      "y": -320,
+      "width": 300,
+      "height": 190,
+      "text": "# main.py\n\n- `plan`\n- `context-pack`\n- `task-update`\n- `run-to-review`\n- `rerun`\n- `trace`\n- `--session-id`",
+      "color": "1"
+    },
+    {
+      "id": "node-bootstrap",
+      "type": "text",
+      "x": -880,
+      "y": -40,
+      "width": 300,
+      "height": 150,
+      "text": "# bootstrap.py\n\n- 路径蓝图\n- 依赖检查\n- 参考归档检查",
+      "color": "2"
+    },
+    {
+      "id": "node-backend-api",
+      "type": "text",
+      "x": -880,
+      "y": 160,
+      "width": 300,
+      "height": 180,
+      "text": "# backend API\n\n- `projects` 路由\n- `tasks` 路由\n- `contexts` 路由\n- 复用编排内核",
+      "color": "4"
+    },
+    {
+      "id": "node-frontend-console",
+      "type": "text",
+      "x": -880,
+      "y": 390,
+      "width": 300,
+      "height": 200,
+      "text": "# frontend/manimind-console\n\n- Next.js live console\n- overview / tasks / review / artifacts\n- real backend API data\n- /mock only for static demo",
+      "color": "4"
+    },
+    {
+      "id": "node-models",
+      "type": "text",
+      "x": -300,
+      "y": -320,
+      "width": 320,
+      "height": 210,
+      "text": "# models.py\n\n- `PipelineStage`\n- `AgentMode`\n- `ContextRecord`\n- `ExecutionTask`\n- `ProjectPlan`"
+    },
+    {
+      "id": "node-roles",
+      "type": "text",
+      "x": -300,
+      "y": 40,
+      "width": 320,
+      "height": 230,
+      "text": "# 角色分布\n\n- `lead`\n- `explorer / planner`\n- `coordinator`\n- `html / manim / svg_worker`\n- `reviewer / human_reviewer`\n- reviewer: PLAN文本预审与编辑后复核；REVIEW媒体草案",
+      "color": "2"
+    },
+    {
+      "id": "node-workflow",
+      "type": "text",
+      "x": 160,
+      "y": -340,
+      "width": 340,
+      "height": 210,
+      "text": "# workflow.py + stage_orchestrator.py\n\n- `context blueprint`\n- `agent profiles`\n- `execution DAG`\n- `stage runners / rerun`\n- `media routing`\n- `review checkpoints`",
+      "color": "4"
+    },
+    {
+      "id": "node-context",
+      "type": "text",
+      "x": 160,
+      "y": -60,
+      "width": 340,
+      "height": 190,
+      "text": "# context_assembly.py + prompt_system.py\n\n- 稳定规则在前，动态反馈在后\n- 原文按哈希缓存、分块覆盖\n- 数学复核按偏移取相关窗口\n- worker只取目标代码/事实/音频区间\n- 实际图片按容量合并审核\n- 长短期上下文分离\n- source-findings按覆盖/配方身份恢复未审候选；汇总按实际输入容量合并",
+      "color": "5"
+    },
+    {
+      "id": "node-taskboard",
+      "type": "text",
+      "x": 160,
+      "y": 200,
+      "width": 340,
+      "height": 190,
+      "text": "# task_board.py + review_workflow.py\n\n- owner / blocker check\n- AI draft -> human approval\n- artifact_store SHA256 bindings\n- recheck current inputs before finalize",
+      "color": "3"
+    },
+    {
+      "id": "node-runtime-store",
+      "type": "text",
+      "x": 160,
+      "y": 460,
+      "width": 340,
+      "height": 180,
+      "text": "# runtime_store.py\n\n- 静态快照写入\n- 动态 `context packet`\n- 动态 `task update`\n- `events.jsonl`\n- trace summary 聚合",
+      "color": "1"
+    },
+    {
+      "id": "node-runtime-module",
+      "type": "text",
+      "x": -300,
+      "y": 360,
+      "width": 320,
+      "height": 180,
+      "text": "# runtime.py\n\n- `ProjectRuntime`\n- `load_project_runtime`\n- `apply_runtime_snapshot`\n- `derive_current_stage`",
+      "color": "3"
+    },
+    {
+      "id": "node-project-runtime",
+      "type": "text",
+      "x": 770,
+      "y": -320,
+      "width": 360,
+      "height": 230,
+      "text": "# Project Runtime\n\n`runtime/projects/<project_id>/`\n\n- 静态事实：`context-records.json`\n- 运行状态：`state.json` / `execution-tasks.json`\n- 计划快照：`project-plan.json`\n- 审计：`events.jsonl`"
+    },
+    {
+      "id": "node-session-runtime",
+      "type": "text",
+      "x": 1210,
+      "y": -320,
+      "width": 360,
+      "height": 220,
+      "text": "# Session Runtime\n\n`runtime/sessions/<session_id>/`\n\n- 协作链路：`context-packets/*.json`\n- 状态推进：`task-updates/*.json`\n- LLM traces：`traces/*.json`\n- 最近快照：`*-latest.json`\n- 审计：`events.jsonl`"
+    },
+    {
+      "id": "node-outputs",
+      "type": "text",
+      "x": 770,
+      "y": 20,
+      "width": 360,
+      "height": 150,
+      "text": "# Outputs\n\noutputs/<project_id>/\n\n- approved artifacts / CE-GL media\n- remote audio + immutable receipts\n- measured segment subtitle timing\n- asset manifest (success required)",
+      "color": "4"
+    },
+    {
+      "id": "node-sync-rule",
+      "type": "text",
+      "x": 770,
+      "y": 250,
+      "width": 800,
+      "height": 190,
+      "text": "# 维护规则\n\n结构变化同步画布和架构文档；制作质量流程v2见docs/制作质量流程.md；旧片已退回，不复用历史批准。",
+      "color": "6"
+    },
+    {
+      "id": "node-external-capabilities",
+      "type": "text",
+      "x": 1830,
+      "y": -300,
+      "width": 320,
+      "height": 540,
+      "text": "# 外部与可选执行能力\n\n- `pdf/` -> ingest 增强\n- `resources/skills/html-animation/`\n- `resources/references/hyperframes/`\n- `resources/skills/manim/SKILL.md`\n- 隔离 ManimGL -> worker_adapters\n- 独立 GPU speech_service -> tts\n- ElevenLabs 官方 HTTPS TTS -> tts.py\n- Pocket TTS 中文模型 + 独立 Python -> tts.py\n- 原始声学门禁 -> 有界恒定增益 -> PCM复测\n- 32/40分组共享已尝试文字/种子，避免重复推理\n- 本地参考音频 + 文件指纹 -> 音频缓存\n- WAV + 回执 -> timing / review / finalize\n- HTTPS 或维护者已有私有隧道\n\n只调用外部引擎；凭据、主机与权重不入仓库",
+      "color": "5"
+    },
+    {
+      "id": "node-production-quality",
+      "type": "text",
+      "x": -300,
+      "y": 800,
+      "width": 800,
+      "height": 240,
+      "color": "3",
+      "text": "# 制作质量v2\n\nexecutor: 事实 → 通稿/数学范围预审 → 语言编辑 → 完整数学与语体复审 → 人批准 → 配音试听 → 锁定音轨与句子/关键词时间轴 → 分镜/样片 → 分批制作 → 最终审核\nproduction_quality.py: 文本/来源/规则SHA门禁；纯TeX间距恢复已审原字节，其他公式修改阻断\naudio_quality.py + pocket_worker.py: 实测分块速度/音高/响度、相邻漂移/声音身份、合格候选\nvisual_quality.py + frame-ocr.ps1: 真实帧OCR/色板；人工完整视听\nscript-only停在配音前，plan.storyboard未完成；失败不得批准与finalize\n预审退回 → coordinator定向返修一次 → 重新数学审查；仍不通过就阻断\n显式script-draft只作为未审输入；不继承旧回执，当前来源下重审/编辑/复核\n已认可稿：锁定旁白/公式 → 卡片墙视觉重排与复审 → 配音续跑；规则变化只复审、不改稿\n发声速度与停顿分测；发音字典绑定声音回执；真实帧失败进入限定修复\nREVIEW按容量发送真实关键帧图片与SHA、必要源码最多24000字符；未变逐镜审核复用，最终短摘要汇总\n显式配置渲染器优先于全局PATH；视频末尾按WAV对齐，差异超1秒阻断\nAI门禁通过 → review-cut MP4，不伪造人工批准；正式finalize仍须人工审核\nwriting_version=3：full_narration为正文，编辑后按Unicode范围无损分段；本地声音自动返修，重测完整WAV\n讲稿审核audit_scope=narration：只审正文，分镜留在锁定音轨后；历史审核折叠显示，正文回执不批准画面"
+    },
+    {
+      "id": "node-shared-design",
+      "type": "text",
+      "x": 1830,
+      "y": 340,
+      "width": 320,
+      "height": 300,
+      "color": "5",
+      "text": "# 固定规则与统一画面\n\nHumanizer完整本地Python 82013b3：解析/依赖/MAR → 讲解 → 数学审核 → 真实统计/编辑 → 重审\n本地逐字引文/原文区间定位；PDF排版恢复后回填真实切片；错区间须同文唯一匹配\n失败在同一请求额度内补读完整主论文；本地诊断变化复用冻结修复输入与已存响应\n阅读由模型逐区间声明；诊断在会话humanizer-repair，上游数学门禁保持有效\nresources/skills/html-animation：用户指定卡片墙原件/短规范/本地字体\nconfigs/visual-style.json：暖纸/深墨/金边/类别色、共享字体/动效\n实测WAV → coordinator选型表 → HTML worker插槽 → 固定母版+cue/tws导出桥接\nswiss_production.py：连续时长、母版与证据校验、index总览\n真实MP4四关键帧+逐秒OCR/色板+浏览器零错误 → reviewer逐镜四问 → 既有人工门禁\n失败返回worker一次；缺表/少帧/旧自由HTML拒绝\nruntime/cache只留所选原件与依赖；移除其他模板/主题，不自动带入原片内容；swiss_*仅兼容旧协议"
+    },
+    {
+      "id": "node-terminal-control",
+      "type": "text",
+      "x": -880,
+      "y": 660,
+      "width": 300,
+      "height": 260,
+      "color": "4",
+      "text": "# simple_console.py / console.py\n\n- 默认文字交互；--panel可选高级面板\n- 每部分子进程退出；继续 / 退出 / 文字返工\n- 自动打开本地稿件 / 音频 / 视频成果页；退回稿按SHA展示问题\n- 配音失败页展示具体文本块/原因/日志SHA，无时间轴也能打开\n- 句子/关键词标记\n- 有界CLI子进程\n- 退出停止新增请求\n- 日志实时写盘并脱敏；终端15秒存活提示\n- HTML成果优先，技术信息折叠"
+    },
+    {
+      "id": "node-production-control",
+      "type": "text",
+      "x": 770,
+      "y": 560,
+      "width": 800,
+      "height": 240,
+      "color": "4",
+      "text": "# production_control.py\n\n- 五类持久化人工停点；研究内部完成后直达通稿；批次默认两个段落\n- 分镜批准前必须有代表样片\n- 项目OS写锁；退出/换会话不重置批准\n- 冻结目标、配方、直接依赖和累计资源上限；相同失败清单不原样重试\n- 文本 / 音轨 / 镜头 / 批次分开失效；音频四项听审与时间标记分别确认\n- 项目只保存反馈指纹引用，正文在会话目录\n- audio_timeline：实测采样 + 人工句子/关键词 → 节拍/切点/字幕\n- review_evidence：真实图片、容量合并、未变镜头审核复用"
+    },
+    {
+      "id": "node-request-control",
+      "type": "text",
+      "x": 770,
+      "y": 850,
+      "width": 800,
+      "height": 240,
+      "color": "1",
+      "text": "# execution_control.py\n\n- 所有模型与付费TTS统一准入\n- SQLite事务先预留，后发送，再结算\n- 每任务两次实际发送；HTTP/JSON/代码修复共用\n- 跨进程防重复；未知结果不自动重发、不释放预留\n- 原始usage与请求ID；缓存/推理子集不重复计价\n- 输出上界含推理+正文；truncated结算保留，原样恢复零发送阻断\n- 项目金额预算可选，价格必须属于实际渠道\n- 项目账本只存依赖哈希/统计/响应指针；旧追踪快照单列\n- Pocket本地生成/缓存/耗时单记local-compute，不计API费\n- runtime/cache：响应与原文技术缓存；会话：请求诊断\n- 已知无效JSON在原任务内仅修复一次，共用两次发送总额\n- 通用输出先验契约 → 原角色协议修复；共享两次发送\n- wire计量 / JSON无损压缩与重复值引用；role-repairs冻结输入\n- 中断按OS锁恢复；failure短摘要，完整traceback在会话\n- 有界诊断内存 / 持续日志 / 停止清理子进程树"
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge-terminal-control",
+      "fromNode": "node-terminal-control",
+      "fromSide": "right",
+      "toNode": "node-production-control",
+      "toSide": "left",
+      "label": "CLI有界子进程"
+    },
+    {
+      "id": "edge-main-control",
+      "fromNode": "node-main",
+      "fromSide": "bottom",
+      "toNode": "node-production-control",
+      "toSide": "top",
+      "label": "生产入口共用门禁"
+    },
+    {
+      "id": "edge-api-control",
+      "fromNode": "node-backend-api",
+      "fromSide": "right",
+      "toNode": "node-production-control",
+      "toSide": "left",
+      "label": "同一检查点/写锁"
+    },
+    {
+      "id": "edge-control-requests",
+      "fromNode": "node-production-control",
+      "fromSide": "bottom",
+      "toNode": "node-request-control",
+      "toSide": "top",
+      "label": "冻结任务后准入"
+    },
+    {
+      "id": "edge-requests-runtime",
+      "fromNode": "node-request-control",
+      "fromSide": "top",
+      "toNode": "node-project-runtime",
+      "toSide": "bottom",
+      "label": "SQLite原子预留/结算"
+    },
+    {
+      "id": "edge-control-session",
+      "fromNode": "node-production-control",
+      "fromSide": "right",
+      "toNode": "node-session-runtime",
+      "toSide": "bottom",
+      "label": "短期反馈与诊断引用"
+    },
+    {
+      "id": "edge-manifest-main",
+      "fromNode": "node-manifest",
+      "toNode": "node-main",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "输入"
+    },
+    {
+      "id": "edge-docs-main",
+      "fromNode": "node-docs",
+      "toNode": "node-main",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "edge-main-bootstrap",
+      "fromNode": "node-main",
+      "toNode": "node-bootstrap",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "label": "初始化"
+    },
+    {
+      "id": "edge-main-workflow",
+      "fromNode": "node-main",
+      "toNode": "node-workflow",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "plan"
+    },
+    {
+      "id": "edge-main-context",
+      "fromNode": "node-main",
+      "toNode": "node-context",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "context-pack"
+    },
+    {
+      "id": "edge-main-taskboard",
+      "fromNode": "node-main",
+      "toNode": "node-taskboard",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "task-update"
+    },
+    {
+      "id": "edge-manifest-backend",
+      "fromNode": "node-manifest",
+      "toNode": "node-backend-api",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "API payload"
+    },
+    {
+      "id": "edge-docs-frontend",
+      "fromNode": "node-docs",
+      "toNode": "node-frontend-console",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "edge-frontend-backend",
+      "fromNode": "node-frontend-console",
+      "toNode": "node-backend-api",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "label": "REST / SSE"
+    },
+    {
+      "id": "edge-backend-workflow",
+      "fromNode": "node-backend-api",
+      "toNode": "node-workflow",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "edge-backend-context",
+      "fromNode": "node-backend-api",
+      "toNode": "node-context",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "edge-backend-taskboard",
+      "fromNode": "node-backend-api",
+      "toNode": "node-taskboard",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "edge-workflow-models",
+      "fromNode": "node-workflow",
+      "toNode": "node-models",
+      "fromSide": "left",
+      "toSide": "right"
+    },
+    {
+      "id": "edge-context-models",
+      "fromNode": "node-context",
+      "toNode": "node-models",
+      "fromSide": "left",
+      "toSide": "right"
+    },
+    {
+      "id": "edge-taskboard-models",
+      "fromNode": "node-taskboard",
+      "toNode": "node-models",
+      "fromSide": "left",
+      "toSide": "right"
+    },
+    {
+      "id": "edge-runtime-module-models",
+      "fromNode": "node-runtime-module",
+      "toNode": "node-models",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "edge-runtime-store-runtime-module",
+      "fromNode": "node-runtime-store",
+      "toNode": "node-runtime-module",
+      "fromSide": "left",
+      "toSide": "right"
+    },
+    {
+      "id": "edge-workflow-roles",
+      "fromNode": "node-workflow",
+      "toNode": "node-roles",
+      "fromSide": "left",
+      "toSide": "right",
+      "label": "定义角色"
+    },
+    {
+      "id": "edge-workflow-runtime-store",
+      "fromNode": "node-workflow",
+      "toNode": "node-runtime-store",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "edge-context-runtime-store",
+      "fromNode": "node-context",
+      "toNode": "node-runtime-store",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "edge-taskboard-runtime-store",
+      "fromNode": "node-taskboard",
+      "toNode": "node-runtime-store",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "edge-runtime-store-project-runtime",
+      "fromNode": "node-runtime-store",
+      "toNode": "node-project-runtime",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "项目状态"
+    },
+    {
+      "id": "edge-runtime-store-session-runtime",
+      "fromNode": "node-runtime-store",
+      "toNode": "node-session-runtime",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "会话状态"
+    },
+    {
+      "id": "edge-runtime-store-outputs",
+      "fromNode": "node-runtime-store",
+      "toNode": "node-outputs",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "产物引用"
+    },
+    {
+      "id": "edge-bootstrap-external",
+      "fromNode": "node-bootstrap",
+      "toNode": "node-external-capabilities",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "检查引用"
+    },
+    {
+      "id": "edge-quality-context",
+      "fromNode": "node-shared-design",
+      "fromSide": "left",
+      "toNode": "node-context",
+      "toSide": "right",
+      "label": "共享规则/风格"
+    },
+    {
+      "id": "edge-quality-gates",
+      "fromNode": "node-production-quality",
+      "fromSide": "top",
+      "toNode": "node-taskboard",
+      "toSide": "bottom",
+      "label": "dispatch/approve/finalize门禁"
+    },
+    {
+      "id": "edge-quality-session",
+      "fromNode": "node-production-quality",
+      "fromSide": "right",
+      "toNode": "node-session-runtime",
+      "toSide": "bottom",
+      "label": "短期测量/审核回执"
+    },
+    {
+      "id": "edge-quality-state",
+      "fromNode": "node-production-quality",
+      "fromSide": "right",
+      "toNode": "node-project-runtime",
+      "toSide": "bottom",
+      "label": "正式稿/来源/规则指纹"
+    }
+  ]
 }

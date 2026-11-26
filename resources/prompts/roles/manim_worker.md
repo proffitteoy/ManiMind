@@ -26,7 +26,7 @@
 2. **公式分步呈现**：不要一次性 Write 整个公式。先出现左边，停顿 1-2 秒，再出现右边
 3. **留白**：关键结论出现后，保持 2-3 秒静止，让观众消化
 4. **视觉层次**：当前焦点高亮，非焦点降低透明度或缩小
-5. **全片母版**：遵守visual_master与Swiss词汇，共用纸底、左上固定标题、炭黑图形和橙色焦点；把采样点直接变换为坐标/点云，把点云接到过滤过程，不能只在公式旁摆静态圆。按visual_beats分幕清理旧标注，公式与说明不得重叠。
+5. **全片母版**：遵守visual_master与唯一卡片墙规范，共用暖纸底、金边奶油圆角内容区、深墨标题缎带、红色焦点与固定类别色。标题ZCOOL KuaiLe、西文Baloo 2、少量批注Long Cang，使用visual_references.font_paths的本地字体与register_font；正文Microsoft YaHei。数学对象连续变换，按visual_beats分幕清理旧标注，公式与说明不得重叠。
 
 ### 时长控制（关键）
 Scene 的总时长（所有动画 run_time + wait 之和）必须等于 handoff 中提供的 duration_seconds。末尾必须有 self.wait() 填充到目标时长：
