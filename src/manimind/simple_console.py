@@ -307,19 +307,18 @@ def _run_part(plan, manifest, session_id, command):
     folder.mkdir(parents=True, exist_ok=True)
     log = folder/'console-execution.log'
     print('正在处理这一部分，完成后会停下。')
-    with log.open('a', encoding='utf-8') as output:
-        flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else 0
-        child = subprocess.Popen([sys.executable, '-m', 'manimind.main', command, str(manifest),
-                                  '--session-id', session_id], stdout=output, stderr=output, creationflags=flags)
-        try:
-            result = child.wait()
-        except KeyboardInterrupt:
-            stop = Path(plan.runtime_layout.project_context_dir)/'stop-requested'
-            stop.parent.mkdir(parents=True, exist_ok=True)
-            stop.write_text('Stop admitting new requests.', encoding='utf-8')
-            print('已请求停止新增任务；在途请求结算后停止。重新打开可查看当前状态。')
-            raise
+    from .execution_control import run_logged_process
+    stop = Path(plan.runtime_layout.project_context_dir)/'stop-requested'
+    try:
+        result = run_logged_process([sys.executable,'-u','-m','manimind.main',command,str(manifest),
+            '--session-id',session_id],log_path=log,stop_path=stop).returncode
+    except KeyboardInterrupt:
+        print('已请求停止；合格片段和检查点已保留，可稍后恢复。')
+        raise
+
     if result:
+        current=status(plan)
+        print(current.get('failure',{}).get('message','当前步骤未完成，结果已保留。'))
         print(f'这一部分没有完成，已停下。诊断记录：{log}')
 
 

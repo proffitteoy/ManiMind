@@ -334,6 +334,40 @@ def test_transport_retries_and_json_repair_share_one_durable_send_limit(plan,mon
     assert len(calls)==2
 
 
+def test_malformed_json_repairs_once_and_reuses_both_responses_on_resume(plan,monkeypatch):
+    calls=[]
+    broken='{"research_summary":"事实", "nested":{"value":1}'
+    def send(req,timeout):
+        calls.append(json.loads(req.data))
+        text=broken if len(calls)==1 else '{"research_summary":"事实","nested":{"value":1}}'
+        return Response({'choices':[{'message':{'content':text}}]})
+    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    for session in ('first','resumed'):
+        with scope(plan,session=session):
+            result,meta=generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='initial')
+        assert result['research_summary']=='事实' and meta['format_repair']['attempts']==1
+    assert len(calls)==2 and ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends']==2
+    assert broken in calls[1]['messages'][-1]['content']
+
+
+def test_second_bad_json_stops_without_third_send(plan,monkeypatch):
+    calls=[]
+    def send(req,timeout):
+        calls.append(1)
+        return Response({'choices':[{'message':{'content':'{"incomplete":'}}]})
+    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    with scope(plan):
+        with pytest.raises(LLMRequestError,match='model_output_not_json_object'):
+            generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='initial')
+    assert len(calls)==2
+
+
+def test_broken_outer_json_never_accepts_an_inner_object_as_the_result():
+    from manimind.llm_client import _extract_json_from_text
+    with pytest.raises(LLMRequestError,match='model_output_not_json_object'):
+        _extract_json_from_text('{"broken": {"valid_inner": true},')
+
+
 def test_work_list_estimates_known_and_unknown_cost_without_credentials(plan,monkeypatch):
     from manimind.production_control import work_list
     for name in ('OPENAI_API_KEY','MANIMIND_WORKER_API_KEY'):

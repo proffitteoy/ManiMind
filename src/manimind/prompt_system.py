@@ -130,11 +130,16 @@ def _render_sections(
 
 
 def _render_user_prompt(recipe: PromptRecipe, payload: dict[str, Any]) -> str:
+    # Deeply nested Humanizer receipts need no pretty-printing on the wire.
+    # Keep other recipes byte-identical so their saved responses still match.
+    encoded = (json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+               if recipe.name == 'humanizer-editorial'
+               else json.dumps(payload, ensure_ascii=False, indent=2))
     return "\n\n".join(
         [
             f"任务：{recipe.task_brief}",
             "输入载荷（JSON）：",
-            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoded,
         ]
     )
 
@@ -165,7 +170,7 @@ def build_prompt_bundle(
             '全片统一语言与讲述基准（逐句及跨段核对）：\n'+json.dumps(NARRATION_PROFILE,ensure_ascii=False)))
     if role_id in {"planner", "coordinator", "html_worker", "svg_worker", "manim_worker", "reviewer"}:
         sections.append(section("production.visual-style", lambda:
-            "统一视觉规范（覆盖草稿中的其他美术建议；内容事实不变）：\n" +
+            "统一视觉规范（旧会话style_guide、visual_master及style_refs中的外观要求以此为准；内容事实不变）：\n" +
             (_REPO_ROOT / "configs/visual-style.json").read_text(encoding="utf-8")))
     sections.extend(build_default_prompt_sections(packet))
     prompt_sections = _render_sections(sections, cache)

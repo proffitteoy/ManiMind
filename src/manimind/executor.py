@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import json
 import hashlib
@@ -18,6 +18,7 @@ from typing import Any
 from .artifact_store import has_output_key, output_path_for_key, write_output_key
 from .bootstrap import sanitize_identifier
 from .contract_store import (
+    load_contract_for_role,
     planner_segment_priority_fields,
     required_fields_for_role,
     validate_role_output,
@@ -284,6 +285,12 @@ def _normalize_role_output(
         return normalized
 
     if role_id == "coordinator":
+        if isinstance(payload.get('full_narration'), str) and payload['full_narration'].strip() and not payload.get('script_outline'):
+            from .humanizer import text_outline
+            normalized['script_outline'] = text_outline(payload['full_narration'], payload.get('narrative_contract', {}))
+            normalized.setdefault('storyboard_master', {})
+            normalized.setdefault('handoff_notes', {})
+            return normalized
         normalized["script_outline"] = _normalize_storyboard_outline(
             plan,
             _coordinator_outline(payload),
@@ -306,6 +313,11 @@ def _normalize_role_output(
         normalized["risk_notes"] = _coerce_str_list(payload.get("risk_notes"), limit=32)
         normalized["must_check"] = _coerce_str_list(payload.get("must_check"), limit=32)
         normalized["evidence_checks"] = _coerce_list(payload.get("evidence_checks"))
+        labels={'pass':'ok','fail':'block','unresolved':'missing'}
+        for field in ('evidence_checks','continuity_pairs','language_checks'):
+            if isinstance(normalized.get(field),list):
+                normalized[field]=[{**c,'status':labels.get(c.get('status'),c.get('status'))}
+                    if isinstance(c,dict) and isinstance(c.get('status'),str) else c for c in normalized[field]]
         script_quality = payload.get("script_quality")
         if script_quality is not None and not isinstance(script_quality, dict):
             normalized["script_quality"] = {}
@@ -358,7 +370,8 @@ def _normalize_storyboard_outline(
         if not isinstance(item, dict):
             item = {}
 
-        narration = _coerce_str(item.get("narration") or item.get("narration_text"), default=segment.narration)
+        raw_narration = item.get('narration') or item.get('narration_text')
+        narration = raw_narration if isinstance(raw_narration,str) and raw_narration.strip() else segment.narration
 
         formulas = _coerce_str_list(item.get("formulas"), limit=10)
         if not formulas:
@@ -794,33 +807,60 @@ def _call_json_role(
     trace_id = f"{sanitize_identifier(session_id)}-{sanitize_identifier(role_id)}-{int(time.time() * 1000)}"
     route_label = "unknown"
     meta = {}
+    _log_progress(session_id,recipe.name,'开始 '+role_id)
+    def validate_response(raw):
+        # Check the wire response before normalizers can fill missing fields
+        # with seed narration, empty findings or an inferred review decision.
+        wire=dict(raw)
+        if role_id=='lead' and 'research_summary' not in wire and 'summary' in wire:
+            wire['research_summary']=wire['summary']
+        if role_id=='coordinator' and recipe.name not in {'continuous-script','humanizer-editorial','script-repair'}:
+            wire['script_outline']=_coordinator_outline(wire)
+        schema_error=validate_role_output(role_id,wire,recipe.name)
+        if schema_error:
+            raise ValueError('schema_validation_failed:'+schema_error)
+        if role_id=='coordinator' and recipe.name in {'coordinator-storyboard','approved-visual-plan'}:
+            rows=wire.get('script_outline')
+            if (not isinstance(rows,list) or any(not isinstance(r,dict) for r in rows)
+                    or [r.get('segment_id') for r in rows]!=[s.id for s in plan.segments]
+                    or any(not isinstance(r.get('narration') or r.get('narration_text'),str)
+                           or not (r.get('narration') or r.get('narration_text')).strip() for r in rows)):
+                raise ValueError('coordinator_segment_coverage_invalid:preserve_input_segment_id_and_narration')
+        parsed=_normalize_role_output(role_id,wire,plan)
+        schema_error=validate_role_output(role_id,parsed,recipe.name)
+        if schema_error:
+            raise ValueError('schema_validation_failed:'+schema_error)
+        if recipe.name=='script-preflight' and payload.get('humanizer_task'):
+            from . import humanizer
+            from .production_quality import require_script_audit
+            task=payload['humanizer_task']
+            parsed=require_script_audit(parsed,payload['candidate'],phase='review_protocol',contract_only=True,
+                                 narration_only=payload.get('audit_scope')=='narration')['audit']
+            parsed['humanizer_review']=humanizer.normalize_review(
+                humanizer.source_documents(_load_sources(plan)['docs']),payload['full_narration'],
+                parsed.get('humanizer_review'),task['reconstruction']['reconstruction_sha256'])
+            humanizer.focus_coverage(payload.get('production_brief',[]),parsed.get('focus_coverage',[]),payload['full_narration'])
+        return parsed
     try:
         parsed, meta = generate_json_for_role(
             cfg=cfg,
             role_id=role_id,
             instructions=bundle.system_prompt,
             prompt=bundle.user_prompt,
+            validate=validate_response,
+            contract=load_contract_for_role(role_id,recipe.name),
             **({'images': images} if images else {}),
         )
         if stage == PipelineStage.PLAN and recipe.name in {
                 'continuous-script', 'coordinator-storyboard', 'humanizer-editorial', 'script-preflight', 'script-repair', 'approved-visual-plan'}:
             candidate_dir = Path(plan.runtime_layout.session_context_root) / sanitize_identifier(session_id) / 'script-preparation'
             candidate_dir.mkdir(parents=True, exist_ok=True)
-            (candidate_dir / f'{sanitize_identifier(trace_id)}.json').write_text(
-                json.dumps({'recipe': recipe.name, 'role_id': role_id, 'response': parsed},
-                           ensure_ascii=False, indent=2), encoding='utf-8')
-            if recipe.name in {'coordinator-storyboard', 'humanizer-editorial', 'script-repair', 'approved-visual-plan'}:
-                rows = _coordinator_outline(parsed) if isinstance(parsed, dict) else None
-                if (not isinstance(rows, list)
-                        or [row.get('segment_id') for row in rows if isinstance(row, dict)] != [s.id for s in plan.segments]
-                        or any(not (row.get('narration') or row.get('narration_text')) for row in rows)):
-                    raise ValueError('coordinator_segment_coverage_invalid:preserve_input_segment_id')
-        if isinstance(parsed, dict):
-            parsed = _normalize_role_output(role_id, parsed, plan)
-        schema_error = validate_role_output(role_id, parsed)
-        if schema_error:
-            raise ValueError(f"schema_validation_failed:{schema_error}")
+            from .runtime_store import _write_json
+            _write_json(candidate_dir/f'{sanitize_identifier(trace_id)}.json',
+                {'recipe':recipe.name,'role_id':role_id,'writing_version':3,'response':parsed,
+                 'request':meta.get('request',{})})
         route_label = str(meta.get("route") or "unknown")
+        _log_progress(session_id,recipe.name,f'完成 {role_id}，耗时 {time.perf_counter()-t0:.1f}s')
         persist_llm_trace(
             plan=plan,
             session_id=session_id,
