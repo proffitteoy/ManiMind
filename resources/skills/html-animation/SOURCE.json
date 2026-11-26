@@ -1,0 +1,31 @@
+{
+  "repository": "https://github.com/Unclecheng-li/AI_Animation",
+  "commit": "3d17ba3eb0b0ea631b593bc646b01b83c8d861e4",
+  "upstream_path": "skills/video-shot-demos/assets/examples/doubao-paper-detective/shot-4-5_卡片墙越攒越好用.html",
+  "style_id": "ai-animation-card-wall-v1",
+  "template_sha256": "b49a44c2477cf9dcab250ed755bff29d58d4e1a9291017ef50d0d81f284f2067",
+  "selected_by": "用户于2026-11-25明确指定此本地HTML，固定为唯一风格并删除其他风格",
+  "adaptation": "模板原件不改。swiss_production.py沿用既有插槽、镜头、证据契约名称，装配时替换原片文案与cue、通过相对路径加载本地字体，关闭播放器和音效，不把原片人物或论文数据带入新片。",
+  "license": "MIT",
+  "pruning": "只保留所选卡片墙与运行依赖；删除其他风格入口、模板和示例。",
+  "fonts": [
+    {
+      "file": "ZCOOLKuaiLe-Regular.ttf",
+      "sha256": "812a6fc1fe54b6d73a419245c32dfeba8aa33104d5be90d1cf6af082007cb71d",
+      "source": "https://github.com/google/fonts/tree/main/ofl/zcoolkuaile",
+      "license": "OFL-1.1"
+    },
+    {
+      "file": "Baloo2.ttf",
+      "sha256": "d47a6852548059b1db49a1319d06d499d546c3fa2237cf9eee9c43c8abb025c2",
+      "source": "https://github.com/google/fonts/tree/main/ofl/baloo2",
+      "license": "OFL-1.1"
+    },
+    {
+      "file": "LongCang-Regular.ttf",
+      "sha256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc",
+      "source": "https://github.com/google/fonts/tree/main/ofl/longcang",
+      "license": "OFL-1.1"
+    }
+  ]
+}

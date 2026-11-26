@@ -38,6 +38,6 @@
 
 - PDF ingest 增强：`pdf/`
 - HTML skill：`resources/skills/html-animation/`
-- Swiss 制作 skill：`resources/skills/swiss-shot-demos/SKILL.md`（执行适配见同目录 ADAPTATION.md）
+- 唯一卡片墙 skill：`resources/skills/html-animation/SKILL.md`（执行适配见同目录 ADAPTATION.md）
 - HyperFrames 参考：`resources/references/hyperframes/`
 - Manim skill：`resources/skills/manim/SKILL.md`

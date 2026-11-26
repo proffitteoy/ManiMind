@@ -38,7 +38,8 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
         return FailureCategory.REVIEW_NOT_COMPLETED
     if "model_output_not_json_object" in lowered or 'empty_output_text' in lowered:
         return FailureCategory.LLM_JSON_INVALID
-    if "schema_validation_failed" in lowered:
+    if any(part in lowered for part in ('schema_validation_failed','humanizer_annotation','humanizer_review_',
+                                       'coordinator_segment_coverage','review_protocol:')):
         return FailureCategory.SCHEMA_VALIDATION_FAILED
     if "html_render_failed" in lowered:
         return FailureCategory.HTML_RENDER_FAILED
@@ -55,6 +56,31 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
     if "input" in lowered and ("missing" in lowered or "not_found" in lowered):
         return FailureCategory.INPUT_MISSING
     return FailureCategory.UNKNOWN
+
+
+def failure_summary(reason: str | BaseException) -> dict[str, Any]:
+    """Small UI result; full source, traceback and request data stay in logs."""
+    category=classify_failure(reason if isinstance(reason,Exception) else str(reason))
+    text=str(reason).lower()
+    messages={
+        FailureCategory.REQUEST_LIMIT:'当前任务达到请求或输入容量上限；保留已返回结果，等待修复后复用。',
+        FailureCategory.REQUEST_BUDGET:'达到项目费用限制，已停止新增请求。',
+        FailureCategory.REQUEST_AUTH:'模型认证未通过，请核对当前路由的认证配置。',
+        FailureCategory.REQUEST_UNKNOWN:'上次请求结果未确认，已停止自动重发，避免重复付费。',
+        FailureCategory.OUTPUT_TRUNCATED:'模型输出被截断，已保存结果与用量；原样重发已拦截。',
+        FailureCategory.SCHEMA_VALIDATION_FAILED:'模型输出仍未满足数据契约；候选与修复记录已保存。',
+        FailureCategory.LLM_JSON_INVALID:'模型输出仍无法解析；原始响应与修复记录已保存。',
+        FailureCategory.RATE_LIMITED:'模型服务限流，当前结果和请求次数已保留。',
+        FailureCategory.TIMEOUT:'请求超时，结果尚未确认，已停止自动重发。',
+        FailureCategory.TTS_SYNTHESIS_FAILED:'本地配音遇到运行故障，已保留合格块与返修位置。',
+    }
+    stopped=isinstance(reason,KeyboardInterrupt) or 'stop_requested' in text or 'execution_stop' in text
+    message='已停止本轮执行，合格缓存和检查点已保留。' if stopped else messages.get(category,'这一部分未完成，已保存诊断和可复用结果。')
+    if 'interrupted_run' in text:
+        message='上次执行已中断；输入继续可恢复，未确认的付费请求不会自动重发。'
+    return {'category':category.value,'message':message,
+            'retry_mode':'reconcile_request' if category in {FailureCategory.REQUEST_UNKNOWN,FailureCategory.TIMEOUT}
+                else 'local_replay' if 'send_limit' in text else 'resume_after_fix'}
 
 
 def failure_payload(category: FailureCategory, detail: str | None = None) -> dict[str, Any]:

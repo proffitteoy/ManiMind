@@ -18,6 +18,8 @@ def mount(plan, tmp_path, monkeypatch):
 
 
 def test_wait_exit_and_reopen_never_start_production(plan, tmp_path, monkeypatch):
+    from test_executor_review_flow import _install_executor_stubs
+    _install_executor_stubs(monkeypatch)
     manifest = mount(plan, tmp_path, monkeypatch)
     for key in ('research.summary','formula.catalog','glossary'):
         write(plan, key, {'summary':'可复查的事实。'})
@@ -29,10 +31,12 @@ def test_wait_exit_and_reopen_never_start_production(plan, tmp_path, monkeypatch
                        run_part=lambda *args: pytest.fail('waiting/exit must not execute'))
     assert state_path(plan).read_bytes() == before
     assert len(opened) == 2
-    assert '可复查的事实。' in Path(opened[0]).read_text(encoding='utf-8')
+    assert '<article' in Path(opened[0]).read_text(encoding='utf-8')
 
 
 def test_continue_stops_after_exactly_one_part_and_next_input_can_exit(plan, tmp_path, monkeypatch):
+    from test_executor_review_flow import _install_executor_stubs
+    _install_executor_stubs(monkeypatch)
     manifest = mount(plan, tmp_path, monkeypatch)
     for key in ('research.summary','formula.catalog','glossary'):
         write(plan, key, {'summary':'已有事实。'})
@@ -43,7 +47,7 @@ def test_continue_stops_after_exactly_one_part_and_next_input_can_exit(plan, tmp
         advance(p, session, str(path))
     ui.run_console(manifest, 'one', read=lambda _: next(answers), open_file=lambda _:None, run_part=run)
     assert calls == ['run-to-review']
-    assert load_control(plan)['checkpoint'] == 'facts'
+    assert load_control(plan)['checkpoint'] == 'script'
     assert not load_control(plan)['approvals']
 
 
@@ -210,6 +214,35 @@ def test_editor_reader_matches_final_audit_after_restoring_tex_spacing(plan,tmp_
     assert restored['script_outline'][0]['formulas']==[r'x+y']
     assert matched['candidate_sha256']==audit['candidate_sha256']
 
+
+def test_script_reader_separates_current_request_failure_from_old_visual_feedback(plan):
+    from production_fixtures import coordinator_reply,audit_reply
+    from manimind.executor import _normalize_storyboard_outline
+    from manimind.production_quality import script_content
+    draft=coordinator_reply({'script_outline':[{'segment_id':s.id,'narration':s.narration,'formulas':s.formulas}
+                                              for s in plan.segments]}, {})
+    draft['script_outline']=_normalize_storyboard_outline(plan,draft['script_outline'])
+    audit=audit_reply(script_content(draft['script_outline'],draft['narrative_contract']))
+    audit['summary']='旧审核的长篇诊断，只应保留在详情中。'
+    next(c for c in audit['evidence_checks'] if c['name']=='visual_load').update(
+        status='block',evidence='旧契约错误要求正文阶段补齐正式分镜。')
+    session=Path(plan.runtime_layout.session_context_root)/'one'
+    _write_json(session/'script-preparation/draft.json',{'recipe':'script-repair','response':draft})
+    _write_json(session/'script-preparation/audit.json',{'recipe':'script-preflight','response':audit})
+    failure=session/'failures/request.json'
+    _write_json(failure,{'detail':'request_resource_limit'})
+    state=load_control(plan)
+    state.update(status='blocked',action='script',session_id='one',
+                 error='RequestBlocked:request_resource_limit',error_ref=str(failure))
+    _write_json(state_path(plan),state)
+    before=state_path(plan).read_bytes()
+    page=ui.review_page(plan,state).read_text(encoding='utf-8')
+    main,_,details=page.partition('<details>')
+    assert '输入容量超限' in main and '分镜将在正文确认、配音锁定后制作' in main
+    assert draft['full_narration'] in main and page.count(draft['full_narration'])==1
+    assert audit['summary'] not in main and audit['summary'] in details
+    assert '旧契约错误要求正文阶段补齐正式分镜' in details
+    assert 'request_resource_limit' in details and state_path(plan).read_bytes()==before
 
 
 def test_editor_reader_does_not_hide_real_math_change_behind_an_older_draft(plan,tmp_path):

@@ -245,6 +245,7 @@ def pocket_runtime(tmp_path, monkeypatch):
             '\nMANIMIND_LOCAL_USAGE='+json.dumps({'model_generations':1,'chunk_cache_hits':0,'elapsed_seconds':.1}), stderr="")
 
     monkeypatch.setattr("manimind.tts.subprocess.run", run)
+    monkeypatch.setattr("manimind.execution_control.run_logged_process", run)
     return state
 
 
@@ -330,6 +331,7 @@ def test_pocket_repartitions_only_quality_failures_with_a_bound(pocket_runtime, 
         return original_run(command, **kwargs)
 
     monkeypatch.setattr(tts.subprocess, 'run', run)
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',run)
     target = Path(build_tts_adapter('pocket_tts').synthesize(TTSJob('demo', '声音有结构。', str(tmp_path/'voice.wav'))))
     assert budgets == ['32', '40']
     receipt = json.loads(target.with_suffix('.receipt.json').read_text(encoding='utf-8'))
@@ -337,7 +339,7 @@ def test_pocket_repartitions_only_quality_failures_with_a_bound(pocket_runtime, 
     assert not list(tmp_path.rglob('*.pending.wav'))
 
 
-def test_pocket_repartition_never_accepts_two_failed_budgets(pocket_runtime, monkeypatch, tmp_path):
+def test_pocket_repair_continues_past_two_failed_budgets_until_user_stops(pocket_runtime, monkeypatch, tmp_path):
     from types import SimpleNamespace
     from manimind import tts
     original_run = tts.subprocess.run
@@ -347,12 +349,15 @@ def test_pocket_repartition_never_accepts_two_failed_budgets(pocket_runtime, mon
         if 'importlib.metadata' in command[2]:
             return original_run(command, **kwargs)
         budgets.append(kwargs['env']['MANIMIND_POCKET_CHUNK_TOKENS'])
+        if len(budgets)==3:
+            raise KeyboardInterrupt
         return SimpleNamespace(returncode=1, stdout='', stderr='pocket_chunk_quality_failed:1')
 
     monkeypatch.setattr(tts.subprocess, 'run', run)
-    with pytest.raises(RuntimeError, match='pocket_tts_generation_failed'):
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',run)
+    with pytest.raises(KeyboardInterrupt):
         build_tts_adapter('pocket_tts').synthesize(TTSJob('demo', '声音有结构。', str(tmp_path/'voice.wav')))
-    assert budgets == ['32', '40']
+    assert budgets == ['32', '40', '32']
     assert not list(tmp_path.rglob('*.receipt.json'))
 
 
@@ -427,7 +432,7 @@ def test_pocket_clauses_share_decoding_baseline_and_preserve_reference_state(tmp
     assert '"model_generations": 0, "chunk_cache_hits": 2' in capsys.readouterr().out
 
 
-def test_pocket_repartition_skips_identical_takes_and_preserves_failure_evidence(pocket_runtime,monkeypatch,tmp_path):
+def test_pocket_repartition_uses_new_seeds_and_preserves_failure_evidence(pocket_runtime,monkeypatch,tmp_path):
     from types import SimpleNamespace
     from manimind import tts
     original=tts.subprocess.run
@@ -437,13 +442,16 @@ def test_pocket_repartition_skips_identical_takes_and_preserves_failure_evidence
     def run(command,**kwargs):
         if 'importlib.metadata' in command[2]:
             return original(command,**kwargs)
-        skip=json.loads(kwargs['env']['MANIMIND_POCKET_SKIP_TAKES'])
-        seen.append(skip)
-        assert skip==([] if len(seen)==1 else [{'text':row['text'],'seed':row['seed']} for row in rows])
-        usage={'model_generations':6 if not skip else 0,'chunk_cache_hits':0}
-        return SimpleNamespace(returncode=1,stderr='pocket_chunk_quality_failed:0',stdout=
-            '\n'.join(json.dumps(row) for row in rows if not skip)+'\nMANIMIND_LOCAL_USAGE='+json.dumps(usage))
+        offset=int(kwargs['env']['MANIMIND_POCKET_SEED_OFFSET'])
+        budget=int(kwargs['env']['MANIMIND_POCKET_CHUNK_TOKENS'])
+        seen.append((offset,budget))
+        assert seen==[(0,32),(6,40)][:len(seen)]
+        assert 'MANIMIND_POCKET_SKIP_TAKES' not in kwargs['env']
+        usage={'model_generations':6 if offset==0 else 0,'chunk_cache_hits':0}
+        return SimpleNamespace(returncode=1,stderr='local_audio_stop_requested' if len(seen)==2 else 'pocket_chunk_quality_failed:0',stdout=
+            '\n'.join(json.dumps(row) for row in rows if offset==0)+'\nMANIMIND_LOCAL_USAGE='+json.dumps(usage))
     monkeypatch.setattr(tts.subprocess,'run',run)
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',run)
     with pytest.raises(RuntimeError,match='adjacent_pitch_drift') as failure:
         build_tts_adapter('pocket_tts').synthesize(TTSJob('demo','声音有结构。',str(tmp_path/'voice.wav')))
     assert len(seen)==2
