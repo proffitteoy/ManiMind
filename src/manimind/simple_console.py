@@ -100,7 +100,7 @@ def prepare_audio_review(plan):
             return
         from .production_control import checkpoint_binding
         if checkpoint_binding(plan, 'audio') != state['binding']:
-            raise ValueError('当前音频或时间范围已改变，请先提交修改意见，不沿用旧批准。')
+            raise ValueError('音频、时间范围或审核规则与待复查版本不一致，请提交修改意见，不能沿用旧审核依据。')
         path = timeline_path(plan)
         timeline = json.loads(path.read_text(encoding='utf-8'))
         changed = False
@@ -161,12 +161,14 @@ def _pending_script(plan, current):
     return {}, {}
 
 
-def review_page(plan, current):
+def review_page(plan, current, *, audio_review_error=None):
     """Disposable local reader; no execution controls, scripts or external assets."""
     checkpoint = current['action'] if current.get('status')=='blocked' else current.get('checkpoint', current['action'])
     label = PARTS.get(checkpoint, checkpoint)
     esc = lambda value: html.escape(str(value))
-    body = [f'<h1>{esc(label)}</h1>', '<p>复查后回到终端：输入“继续”，或直接写修改意见。也可以退出，之后再继续。</p>']
+    instruction = ('审核依据已失效。请回到终端提交音频修改意见，或输入“退出”；“继续”不会批准旧版本。'
+                   if audio_review_error else '复查后回到终端：输入“继续”，或直接写修改意见。也可以退出，之后再继续。')
+    body = [f'<h1>{esc(label)}</h1>', '<p>'+instruction+'</p>']
     def link(path, title):
         if path and Path(path).is_file():
             uri = esc(Path(path).resolve().as_uri())
@@ -232,14 +234,15 @@ def review_page(plan, current):
                 for shot in payload.get('swiss_shots', []):
                     if shot['segment_id'] == sid:
                         body.append(f'<p>镜头 {esc(shot["shot_id"])}：{esc(shot.get("title", ""))}</p>')
-    if checkpoint == 'audio' and current.get('status') == 'blocked':
-        diagnostic = _audio_diagnostic(plan,current)
+    if checkpoint == 'audio' and (current.get('status') == 'blocked' or audio_review_error):
+        diagnostic = {'detail':audio_review_error} if audio_review_error else _audio_diagnostic(plan,current)
         audio = diagnostic.get('audio_path') or current.get('audio_master')
         completed = bool(audio and Path(audio).is_file())
-        body.append('<h2>'+('音轨已生成，流程尚未完成' if completed else '配音未完成，不能批准')+'</h2><p>'+esc(_audio_reason(diagnostic))+'</p>')
+        heading = '音频审核依据已失效，不能批准' if audio_review_error else ('音轨已生成，流程尚未完成' if completed else '配音未完成，不能批准')
+        body.append('<h2>'+heading+'</h2><p>'+esc(_audio_reason(diagnostic))+'</p>')
         if completed:
             body.append(f'<audio controls src="{esc(Path(audio).resolve().as_uri())}"></audio>')
-            link(audio,'试听已生成的完整音轨（尚未批准）')
+            link(audio,'试听已有音轨（仅供复查）' if audio_review_error else '试听已生成的完整音轨（尚未批准）')
         report_path=Path(diagnostic.get('quality_path') or '')
         if report_path.is_file():
             report=json.loads(report_path.read_text(encoding='utf-8')).get('complete_take_review',{})
@@ -259,7 +262,7 @@ def review_page(plan, current):
         if pair.get('loudness_db') is not None:
             body.append(f'<p>最后候选与前块响度相差 {pair["loudness_db"]:.2f} dB（上限 6 dB）。</p>')
         link(diagnostic.get('log_path'), '打开候选测量与完整失败日志')
-        body.append('<p>资料与讲稿的批准保留。修复后重开终端再继续；这里不会启动配音或调用模型。</p>')
+        body.append('<p>资料与讲稿的批准保留。'+('可在终端写“全片配音”及具体修改意见，退回后按整稿重录；也可以定位到某段说明问题。' if audio_review_error else '修复后重开终端再继续；这里不会启动配音或调用模型。')+'</p>')
     elif checkpoint == 'audio':
         body.append('<p>请完整试听，检查发音、句间连贯、音色及语调；核对下列实测范围。输入“继续”即确认这些内容。范围来自实际TTS块，不声称词级对齐。</p>')
         audio = current.get('audio_master')
@@ -280,7 +283,7 @@ def review_page(plan, current):
         body.append('</details>')
     if checkpoint=='audio':
         reading_path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
-        if reading_path.is_file():
+        if reading_path.is_file() and not audio_review_error:
             reading=json.loads(reading_path.read_text(encoding='utf-8'))
             body.append('<details><summary>数学与英文口播转换稿（API）</summary><p>'+esc(reading.get('candidate',{}).get('full_spoken_text',''))+'</p></details>')
     video = current.get('preview', {}).get('video')
@@ -390,24 +393,28 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 print('上一轮尚在执行或被中断；不会自动购买新请求。请先查看会话诊断。')
                 return
             waiting = current['status'] == 'waiting_for_human'
+            # Transient reader state only: never migrate a stale receipt or
+            # rebind its audio just because the console was reopened.
+            audio_review_error = None
             if waiting:
                 try:
                     prepare_audio_review(plan)
                 except (OSError,ValueError,RuntimeError) as exc:
-                    print('音频复查暂不能继续：'+str(exc))
-                    return
+                    audio_review_error = str(exc)
                 current = status(plan)
-                page = review_page(plan, current)
+                page = review_page(plan, current, audio_review_error=audio_review_error)
                 signature = (current.get('binding'), current.get('samples_verified'), page.read_bytes())
                 if signature != shown:
-                    print(f'已完成：{PARTS[current["checkpoint"]]}。执行程序已停止，等待你复查。\n本地成果：{page}')
+                    print(('音频审核依据已失效，请提交修改意见或退出。' if audio_review_error else
+                           f'已完成：{PARTS[current["checkpoint"]]}。执行程序已停止，等待你复查。')+f'\n本地成果：{page}')
                     try:
                         open_file(str(page))
                     except OSError:
                         print('请双击上面的文件在本地打开。')
                     shown = signature
                 if current['checkpoint'] == 'audio':
-                    print('输入“继续”表示已完整试听，认可发音、句间连贯、音色、语调及显示的实测时间范围。')
+                    print(('当前不能批准：'+audio_review_error if audio_review_error else
+                           '输入“继续”表示已完整试听，认可发音、句间连贯、音色、语调及显示的实测时间范围。'))
             elif current['status'] == 'complete':
                 from .models import TaskStatus
                 if any(t.id == 'package.delivery' and t.status == TaskStatus.COMPLETED for t in plan.execution_tasks):
@@ -445,6 +452,9 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 continue
             try:
                 if answer.lower() in CONTINUE:
+                    if audio_review_error:
+                        print('旧音频不能批准或继续制作。请提交音频修改意见，或输入“退出”。')
+                        continue
                     reason = retry_block_reason(plan, current)
                     if reason:
                         print(reason)
@@ -464,10 +474,13 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 else:
                     checkpoint = current.get('checkpoint') if waiting else current['action']
                     checkpoint = {'repair':'batch', 'samples':'storyboard', 'delivery':'final'}.get(checkpoint, checkpoint)
-                    sid = _target(plan, current, answer, read) if checkpoint in {'audio','batch','final'} else None
-                    if checkpoint in {'audio','batch','final'} and sid is None:
+                    if audio_review_error and ('时间：' in answer or '时间:' in answer):
+                        raise ValueError('审核依据已失效，不能只修改时间范围来沿用旧音频；请提交配音退回意见。')
+                    whole_audio = checkpoint == 'audio' and any(word in answer for word in ('全片','整稿','完整配音','整条音轨'))
+                    sid = _target(plan, current, answer, read) if checkpoint in {'audio','batch','final'} and not whole_audio else None
+                    if checkpoint in {'audio','batch','final'} and sid is None and not whole_audio:
                         return
-                    if checkpoint == 'audio' and _time_feedback(plan, sid, answer):
+                    if checkpoint == 'audio' and sid and _time_feedback(plan, sid, answer):
                         print('时间已保存。请复查后输入继续。')
                         continue
                     master = _read(plan, 'storyboard.master')
