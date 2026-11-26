@@ -980,7 +980,7 @@ def _synthesize_and_build_timing(
     session_id: str,
     storyboard_outline: list[dict[str, Any]],
     handoff_notes: dict[str, Any],
-    cfg: LLMRuntimeConfig,
+    cfg: LLMRuntimeConfig | None,
     only_segments: list[str] | None = None,
 ) -> dict[str, Any]:
     """在 workers 之前合成 TTS，生成 timing_manifest。
@@ -1010,72 +1010,90 @@ def _synthesize_and_build_timing(
     from .production_control import load_control, active_feedback
     control = load_control(plan)
 
-    for entry in storyboard_outline:
-        seg_id = entry.get("segment_id", "")
-        narration_text = entry.get("narration") or entry.get("narration_text", "")
-        if not narration_text and seg_id in handoff_notes:
-            narration_text = handoff_notes[seg_id].get("narration_text", "")
-        if not narration_text:
-            continue
-
-        from .execution_control import digest
-        voice_revision=control.get('revisions',{}).get('audio:'+seg_id,0)
-        audio_path = output_dir / f"{seg_id}-{digest([narration_text,tts_provider,voice_revision])[:16]}.wav"
-        previous = old.get('segments',{}).get(seg_id)
-        prior_span = old_timeline.get('segments',{}).get(seg_id,{})
-        same_text = (old.get('narration_sha256') == new_identity or prior_span.get('narration')==narration_text)
-        measurement = old.get('audio_quality',{}).get('segments',{}).get(seg_id,{})
-        if previous and same_text and (only_segments is None or seg_id not in only_segments):
-            prior_path = Path(previous['audio_path'])
-            if prior_path.is_file() and measurement.get('wav_sha256') == hashlib.sha256(prior_path.read_bytes()).hexdigest():
-                segments_timing[seg_id] = previous
+    repair_round, repair_targets = 0, set()
+    while True:
+        for entry in storyboard_outline:
+            if segments_timing.get(entry.get('segment_id')) and entry.get('segment_id') not in repair_targets:
                 continue
-        job = TTSJob(
-            project_id=plan.project_id,
-            script_text=narration_text,
-            output_path=str(audio_path),
-            voice="default",
-            language="zh",
-            generation_revision=control.get('revisions',{}).get('audio:'+seg_id,0),
-            instructions=(NARRATION_PROFILE['delivery']+
-                '\n本段反馈：'+next((f['reason'] for f in reversed(active_feedback(plan))
-                    if f['checkpoint']=='audio' and f['target'] in {seg_id,'audio'}),'无'))[:2000],
-        )
-        try:
-            from .execution_control import request_task
-            with request_task(plan, session_id, task_id='audio.' + seg_id, stage='plan',
-                              profile='tts', target=seg_id,
-                              dependencies={'text': narration_text, 'provider': tts_provider}):
-                result_path = adapter.synthesize(job)
-            duration = _get_audio_duration(Path(result_path))
-        except Exception as exc:
-            if tts_provider.strip().lower() == 'pocket_tts':
-                failure = RuntimeError(f'pocket_tts_failed:{seg_id}:{exc}')
-                failure.audio_diagnostic = {'detail':str(exc)[:2000], **getattr(exc,'audio_diagnostic',{}),
-                                            'segment_id':seg_id, 'provider':'pocket_tts'}
-                raise failure from exc
-            if tts_provider.strip().lower() in {"remote_speech", "elevenlabs"}:
-                raise RuntimeError(f"remote_tts_failed:{type(exc).__name__}") from exc
-            raise RuntimeError(f"tts_failed:{seg_id}:{type(exc).__name__}") from exc
+            seg_id = entry.get("segment_id", "")
+            narration_text = entry.get("narration") or entry.get("narration_text", "")
+            if not narration_text and seg_id in handoff_notes:
+                narration_text = handoff_notes[seg_id].get("narration_text", "")
+            if not narration_text:
+                continue
 
-        segments_timing[seg_id] = {
-            "audio_path": result_path,
-            "duration_seconds": duration,
-        }
-        _log_progress(session_id, "tts", f"segment={seg_id} duration={duration:.1f}s")
+            from .execution_control import digest
+            voice_revision=control.get('revisions',{}).get('audio:'+seg_id,0)
+            audio_path = output_dir / f"{seg_id}-{digest([narration_text,tts_provider,voice_revision])[:16]}.wav"
+            previous = old.get('segments',{}).get(seg_id)
+            prior_span = old_timeline.get('segments',{}).get(seg_id,{})
+            same_text = (old.get('narration_sha256') == new_identity or prior_span.get('narration')==narration_text)
+            measurement = old.get('audio_quality',{}).get('segments',{}).get(seg_id,{})
+            if previous and same_text and seg_id not in repair_targets and (only_segments is None or seg_id not in only_segments):
+                prior_path = Path(previous['audio_path'])
+                if prior_path.is_file() and measurement.get('wav_sha256') == hashlib.sha256(prior_path.read_bytes()).hexdigest():
+                    segments_timing[seg_id] = previous
+                    continue
+            job = TTSJob(
+                project_id=plan.project_id,
+                script_text=narration_text,
+                output_path=str(audio_path),
+                voice="default",
+                language="zh",
+                generation_revision=control.get('revisions',{}).get('audio:'+seg_id,0)+repair_round,
+                instructions=(NARRATION_PROFILE['delivery']+
+                    '\n本段反馈：'+next((f['reason'] for f in reversed(active_feedback(plan))
+                        if f['checkpoint']=='audio' and f['target'] in {seg_id,'audio'}),'无'))[:2000],
+            )
+            try:
+                from .execution_control import request_task
+                with request_task(plan, session_id, task_id='audio.' + seg_id, stage='plan',
+                                  profile='tts', target=seg_id,
+                                  dependencies={'text': narration_text, 'provider': tts_provider}):
+                    result_path = adapter.synthesize(job)
+                duration = _get_audio_duration(Path(result_path))
+            except Exception as exc:
+                if tts_provider.strip().lower() == 'pocket_tts':
+                    failure = RuntimeError(f'pocket_tts_failed:{seg_id}:{exc}')
+                    failure.audio_diagnostic = {'detail':str(exc)[:2000], **getattr(exc,'audio_diagnostic',{}),
+                                                'segment_id':seg_id, 'provider':'pocket_tts'}
+                    raise failure from exc
+                if tts_provider.strip().lower() in {"remote_speech", "elevenlabs"}:
+                    raise RuntimeError(f"remote_tts_failed:{type(exc).__name__}") from exc
+                raise RuntimeError(f"tts_failed:{seg_id}:{type(exc).__name__}") from exc
 
-    from .audio_quality import check_production_audio
-    reference_value = (os.environ.get("MANIMIND_POCKET_CALIBRATION_AUDIO") or os.environ.get("MANIMIND_POCKET_REFERENCE_AUDIO", "")) if tts_provider == "pocket_tts" else ""
-    quality = check_production_audio(segments_timing, storyboard_outline,
-                                     reference=Path(reference_value) if reference_value else None)
-    from .bootstrap import sanitize_identifier
-    quality_path = Path(plan.runtime_layout.session_context_root) / sanitize_identifier(session_id) / "artifacts" / "audio-quality.json"
-    quality_path.parent.mkdir(parents=True, exist_ok=True)
-    quality_path.write_text(json.dumps({"writer":"audio analysis", "consumer_roles":["lead","reviewer"],
-        "scope":"short_term", "lifecycle":"current script, WAVs and speech policy",
-        "invalidation":"script, voice, model, waveform or policy changes", **quality},ensure_ascii=False,indent=2),encoding="utf-8")
-    if quality["status"] != "pass":
-        raise RuntimeError(f"audio_quality_failed:{quality_path}")
+            segments_timing[seg_id] = {
+                "audio_path": result_path,
+                "duration_seconds": duration,
+            }
+            _log_progress(session_id, "tts", f"segment={seg_id} duration={duration:.1f}s")
+
+        from .audio_quality import check_production_audio
+        reference_value = (os.environ.get("MANIMIND_POCKET_CALIBRATION_AUDIO") or os.environ.get("MANIMIND_POCKET_REFERENCE_AUDIO", "")) if tts_provider == "pocket_tts" else ""
+        quality = check_production_audio(segments_timing, storyboard_outline,
+                                         reference=Path(reference_value) if reference_value else None)
+        from .bootstrap import sanitize_identifier
+        quality_path = Path(plan.runtime_layout.session_context_root) / sanitize_identifier(session_id) / "artifacts" / "audio-quality.json"
+        quality_path.parent.mkdir(parents=True, exist_ok=True)
+        quality_path.write_text(json.dumps({"writer":"audio analysis", "consumer_roles":["lead","reviewer"],
+            "scope":"short_term", "lifecycle":"current script, WAVs and speech policy",
+            "invalidation":"script, voice, model, waveform or policy changes", **quality},ensure_ascii=False,indent=2),encoding="utf-8")
+        if quality['status']=='pass':
+            break
+        if tts_provider!='pocket_tts':
+            raise RuntimeError(f'audio_quality_failed:{quality_path}')
+        repair_targets = {sid for sid,report in quality['segments'].items() if report['status']!='pass'}
+        for pair in quality.get('adjacent_checks',[]):
+            if pair['status']=='block':
+                repair_targets.update([pair['from_segment'],pair['to_segment']])
+        if not repair_targets:
+            repair_targets = set(segments_timing)
+        repair_round += 1
+        repair_record = {'round':repair_round,'targets':sorted(repair_targets),'quality':quality,
+            'strategy':'regenerate failing units and boundary neighbors; recheck full production'}
+        from .runtime_store import _append_jsonl
+        _append_jsonl(quality_path.parent/'audio-repair.jsonl',repair_record)
+        _log_progress(session_id,'tts',f'全片复查退回，本地自动返修第 {repair_round} 轮：'+','.join(sorted(repair_targets)))
     timing_manifest = {
         "generated_at": datetime.now().isoformat(),
         "tts_provider": tts_provider,
@@ -1270,17 +1288,6 @@ def run_ingest_stage(
     }
 
 
-def _research_payload_fits(plan, session_id, payload, recipe, prompt_cache):
-    from .execution_control import PROFILES
-    policy_path=Path(plan.runtime_layout.project_context_dir)/'execution-policy.json'
-    policy=json.loads(policy_path.read_text(encoding='utf-8')) if policy_path.is_file() else {}
-    limit=policy.get('profiles',{}).get('research',{}).get('input_bytes',PROFILES['research']['input_bytes'])
-    bundle=build_prompt_bundle(plan=plan,session_id=session_id,role_id='lead',stage=PipelineStage.SUMMARIZE,
-        recipe=recipe,payload=payload,cache=prompt_cache)
-    # Include JSON escaping and reserve space for either supported wire envelope.
-    return len(json.dumps({'instructions':bundle.system_prompt,'input':bundle.user_prompt},ensure_ascii=False).encode())+2048<=limit
-
-
 def _source_findings_cache(plan, chunks):
     """Resume source scans as unreviewed candidates, never as approvals."""
     from .execution_control import digest
@@ -1320,6 +1327,17 @@ def _source_findings_cache(plan, chunks):
         except (OSError,ValueError,KeyError,TypeError):
             pass
     return path,identity,None
+
+
+def _research_payload_fits(plan, session_id, payload, recipe, prompt_cache):
+    from .execution_control import PROFILES
+    policy_path=Path(plan.runtime_layout.project_context_dir)/'execution-policy.json'
+    policy=json.loads(policy_path.read_text(encoding='utf-8')) if policy_path.is_file() else {}
+    limit=policy.get('profiles',{}).get('research',{}).get('input_bytes',PROFILES['research']['input_bytes'])
+    bundle=build_prompt_bundle(plan=plan,session_id=session_id,role_id='lead',stage=PipelineStage.SUMMARIZE,
+        recipe=recipe,payload=payload,cache=prompt_cache)
+    # Include JSON escaping and reserve space for either supported wire envelope.
+    return len(json.dumps({'instructions':bundle.system_prompt,'input':bundle.user_prompt},ensure_ascii=False).encode())+2048<=limit
 
 
 def run_summarize_stage(

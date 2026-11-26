@@ -23,7 +23,6 @@ def evidence(tmp_path):
     return humanizer.understanding(docs,reply['humanizer_annotations'])
 
 
-
 def review(item,text):
     anchor=item['annotations']['nodes'][0]['anchor']
     return {'document_id':item['document']['document_id'],
@@ -32,7 +31,6 @@ def review(item,text):
         'checks':[{'id':name,'start':0,'end':len(text),'quote':text,'status':'pass',
             'reason':'deterministic source review fixture','evidence':[anchor]}
             for name in ('hypotheses','dependencies','mechanisms','attribution','scope')]}
-
 
 
 def test_real_humanizer_measures_current_prose_and_rejects_stale_review(tmp_path):
@@ -51,14 +49,12 @@ def test_real_humanizer_measures_current_prose_and_rejects_stale_review(tmp_path
         humanizer.audit(item,text,changed,review(item,changed))
 
 
-
 def test_real_graph_rejects_fabricated_source_quote(tmp_path):
     item=evidence(tmp_path)
     annotations=json.loads(json.dumps(item['annotations']))
     annotations['nodes'][0]['anchor']['quote']='并未出现的结论'
     with pytest.raises(ValueError,match='quote_not_in_unchanged_source'):
         humanizer.understanding([item['document']],annotations)
-
 
 
 def test_typed_materials_override_legacy_paths_and_focus_is_not_evidence(plan,tmp_path):
@@ -74,7 +70,6 @@ def test_typed_materials_override_legacy_paths_and_focus_is_not_evidence(plan,tm
     assert production_brief(docs)[0]['text']==focus.read_text(encoding='utf-8')
 
 
-
 def test_full_narration_has_lossless_paragraph_spans_without_scene_quota():
     text='\n\n第一个完整论证。它还需要解释。\n\n第二个论证。\n\n第三个论证。'
     rows=humanizer.text_outline(text,{'central_question':'问题','throughline':'构造','ending_answer':'结果'},segment_ids=['old'])
@@ -82,7 +77,6 @@ def test_full_narration_has_lossless_paragraph_spans_without_scene_quota():
     assert ''.join(text[r['start_char']:r['end_char']] for r in rows)==text
     with pytest.raises(ValueError,match='segmentation'):
         humanizer.bind_text(text,[{**rows[0],'narration':'摘要'}])
-
 
 
 def test_focus_coverage_requires_actual_narration_or_explicit_omission():
@@ -94,7 +88,6 @@ def test_focus_coverage_requires_actual_narration_or_explicit_omission():
     humanizer.focus_coverage(brief,[{**check,'status':'omitted','reason':'原始资料不足，留待核对'}],'无关正文。')
 
 
-
 def test_child_logs_are_streamed_and_credentials_redacted(tmp_path,monkeypatch,capsys):
     secret='private-test-token-123456789'
     monkeypatch.setenv('MANIMIND_TEST_API_KEY',secret)
@@ -104,6 +97,28 @@ def test_child_logs_are_streamed_and_credentials_redacted(tmp_path,monkeypatch,c
     assert result.returncode==0 and 'stage complete' in capsys.readouterr().out
     assert secret not in log.read_text(encoding='utf-8') and secret not in result.stdout
 
+
+def test_full_audio_repair_regenerates_only_bad_units_and_keeps_paid_calls_zero(plan,tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from manimind.executor import _synthesize_and_build_timing
+    from production_fixtures import write_voice
+    calls=[];checks=[]
+    def synthesize(job):
+        calls.append((job.script_text,job.generation_revision))
+        return write_voice(Path(job.output_path).with_name(f'{len(calls)}.wav'),job.script_text)
+    def inspect(segments,outline,**kwargs):
+        checks.append(list(segments))
+        return {'status':'block' if len(checks)==1 else 'pass','version':2,'issues':[],
+            'segments':{sid:{'status':'block' if len(checks)==1 and sid=='s1' else 'pass'} for sid in segments},
+            'adjacent_checks':[]}
+    monkeypatch.setenv('MANIMIND_TTS_PROVIDER','pocket_tts')
+    monkeypatch.setattr('manimind.tts.build_tts_adapter',lambda _:SimpleNamespace(synthesize=synthesize))
+    monkeypatch.setattr('manimind.audio_quality.check_production_audio',inspect)
+    monkeypatch.setattr('manimind.executor.generate_json_for_role',lambda **_:pytest.fail('local repair must not buy model calls'))
+    rows=[{'segment_id':'s1','narration':'第一个完整句子。'},{'segment_id':'s2','narration':'第二个完整句子。'}]
+    result=_synthesize_and_build_timing(plan=plan,session_id='offline',storyboard_outline=rows,handoff_notes={},cfg=None)
+    assert calls==[('第一个完整句子。',0),('第二个完整句子。',0),('第一个完整句子。',1)]
+    assert len(checks)==2 and result['audio_quality']['status']=='pass'
 
 
 def test_pending_full_manuscript_matches_current_audit_without_legacy_scene_body(plan,tmp_path):
@@ -120,7 +135,6 @@ def test_pending_full_manuscript_matches_current_audit_without_legacy_scene_body
         'candidate_sha256':fingerprint(script_content(rows,narrative)),'summary':'待核条件'}})
     draft,audit=_pending_script(plan,{'session_id':'new'})
     assert draft['full_narration']==text and audit['summary']=='待核条件'
-
 
 
 def test_legacy_resume_previews_reaudit_and_keeps_original_decisions_on_disk(plan):
