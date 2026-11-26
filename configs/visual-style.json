@@ -1,65 +1,20 @@
 {
-  "id": "ai-animation-card-wall-v1",
-  "name": "AI_Animation · 卡片墙越攒越好用",
-  "source": "resources/skills/html-animation/SOURCE.json",
-  "canvas": {
-    "width": 1920,
-    "height": 1080,
-    "margin": 64,
-    "columns": 12,
-    "gutter": 28
-  },
-  "colors": {
-    "paper": "#F0E5C8",
-    "paper_light": "#FAF3DF",
-    "paper_edge": "#E3D5AE",
-    "card": "#FFFDF4",
-    "ink": "#211F1C",
-    "secondary": "#8A6A3A",
-    "muted": "#A08C60",
-    "grid": "#E5D6AC",
-    "accent": "#E8B93A",
-    "gold_light": "#F7D774",
-    "gold_dark": "#D9A441",
-    "focus": "#D0453E",
-    "blue": "#3E63DD",
-    "purple": "#8B5CF6",
-    "green": "#0E9F6E",
-    "pink": "#FFD9D4",
-    "sky": "#DCEAFF",
-    "mint": "#DDF3E5",
-    "lavender": "#F3E2FF",
-    "yellow": "#FFF2C2",
-    "peach": "#FFE9B8"
-  },
-  "fonts": {
-    "latin": "Baloo 2",
-    "chinese": "Microsoft YaHei",
-    "title": "ZCOOL KuaiLe",
-    "hand": "Long Cang",
-    "mono": "Consolas",
-    "local_fallback": "Microsoft YaHei"
-  },
-  "sizes_px": {
-    "title": 52,
-    "label": 34,
-    "body": 32,
-    "source": 24
-  },
+  "id": "swiss-paper-orange-v1",
+  "name": "瑞士排版 · 纸灰与橙",
+  "source": "resources/skills/swiss-shot-demos/SOURCE.json",
+  "canvas": {"width": 1920, "height": 1080, "margin": 88, "columns": 12, "gutter": 32},
+  "colors": {"paper": "#F0EFEB", "card": "#FFFFFF", "ink": "#1C1C1A", "secondary": "#4A4944", "muted": "#8F8E88", "grid": "#DEDDD6", "accent": "#F5572F"},
+  "fonts": {"latin": "Inter", "chinese": "Noto Sans SC", "mono": "IBM Plex Mono", "local_fallback": "Microsoft YaHei"},
+  "sizes_px": {"title": 72, "label": 34, "body": 38, "source": 24},
   "rules": [
-    "唯一风格来自用户指定的AI_Animation/doubao-paper-detective/shot-4-5_卡片墙越攒越好用.html；禁止选其他模板、逐镜换皮或退回Swiss/黑板/深色科技风。",
-    "保留暖纸桌面、黑色标题缎带、金边奶油色集换卡、彩色属性槽、圆角贴纸和卡片汇聚成墙的视觉语言。金色用于卡边，红色用于当前重点，蓝/紫/绿用于固定类别。",
-    "图形区至少55%；每镜只展开当前问题需要的卡片、对象或公式。卡片是内容载体，不把旁白堆成说明卡，不伪造计数或实验数据。",
-    "标题ZCOOL KuaiLe，西文Baloo 2，少量批注Long Cang，正文Microsoft YaHei。字体随项目离线加载；Manim用register_font读取同一字体文件，不安装到系统。",
-    "动效沿用原样板的弹出、贴入、聚拢、收纳和拉镜节奏；导出以cue/tws确定性时钟推进，动作配合实测音频，禁止改速配音。",
-    "HTML使用固定母版的cardFrame/cardInner组件，允许填充图解、点云、流程或数据图。暖纸渐变、卡边金色渐变、投影和轻微旋转属于本风格。",
-    "SVG与Manim共用暖纸底、深墨文字、金边圆角内容区、标题缎带与固定类别色；连续几何与数学推导仍由专业渲染器精确绘制。",
-    "原片商标、人物、论文缩略图、300张计数和文案不自动带入新片；只使用当前项目提供的数据和素材。",
-    "同一对象、符号、类别色跨镜头连续；短标注上屏，长解释留给口播。保留真实帧、AI审核与人工批准门禁。"
+    "全片共用纸灰底、炭黑主字、1至2px细线与橙色焦点；橙每屏最多3处且只标同一个对象。",
+    "12列网格，88px边距；固定标题和来源位置；图形区至少55%；标签短，旁白不整段上屏。",
+    "中文先用本地Noto Sans SC，缺失则全片统一Microsoft YaHei；西文Inter缺失时统一同一本地无衬线字体。禁止在线字体依赖。",
+    "标题72px、标签34px、来源24px（1920x1080基准）；禁止为塞下文字缩字；改为分步显示。",
+    "保留同一对象的位置、符号和形状跨段变换；波形、延迟坐标、点云、距离连接、拓扑特征连续推进。",
+    "draw/平移采用cubicOut，350至700ms；透明度淡入淡出也可采用smoothstep，数学参数的匀速演示可linear。无弹跳、霓虹、渐变、光斑、阴影或装饰性闪烁；段间只用同一种淡入淡出。",
+    "Manim背景config.background_color=#F0EFEB；Text与MathTex显式炭黑；曲线炭黑，当前点和关键结构用橙；不得使用默认黑底和彩虹配色。",
+    "示意采样值必须标为示意，论文数据需来源；不复制上游吉祥物、片头UI或音效。"
   ],
-  "frame_checks": {
-    "minimum_paper_fraction": 0.3,
-    "maximum_off_palette_fraction": 0.12,
-    "rgb_tolerance": 32
-  }
+  "frame_checks": {"minimum_paper_fraction": 0.6, "maximum_off_palette_fraction": 0.02, "rgb_tolerance": 32}
 }

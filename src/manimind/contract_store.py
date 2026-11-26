@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 from pathlib import Path
 from typing import Any
 
@@ -43,19 +42,13 @@ def contract_path_for_role(role_id: str) -> Path | None:
     return path
 
 
-def load_contract_for_role(role_id: str, recipe_name: str = '') -> dict[str, Any] | None:
+def load_contract_for_role(role_id: str) -> dict[str, Any] | None:
     path = contract_path_for_role(role_id)
     if path is None:
         return None
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         return None
-    if role_id=='coordinator' and recipe_name in {'continuous-script','humanizer-editorial','script-repair'}:
-        payload = {'type':'object','required':['full_narration','narrative_contract'], 'properties':{
-            'full_narration':{'type':'string','minLength':1},
-            'narrative_contract':{'type':'object','required':['central_question','throughline','ending_answer'],
-                'properties':{name:{'type':'string','minLength':1} for name in
-                              ('central_question','throughline','ending_answer')}}}}
     return payload
 
 
@@ -74,12 +67,6 @@ def _validate_schema(
     expected_type = schema.get("type")
     if isinstance(expected_type, str) and not _is_type(value, expected_type):
         return f"{path}.type_mismatch:expected_{expected_type}"
-    if isinstance(value,float) and not math.isfinite(value):
-        return f'{path}.non_finite_number'
-    if 'enum' in schema and value not in schema['enum']:
-        return f'{path}.unsupported_value'
-    if isinstance(value,str) and 'minLength' in schema and len(value.strip())<schema['minLength']:
-        return f'{path}.empty_or_short_string'
     if isinstance(value, str) and 'maxLength' in schema and len(value) > schema['maxLength']:
         return f"{path}.max_length_exceeded"
 
@@ -107,8 +94,6 @@ def _validate_schema(
             return f"{path}.type_mismatch:expected_array"
         if 'maxItems' in schema and len(value) > schema['maxItems']:
             return f"{path}.max_items_exceeded"
-        if 'minItems' in schema and len(value)<schema['minItems']:
-            return f'{path}.min_items_required'
         item_schema = schema.get("items")
         if isinstance(item_schema, dict):
             for idx, item in enumerate(value):
@@ -118,8 +103,8 @@ def _validate_schema(
     return None
 
 
-def validate_role_output(role_id: str, payload: Any, recipe_name: str = '') -> str | None:
-    schema = load_contract_for_role(role_id, recipe_name)
+def validate_role_output(role_id: str, payload: Any) -> str | None:
+    schema = load_contract_for_role(role_id)
     if schema is None:
         return None
     return _validate_schema(payload, schema, role_id)

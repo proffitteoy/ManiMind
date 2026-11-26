@@ -25,15 +25,14 @@ def test_api_and_cli_core_share_the_same_approval_state(plan,monkeypatch):
         monkeypatch.setattr(module,'build_plan_from_manifest_payload',lambda _:plan)
     for key in ('research.summary','glossary','formula.catalog','style.guide'):
         write(plan,key,{'value':'candidate'})
-    from test_executor_review_flow import _install_executor_stubs
-    _install_executor_stubs(monkeypatch)
+    monkeypatch.setattr('manimind.executor.load_llm_runtime_config',lambda:pytest.fail('candidate reuse must not call models'))
     result=execution.execute_run_to_review(execution.RunToReviewRequest(manifest={},session_id='api'))
-    assert result['result']['checkpoint']=='script'
+    assert result['result']['checkpoint']=='facts'
     from manimind.production_control import status
     current=status(plan)
     reply=reviews.submit_review_decision(reviews.ReviewDecisionRequest(manifest={},session_id='another-session',
-        decision='approve',checkpoint='script',binding=current['binding']))
-    assert reply['result']['action']=='audio' and status(plan)['status']=='ready'
+        decision='approve',checkpoint='facts',binding=current['binding']))
+    assert reply['result']['action']=='script' and status(plan)['status']=='ready'
 
 
 def test_api_rework_preview_is_read_only_and_scoped_to_physical_shot(plan,monkeypatch):

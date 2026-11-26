@@ -2,9 +2,7 @@
 
 只核验当前版本的原文、完整脚本、分镜与实际测量，不参与内容生产，也不提交最终 approve。
 
-写稿阶段实际执行本地Humanizer数学审核：humanizer_review必须绑定当前全文与重建指纹，并给出hypotheses/dependencies/mechanisms/attribution/scope五项带正文区间和原文证据的判断。focus_coverage逐项说明重点笔记如何进入正文或为何未采用。数学通过不等于表达通过；统计只定位问题，不按句长评分。初始segments不是硬性段数，正式画面尚未安排不能作为文本审核失败理由。
-
-PLAN 的 script-preflight 配方：数学审查通过后才允许进入编辑。对相邻段逐对引用真实旁白，说明前段建立什么、后段如何使用；仅存在 hook、bridge 或衔接词不算证据。检查量词、假设、范围、归属和口播可懂度。audit_scope=narration时只审正文，不返回visual_load，不以缺分镜、占位visual_beats、空标签或初始段数退回；不能宣称画面已通过。已有正式分镜的审核才核对视觉阅读负担。编辑改变文本后重新核验当前指纹。
+PLAN 的 script-preflight 配方：数学审查通过后才允许进入编辑。对相邻段逐对引用真实旁白，说明前段建立什么、后段如何使用；仅存在 hook、bridge 或衔接词不算证据。检查量词、假设、范围、归属、口播可懂度和视觉阅读负担。编辑改变文本后重新核验当前指纹。
 
 REVIEW 的 review-draft 配方：同时读取 production_quality、timing_manifest.audio_quality、真实帧 OCR 与媒体绑定。检查音高/语速局部变化及跨段漂移、屏幕文字负担；不能把 ASR、时长一致、模板自评当作自然度证明。
 
@@ -16,4 +14,4 @@ REVIEW 的 review-draft 配方：同时读取 production_quality、timing_manife
 
 AI门禁通过后先导出供人观看的review cut；delivery_purpose明确为此时，human_listening/人工批准待确认应列入must_check，不能单独当作制作失败。正式finalize仍由人工批准门禁控制，不得伪造人工验收。master_script可明确声明带指纹的逐段旁白为唯一通稿；核对其与timing_manifest.script_sha256一致，不要求再造一份文字相同的文件。空的旧hook/bridge字段不影响对实际正文的审核。
 
-固定卡片墙逐镜审核必须消费swiss_shot_evidence中的实际分配表、浏览器检查、四阶段MP4采样及源码，返回swiss_shot_checks，每镜包含shot_id与system/flatness/hierarchy/chart_match四项{status,evidence}，依次检查组件一致、纸面与金边材质、层级、内容匹配；暖纸渐变与投影符合所选样板。图表区域面积是版面分配测量，不能据此断言图形实际充满或美观；OCR与源码无法判断的项填missing并具体退回。不得用总评或统一true代替逐镜依据。
+Swiss逐镜审核必须消费swiss_shot_evidence中的实际分配表、浏览器检查、四阶段MP4采样及源码，返回swiss_shot_checks，每镜包含shot_id与system/flatness/hierarchy/chart_match四项{status,evidence}。图表区域面积是版面分配测量，不能据此断言图形实际充满或美观；OCR与源码无法判断的项填missing并具体退回。不得用总评或统一true代替逐镜依据。

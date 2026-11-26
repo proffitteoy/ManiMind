@@ -27,10 +27,7 @@ export default function CreateProjectPage() {
   const [title, setTitle] = useState('');
   const [audience, setAudience] = useState('数学本科生');
   const [styleRefs, setStyleRefs] = useState<string[]>([]);
-  const [documents, setDocuments] = useState<DocEntry[]>([
-    { file: null, role: 'raw_material', title: '', consumer_roles: '' },
-    { file: null, role: 'focus_points', title: '', consumer_roles: '' },
-  ]);
+  const [documents, setDocuments] = useState<DocEntry[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<any>(null);
 
@@ -60,11 +57,10 @@ export default function CreateProjectPage() {
         formData.append('role', doc.role);
         formData.append('title', doc.title || doc.file.name);
         formData.append('consumer_roles', doc.consumer_roles);
-        const upload = await fetch(`${API_BASE}/api/projects/${projectId}/inputs/upload`, {
+        await fetch(`${API_BASE}/api/projects/${projectId}/inputs/upload`, {
           method: 'POST',
           body: formData,
         });
-        if (!upload.ok) throw new Error(`上传失败：${doc.file.name}`);
       }
 
       const res = await fetch(`${API_BASE}/api/projects/create`, {
@@ -175,7 +171,6 @@ export default function CreateProjectPage() {
           )}
 
           <div className="mt-4 space-y-3">
-            <p className="text-sm text-slate-400">上传多份原始资料，以及说明重点、取舍与制作要求的笔记。笔记中的重点会用于写稿和审核。</p>
             {documents.map((doc, idx) => (
               <div key={idx} className="flex items-start gap-3 rounded-xl border border-white/10 bg-white/3 p-4">
                 <FileText className="mt-1 h-5 w-5 shrink-0 text-slate-400" />

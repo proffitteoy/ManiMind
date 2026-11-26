@@ -20,98 +20,6 @@ from typing import Any, Callable
 from functools import wraps
 
 
-def redact_log(text: str) -> str:
-    import re
-    for key, value in os.environ.items():
-        if any(part in key.upper() for part in ('API_KEY','TOKEN','SECRET','PASSWORD')) and len(value)>=8:
-            text = text.replace(value, '<redacted>')
-    return re.sub(r'(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+', r'\1<redacted>', text)
-
-
-def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_path=None):
-    """Stream diagnostics to disk; show real progress and a 15 second heartbeat."""
-    import queue
-    import subprocess
-    import threading
-    from collections import deque
-    started, last = time.monotonic(), time.monotonic()
-    messages, lines = queue.Queue(maxsize=2048), deque(maxlen=16000)
-    flags = subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
-    handle = None
-    if log_path:
-        Path(log_path).parent.mkdir(parents=True,exist_ok=True)
-        handle = Path(log_path).open('a',encoding='utf-8')
-    try:
-        child = subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-            text=True,encoding='utf-8',errors='replace',env=env,creationflags=flags)
-    except BaseException:
-        if handle:handle.close()
-        raise
-    def terminate_tree():
-        if child.poll() is not None:
-            return
-        if os.name=='nt':
-            subprocess.run(['taskkill','/PID',str(child.pid),'/T','/F'],capture_output=True,
-                           creationflags=flags,timeout=10)
-        else:
-            child.terminate()
-    def collect():
-        try:
-            for line in child.stdout:
-                messages.put(line)
-        finally:
-            messages.put(None)
-    threading.Thread(target=collect,daemon=True).start()
-    try:
-        finished = False
-        while not finished:
-            if timeout and time.monotonic()-started>timeout:
-                raise subprocess.TimeoutExpired(command,timeout)
-            try:
-                line = messages.get(timeout=.2)
-            except queue.Empty:
-                line = ''
-            if line is None:
-                finished = True
-            elif line:
-                safe = redact_log(line)
-                lines.append(safe)
-                if handle:
-                    handle.write(safe); handle.flush()
-                if safe.startswith('[manimind]'):
-                    print(safe.rstrip(),flush=True)
-                elif safe.startswith('{'):
-                    try:
-                        row = json.loads(safe)
-                        if 'chunk' in row and 'quality' in row:
-                            print(f'[manimind] 配音块 {row["chunk"]+1}，候选 {row.get("attempt",0)+1}：'
-                                  +('通过' if row['quality']['status']=='pass' else '自动返修'),flush=True)
-                    except (ValueError,KeyError,TypeError):
-                        pass
-            if time.monotonic()-last>=15:
-                print(f'[manimind] 仍在处理，已用时 {int(time.monotonic()-started)} 秒',flush=True)
-                last=time.monotonic()
-        return subprocess.CompletedProcess(command,child.wait(),''.join(lines),'')
-    except BaseException:
-        if stop_path:
-            Path(stop_path).write_text('stop',encoding='utf-8')
-            try:
-                child.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                terminate_tree()
-        else:
-            terminate_tree()
-        try:
-            child.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            child.kill(); child.wait()
-        raise
-    finally:
-        child.stdout.close()
-        if handle:
-            handle.close()
-
-
 class RequestBlocked(RuntimeError):
     pass
 
@@ -165,7 +73,8 @@ def controlled_role(function):
         if not kwargs.get('role_id') and not (Path(plan.runtime_layout.project_context_dir)/'production-control.json').exists():
             raise RequestBlocked('role_execution_requires_frozen_production_work')
         phase = 'final' if payload.get('mathematical_audit') and payload.get('baseline') else 'initial'
-        paths = plan.source_bundle.source_paths()
+        paths = [plan.source_bundle.paper_path, *plan.source_bundle.note_paths,
+                 *(d.path for d in plan.source_bundle.documents)]
         sources = {str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths if Path(p).is_file()}
         # Candidate edits constitute a new audit task; transport/format repair
         # of the same candidate remains in the original allowance.
@@ -176,8 +85,6 @@ def controlled_role(function):
                 'candidate': payload.get('candidate_sha256'),
                 'operation_key':payload.get('operation_key'),
                 'segments': [(s.id, s.narration, s.formulas) for s in plan.segments]}
-        if payload.get('audit_scope') is not None:
-            deps['audit_scope'] = payload['audit_scope']
         profile=profile_for(role,stage,recipe.name)
         if recipe.name=='visual-unit-review' and payload.get('requires_math_review'):
             profile='audit'
@@ -467,17 +374,7 @@ def execute_request(*, payload: dict, route: str, endpoint: str,
 
 def response_truncated(response: dict) -> bool:
     return response.get('status') == 'incomplete' or any(
-        isinstance(c,dict) and c.get('finish_reason') == 'length'
-        for c in (response.get('choices') if isinstance(response.get('choices'),list) else []))
-
-
-def request_size(payload: dict) -> dict:
-    """Same wire-byte accounting for packing and durable admission."""
-    import re
-    encoded=json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False)
-    text=re.sub(r'data:image/[^;]+;base64,[A-Za-z0-9+/=]+','<image>',encoded)
-    return {'input_bytes':len(text.encode()),'wire_bytes':len(encoded.encode()),
-            'images':encoded.count('"type":"input_image"')+encoded.count('"type":"image_url"')}
+        c.get('finish_reason') == 'length' for c in response.get('choices', []))
 
 
 def _execute_request_once(*, payload: dict, route: str, endpoint: str,
@@ -490,14 +387,13 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
     policy, limits = scope['policy'], scope['profile']
     _valid_policy(policy)
     # Text and images are checked separately; base64 is not text context.
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'),allow_nan=False)
-    size=request_size(payload)
-    text_bytes,image_count=size['input_bytes'],size['images']
-    if text_bytes > limits['input_bytes'] or image_count > limits['images'] or size['wire_bytes'] > 8 * 1024 * 1024:
-        exc=RequestBlocked('request_resource_limit')
-        exc.metadata={'input_bytes':text_bytes,'input_limit':limits['input_bytes'],
-                      'images':image_count,'image_limit':limits['images'],'sent':False}
-        raise exc
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+    image_count = encoded.count('"type":"input_image"') + encoded.count('"type":"image_url"')
+    import re
+    text_payload = re.sub(r'data:image/[^;]+;base64,[A-Za-z0-9+/=]+', '<image>', encoded)
+    text_bytes = len(text_payload.encode())
+    if text_bytes > limits['input_bytes'] or image_count > limits['images'] or len(encoded.encode()) > 8 * 1024 * 1024:
+        raise RequestBlocked('request_resource_limit')
     model = str(payload.get('model') or payload.get('model_id') or 'tts')
     planned=(scope.get('allowance') or {}).get('route')
     if planned and planned!={'name':route,'model':model,'endpoint':endpoint}:

@@ -320,8 +320,8 @@ class PocketTTSAdapter:
         attempts = int(os.environ.get('MANIMIND_POCKET_ATTEMPTS','6'))
         if not 1 <= attempts <= 12:
             raise ValueError('pocket_attempts_must_be_between_1_and_12')
-        inputs = {"adapter_version": 5, "max_chunk_tokens": 40, "soft_chunk_tokens":26,
-                  'seed_policy':'diagnostic-local-repair-v2','supports_text_instructions':False,
+        inputs = {"adapter_version": 4, "max_chunk_tokens": 40, "soft_chunk_tokens":26,
+                  'seed_policy':'shared-voice-baseline-v1','supports_text_instructions':False,
                   'requested_instructions_sha256':hashlib.sha256(job.instructions.encode()).hexdigest(),
                   'delivery_control':'reference conditioning plus acoustic rejection; human listening required',
                   'generation_revision':job.generation_revision,
@@ -379,38 +379,19 @@ class PocketTTSAdapter:
         metrics={'phase':'failed','event_id':event_id,'request_sha256':request_sha,
                  'worker_runs':0,'model_generations':0,'chunk_cache_hits':0,'counts_known':True}
         _local_compute_event(job,{'phase':'started','event_id':event_id,'request_sha256':request_sha})
-        from .execution_control import current_task, run_logged_process
-        from .runtime_store import _write_json
-        scope = current_task()
-        session_dir = (Path(scope['plan'].runtime_layout.session_context_root)/scope['session_id']
-                       if scope else target.parent)
-        repair_path = session_dir/'audio-repair'/f'{request_sha}.json'
-        repair = json.loads(repair_path.read_text(encoding='utf-8')) if repair_path.is_file() else {}
-        local_round = repair.get('next_round',0)
-        if scope:
-            env['MANIMIND_POCKET_STOP_FILE'] = str(scope['root']/'stop-requested')
         try:
             logs = []
-            while True:
-                chunk_budget = inputs['chunk_token_budgets'][local_round % len(inputs['chunk_token_budgets'])]
-                env['MANIMIND_POCKET_SEED_OFFSET'] = str(local_round*attempts)
-                _write_json(repair_path,{'request_sha256':request_sha,'next_round':local_round+1,
-                    'writer':'Pocket adapter','consumer_roles':['Pocket adapter','reviewer'],
-                    'lifecycle':'current source/voice/policy request','invalidation':'request SHA changes',
-                    'strategy':'balanced complete clauses; new seeds; boundary recheck',
-                    'chunk_budget':chunk_budget})
+            attempted = set()
+            for chunk_budget in inputs['chunk_token_budgets']:
                 env['MANIMIND_POCKET_CHUNK_TOKENS'] = str(chunk_budget)
-                # Monotone round seeds cannot repeat a previous take. Do not
-                # grow an environment variable with every failed local round.
+                env['MANIMIND_POCKET_SKIP_TAKES'] = json.dumps(
+                    [{'text':text,'seed':seed} for text,seed in sorted(attempted)], ensure_ascii=False)
                 metrics['worker_runs']+=1
                 previous_counts_known=metrics['counts_known']
                 metrics['counts_known']=False
-                result = run_logged_process([python, "-u", "-m", "manimind.pocket_worker", str(model_dir.resolve()),
+                result = subprocess.run([python, "-m", "manimind.pocket_worker", str(model_dir.resolve()),
                     str(reference.resolve()), str(text_path), str(pending)],
-                    log_path=session_dir/'audio-repair'/f'{request_sha}.log',env=env,timeout=timeout,
-                    stop_path=scope['root']/'stop-requested' if scope else None)
-                result.stderr = result.stderr or ''
-                failure_output = result.stdout+'\n'+result.stderr
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout)
                 usage_line=next((line for line in result.stdout.splitlines() if line.startswith('MANIMIND_LOCAL_USAGE=')),None)
                 if usage_line:
                     usage=json.loads(usage_line.split('=',1)[1])
@@ -418,48 +399,26 @@ class PocketTTSAdapter:
                         metrics[key]+=usage[key]
                     metrics['counts_known']=previous_counts_known
                 logs.append(f'CHUNK_BUDGET={chunk_budget}\n{result.stdout}\n{result.stderr}')
-                with target.with_suffix('.generation.log').open('a',encoding='utf-8') as history:
-                    history.write(logs[-1]+'\n');history.flush()
-                logs=logs[-2:]  # Complete history stays on disk, diagnostics use recent rounds.
-                if result.returncode == 0:
-                    chunks_line = next((line for line in result.stdout.splitlines() if line.startswith('MANIMIND_CHUNKS=')),None)
-                    if chunks_line is None:
-                        raise RuntimeError('pocket_tts_chunk_evidence_missing')
-                    with wave.open(str(pending),'rb') as current_wave:
-                        if not any(current_wave.readframes(current_wave.getnframes())):
-                            raise RuntimeError('pocket_tts_audio_silent')
-                    chunks = json.loads(chunks_line.split('=',1)[1])
-                    segment_check = inspect_wav(pending,inputs['text'],reference=calibration,chunks=chunks)
-                    if segment_check['status']=='pass':
-                        break
-                    affected = {pair[key] for pair in segment_check.get('adjacent_checks',[]) if pair['status']=='block'
-                                for key in ('from_chunk','to_chunk')}
-                    if not affected:
-                        affected = set(range(len(chunks)))
-                    for index in affected:
-                        chunk_name=hashlib.sha256((env['MANIMIND_POCKET_CHUNK_CACHE_KEY']+chunks[index]['text']).encode()).hexdigest()
-                        cached = Path(env['MANIMIND_POCKET_CHUNK_CACHE_DIR'])/f'{chunk_name}.wav'
-                        cached.unlink(missing_ok=True);cached.with_suffix('.json').unlink(missing_ok=True)
-                    _local_compute_event(job,{'phase':'repair','scope':'complete_segment',
-                        'round':local_round,'quality':segment_check,'targets':sorted(affected)})
-                    failure_output += '\npocket_chunk_rate_drift'
-                if not any(code in failure_output for code in ('pocket_chunk_quality_failed:',
-                        'pocket_chunk_rate_drift','pocket_cached_delivery_drift')):
+                target.with_suffix(".generation.log").write_text('\n'.join(logs), encoding="utf-8")
+                for line in result.stdout.splitlines():
+                    if line.startswith('{'):
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(row,dict) and 'quality' in row and isinstance(row.get('text'),str) and type(row.get('seed')) is int:
+                            attempted.add((row['text'],row['seed']))
+                if result.returncode == 0 or 'pocket_chunk_quality_failed:' not in result.stderr:
                     break
-                diagnostic = pocket_failure_details('\n'.join(logs))
-                _local_compute_event(job,{'phase':'repair','round':local_round,'diagnostic':diagnostic,
-                    'strategy':'repartition_and_new_seed','request_sha256':request_sha})
-                print(f'[manimind] 本地配音自动返修第 {local_round+1} 轮',flush=True)
-                local_round += 1
             if result.returncode != 0:
-                diagnostic = pocket_failure_details('\n'.join(logs))
+                diagnostic = pocket_failure_details('\n'.join(logs)) if 'pocket_chunk_quality_failed:' in result.stderr else {}
                 if not diagnostic:
-                    diagnostic['detail'] = failure_output[-1600:]
+                    diagnostic['detail'] = result.stderr[-1600:]
                 diagnostic['log_path'] = str(target.with_suffix('.generation.log'))
                 diagnostic['log_sha256'] = hashlib.sha256(target.with_suffix('.generation.log').read_bytes()).hexdigest()
                 diagnostic['request_sha256'] = request_sha
                 failure = RuntimeError('pocket_tts_generation_failed:' +
-                    (','.join(diagnostic.get('issues', [])) or failure_output[-1600:]))
+                    (','.join(diagnostic.get('issues', [])) or result.stderr[-1600:]))
                 failure.audio_diagnostic = diagnostic
                 raise failure
             with wave.open(str(pending), "rb") as audio:

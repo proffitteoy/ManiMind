@@ -262,38 +262,8 @@ def check_production_audio(segments: dict[str, dict], outline: list[dict], *, re
         issues.append('cross_segment_rate_drift')
     if pitches and max(pitches)/min(pitches)>SPEECH_POLICY['max_reference_pitch_ratio']:
         issues.append('cross_segment_pitch_drift')
-    # Inspect the complete physical waveform too; per-segment means can conceal
-    # defects near joins. Keep it beside generated audio, never modify a take.
-    master = None
-    if reports:
-        identity = hashlib.sha256(json.dumps([r['wav_sha256'] for r in reports.values()]).encode()).hexdigest()
-        master_path = Path(next(iter(segments.values()))['audio_path']).parent/'master-check'/f'{identity}.wav'
-        master_path.parent.mkdir(parents=True,exist_ok=True)
-        params = None
-        all_chunks = []
-        have_chunks = True
-        with wave.open(str(master_path),'wb') as destination:
-            for sid in reports:
-                path = Path(segments[sid]['audio_path'])
-                with wave.open(str(path),'rb') as source:
-                    current = (source.getnchannels(),source.getsampwidth(),source.getframerate())
-                    if params is None:
-                        params=current
-                        destination.setnchannels(params[0]);destination.setsampwidth(params[1]);destination.setframerate(params[2])
-                    if current!=params:
-                        raise ValueError('production_audio_format_mismatch')
-                    while data := source.readframes(65536):
-                        destination.writeframesraw(data)
-                receipt=path.with_suffix('.receipt.json')
-                chunks=json.loads(receipt.read_text(encoding='utf-8')).get('chunks',[]) if receipt.is_file() else []
-                have_chunks = have_chunks and bool(chunks)
-                all_chunks.extend(chunks)
-        master = inspect_wav(master_path,''.join(r.get('narration','') for r in outline),
-                             reference=reference,chunks=all_chunks if have_chunks else None)
-        master['path']=str(master_path)
-        issues.extend('master_'+issue for issue in master['issues'])
     return {'version':PRODUCTION_VERSION,'status':'pass' if reports and not issues and all(r['status']=='pass' for r in reports.values()) else 'block',
-            'segments':reports,'master':master,'issues':issues,'adjacent_checks':adjacent,'policy':dict(SPEECH_POLICY),
+            'segments':reports,'issues':issues,'adjacent_checks':adjacent,'policy':dict(SPEECH_POLICY),
             'voice_identity_known_segments':sum(r['voice_identity'] is not None for r in reports.values()),
             'listening_required':['pronunciation','sentence_flow','voice_consistency','prosody'],
             'human_listening':'pending'}

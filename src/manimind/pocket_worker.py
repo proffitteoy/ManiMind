@@ -87,27 +87,16 @@ def synthesize(model_dir: str, reference: str, text_file: str, output: str) -> N
                 if sr != model.sample_rate or record['quality']['status'] != 'pass':
                     raise RuntimeError('pocket_chunk_cache_invalid')
                 if records and compare_delivery(records[-1]['quality'],record['quality'])['status']=='block':
-                    print(json.dumps({'chunk':index,'repair':'regenerate_boundary_pair'},ensure_ascii=False),flush=True)
-                    cached.unlink(missing_ok=True); receipt.unlink(missing_ok=True)
-                    if records:
-                        previous = records[-1]
-                        if cache_root:
-                            neighbor=Path(cache_root)/f'{hashlib.sha256((cache_key+previous["text"]).encode()).hexdigest()}.wav'
-                            neighbor.unlink(missing_ok=True);neighbor.with_suffix('.json').unlink(missing_ok=True)
-                else:
-                    audio_parts.append(signal)
-                    records.append({**record,'cached':True})
-                    cache_hits+=1
-                    continue
+                    raise RuntimeError('pocket_cached_delivery_drift')
+                audio_parts.append(signal)
+                records.append({**record,'cached':True})
+                cache_hits+=1
+                continue
             for attempt in range(attempts):
-                stop = os.environ.get('MANIMIND_POCKET_STOP_FILE')
-                if stop and Path(stop).exists():
-                    raise RuntimeError('local_audio_stop_requested')
                 # Same decoding baseline across clauses; an arbitrary clause
                 # index must not choose a different delivery or invalidate a
                 # text-keyed chunk cache. Explicit revisions still get a new take.
-                seed = (1729 + int(os.environ.get('MANIMIND_POCKET_GENERATION_REVISION','0'))*100003
-                        + int(os.environ.get('MANIMIND_POCKET_SEED_OFFSET','0')) + attempt)
+                seed = 1729 + int(os.environ.get('MANIMIND_POCKET_GENERATION_REVISION','0'))*100003 + attempt
                 if (piece, seed) in attempted:
                     print(json.dumps({'chunk':index,'text':piece,'seed':seed,'skipped':True},ensure_ascii=False),flush=True)
                     continue
