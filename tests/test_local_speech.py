@@ -196,21 +196,44 @@ def test_worker_uses_actual_context_and_preserves_truncated_candidate(tmp_path,m
     assert output.is_file()  # truncated complete candidate is kept for diagnosis
 
 
-def test_local_asr_reads_wave_without_manuscript_or_tts_prompt(local_runtime,tmp_path,monkeypatch):
+@pytest.mark.parametrize('rate,channels',[(16000,1),(24000,1),(24000,2)])
+def test_local_asr_reads_wave_without_manuscript_or_tts_prompt(local_runtime,tmp_path,monkeypatch,rate,channels):
     calls=[]
     def transcribe(path,**kwargs):
         calls.append((path,kwargs))
         words=[SimpleNamespace(word='实际听到',start=.1,end=.8),SimpleNamespace(word='的内容。',start=.8,end=1.2)]
         return iter([SimpleNamespace(words=words)]),SimpleNamespace(language='zh')
     monkeypatch.setitem(sys.modules,'faster_whisper',SimpleNamespace(WhisperModel=lambda *a,**kw:SimpleNamespace(transcribe=transcribe)))
-    audio=Path(write_voice(tmp_path/'voice.wav','测试。'))
+    audio=tmp_path/'voice.wav'
+    signal=np.linspace(-.1,.1,rate,dtype=np.float32)
+    import soundfile as sf
+    sf.write(str(audio),signal if channels==1 else np.column_stack([signal,signal]),rate,subtype='PCM_16')
+    before=audio.read_bytes()
     output=tmp_path/'asr.json'
     local_speech.transcribe(local_runtime,audio,output)
     result=json.loads(output.read_text(encoding='utf-8'))
     assert result['source']=='asr' and result['wav_sha256']==hashlib.sha256(audio.read_bytes()).hexdigest()
     assert [w['text'] for w in result['words']]==['实际听到','的内容。']
+    decoded=calls[0][0]
+    assert isinstance(decoded,np.ndarray) and decoded.dtype==np.float32 and decoded.shape==(16000,)
+    assert np.isfinite(decoded).all() and np.max(np.abs(decoded))>0
+    assert audio.read_bytes()==before
     assert calls[0][1]['word_timestamps'] and not calls[0][1]['condition_on_previous_text']
     assert 'initial_prompt' not in calls[0][1] and 'prefix' not in calls[0][1]
+
+
+def test_asr_failure_preserves_the_actual_decoder_error(tmp_path,monkeypatch):
+    from manimind.audio_quality import check_complete_take
+    from manimind.failure import failure_feedback
+    audio=Path(write_voice(tmp_path/'voice.wav','测试。'))
+    monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["offline-asr", "{audio}", "{output}"]')
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',lambda *a,**kw:SimpleNamespace(
+        returncode=1,stdout="TypeError: open() got an unexpected keyword argument 'metadata_errors'"))
+    with pytest.raises(RuntimeError,match='complete_audio_transcription_failed') as error:
+        check_complete_take(audio,'测试。')
+    feedback=failure_feedback(error.value)
+    assert feedback['tool_results'][0]['returncode']=='1'
+    assert 'metadata_errors' in feedback['tool_results'][0]['stdout']
 
 
 def test_builtin_asr_process_does_not_inherit_console_dependencies(tmp_path,monkeypatch):

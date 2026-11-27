@@ -105,6 +105,8 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         message='当前配音后端不支持整稿连续配音，已停止；不会拆句合成、拼接旧候选或自动切换服务。'
     if 'complete_audio_alignment_required' in text:
         message='完整音轨已保存，但后端缺少实测时间戳，已停在对齐前；不会按字数估时或重新逐段配音。'
+    if 'timeline_segment_coverage_mismatch' in text or 'timeline_master_coverage_incomplete' in text:
+        message='时间映射尚未覆盖完整讲稿和录音，请先输入“重新对齐”或补入实测时间，再继续制作分镜；已有录音和试听批准保留。'
     if 'tts_formula_reading_required' in text:
         message='公式尚缺明确口播，已在配音前停止；请核对诊断中的公式读法，不让通用数字规范化猜测。'
     if 'spoken_reading_' in text:
