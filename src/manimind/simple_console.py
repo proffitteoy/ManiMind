@@ -14,7 +14,7 @@ from .audio_timeline import timeline_path, validate_timeline
 from .bootstrap import sanitize_identifier
 from .main import _build_plan_model_from_manifest
 from .production_control import (LISTENING_CHECKS, _read, decide, load_control,
-                                 project_lock, rework_preview, retry_block_reason, save_timeline, status)
+                                 project_lock, rework_preview, save_timeline, status)
 from .runtime_store import _write_json
 
 PARTS = {'facts': '资料理解与方向', 'script': '完整讲稿', 'spoken-reading':'数学与英文口播转换', 'audio': '完整配音',
@@ -93,28 +93,14 @@ def _measured_spans(span):
 
 
 def prepare_audio_review(plan):
-    """Fill verifiable measured ranges before showing them; never approve on open."""
-    with project_lock(plan):
-        state = load_control(plan)
-        if state['status'] != 'waiting_for_human' or state.get('checkpoint') != 'audio':
-            return
-        from .production_control import checkpoint_binding
-        if checkpoint_binding(plan, 'audio') != state['binding']:
-            raise ValueError('音频、时间范围或审核规则与待复查版本不一致，请提交修改意见，不能沿用旧审核依据。')
-        path = timeline_path(plan)
-        timeline = json.loads(path.read_text(encoding='utf-8'))
-        changed = False
-        for span in timeline['segments'].values():
-            if not span.get('sentences'):
-                measured = _measured_spans(span)
-                if measured:
-                    span.update(sentences=measured, confirmed=False)
-                    changed = True
-        if changed:
-            validate_timeline(plan, _read(plan, 'narration.script'), require_confirmed=False, timeline=timeline)
-            _write_json(path, timeline)
-            state['binding'] = checkpoint_binding(plan, 'audio')
-            _write_json(Path(plan.runtime_layout.project_context_dir)/'production-control.json', state)
+    """Read-only waveform/reading validation; alignment never blocks listening."""
+    state=load_control(plan)
+    if state.get('checkpoint')!='audio':return
+    from .production_quality import require_audio_timing
+    from .production_control import checkpoint_binding
+    require_audio_timing(plan,_read(plan,'narration.script'))
+    if checkpoint_binding(plan,'audio')!=state['binding']:
+        raise ValueError('音频或口播版本已改变，请重新审核。')
 
 
 def _pending_script(plan, current):
@@ -272,7 +258,10 @@ def review_page(plan, current, *, audio_review_error=None):
         timeline = json.loads(timeline_path(plan).read_text(encoding='utf-8'))
         body.append('<details><summary>分段音频与实测时间</summary>')
         for index, segment in enumerate(plan.segments, 1):
-            span = timeline['segments'][segment.id]
+            span = timeline['segments'].get(segment.id)
+            if span is None:
+                body.append('<p>本段时间映射待补；可继续完整试听。</p>')
+                continue
             body.append(f'<h2>第{index}段 · {esc(segment.title)}</h2>')
             link(span['audio_path'], '打开本段音频')
             body.append(f'<p>{esc(span["narration"])}</p>')
@@ -283,8 +272,16 @@ def review_page(plan, current, *, audio_review_error=None):
         body.append('</details>')
     if checkpoint=='audio':
         reading_path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
-        if reading_path.is_file() and not audio_review_error:
-            reading=json.loads(reading_path.read_text(encoding='utf-8'))
+        if (reading_path.is_file() or (reading_path.parent/'spoken-reading-pending.json').is_file()) and not audio_review_error:
+            from .production_assets import spoken_record
+            reading=spoken_record(plan,include_pending=True)
+            if (current.get('status')=='blocked' and reading.get('status')=='block'
+                    and 'spoken_reading_audit_blocked' in str(current.get('error') or '')):
+                body.append('<h2>口播转换的具体退回意见</h2>')
+                for check in reading.get('audit',{}).get('checks',[]):
+                    if check.get('status')=='block':
+                        body.append('<p>'+esc(check.get('evidence',''))+'</p>')
+                body.append('<p>回到终端输入“继续”会按这些意见定向修复，再交独立审核；通过前不会开始配音或批准旧结果。</p>')
             body.append('<details><summary>数学与英文口播转换稿（API）</summary><p>'+esc(reading.get('candidate',{}).get('full_spoken_text',''))+'</p></details>')
     video = current.get('preview', {}).get('video')
     if video:
@@ -323,22 +320,15 @@ def _target(plan, current, feedback, read):
 
 
 def _confirm_audio(plan, binding):
-    from .production_control import checkpoint_binding, state_path
+    from .production_control import checkpoint_binding
     with project_lock(plan):
         state = load_control(plan)
+        from .production_quality import require_audio_timing
+        require_audio_timing(plan,_read(plan,'narration.script'))
         actual = checkpoint_binding(plan, 'audio')
         if (state['status'] != 'waiting_for_human' or state.get('checkpoint') != 'audio'
                 or state['binding'] != binding or actual != binding):
             raise ValueError('成果已改变，请重新打开当前音频复查。')
-        timeline = validate_timeline(plan, _read(plan, 'narration.script'), require_confirmed=False)
-        for sid, span in timeline['segments'].items():
-            if not span['sentences']:
-                raise ValueError('没有可信时间范围：'+sid+'。请先按审阅页说明输入实测时间；程序不会猜测。')
-            span['confirmed'] = True
-        validate_timeline(plan, _read(plan, 'narration.script'), timeline=timeline)
-        _write_json(timeline_path(plan), timeline)
-        state['binding'] = checkpoint_binding(plan, 'audio')
-        _write_json(state_path(plan), state)
         return state['binding']
 
 
@@ -390,8 +380,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
         while True:
             current = status(plan)
             if current['status'] == 'running':
-                print('上一轮尚在执行或被中断；不会自动购买新请求。请先查看会话诊断。')
-                return
+                print('上一轮尚在执行或被中断。继续会检查项目锁，并按原账本恢复。')
             waiting = current['status'] == 'waiting_for_human'
             # Transient reader state only: never migrate a stale receipt or
             # rebind its audio just because the console was reopened.
@@ -443,7 +432,9 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                             pass
                         shown = signature
                 if 'truncated' in (current.get('error') or ''):
-                    print('原因：模型回答触及输出上限，被截断，尚未取得完整成果。')
+                    print('模型服务未返回完整回答；输入继续可重新请求，历史用量保留。')
+            if 'realign' in current.get('available_actions',[]):
+                print('也可输入“重新对齐”或“更新时间 <JSON路径>”，保留录音批准。')
             answer = read('继续 / 退出 / 修改意见 > ').strip()
             if answer.lower() in EXIT:
                 print('已停在这里。下次运行同一条启动命令即可恢复。')
@@ -451,13 +442,18 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
             if not answer:
                 continue
             try:
+                if answer=='重新对齐':
+                    run_part(plan,manifest,session_id,'production-realign')
+                    continue
+                if answer.startswith('更新时间 '):
+                    from .production_control import command as submit
+                    path=Path(answer.removeprefix('更新时间 ').strip().strip(chr(34)))
+                    submit(plan,action='update_timing',checkpoint_id=current['checkpoint_id'],target_version=current['target_version'],
+                           session_id=session_id,**json.loads(path.read_text(encoding='utf-8-sig')))
+                    continue
                 if answer.lower() in CONTINUE:
                     if audio_review_error:
                         print('旧音频不能批准或继续制作。请提交音频修改意见，或输入“退出”。')
-                        continue
-                    reason = retry_block_reason(plan, current)
-                    if reason:
-                        print(reason)
                         continue
                     command = 'run-to-review'
                     if waiting and current['checkpoint'] == 'storyboard' and not current.get('samples_verified'):
@@ -467,7 +463,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                         if current['checkpoint'] == 'audio':
                             binding = _confirm_audio(plan, binding)
                         decide(plan, session_id, decision='approve', binding=binding,
-                               listening_checks={key:True for key in LISTENING_CHECKS} if current['checkpoint']=='audio' else None)
+                               listening_checks={'whole_recording':True} if current['checkpoint']=='audio' else None)
                     if load_control(plan)['status'] == 'complete':
                         command = 'finalize'
                     run_part(plan, manifest, session_id, command)

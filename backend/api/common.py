@@ -74,6 +74,21 @@ def resolve_manifest_payload(
     return payload
 
 
+def plan_for_project(project_id: str):
+    from manimind.bootstrap import build_runtime_layout,repo_root,sanitize_identifier
+    if sanitize_identifier(project_id)!=project_id:
+        raise HTTPException(status_code=400,detail='invalid_project_id')
+    root=Path(build_runtime_layout(project_id).project_context_dir)
+    snapshot=read_json_if_exists(root/'project-plan.json') or {}
+    payload=snapshot.get('plan')
+    if payload is None:
+        path=repo_root()/'configs'/(project_id+'.json')
+        if not path.is_file():
+            raise HTTPException(status_code=404,detail='project_not_found')
+        payload=json.loads(path.read_text(encoding='utf-8-sig'))
+    return build_plan_from_manifest_payload(payload)
+
+
 def read_jsonl_events(path: Path, limit: int = 200) -> list[dict[str, Any]]:
     if not path.exists():
         return []

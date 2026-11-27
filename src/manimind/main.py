@@ -22,7 +22,7 @@ from .models import (
     SourceBundle,
     TaskStatus,
 )
-from .post_produce import finalize_delivery, export_review_video
+from .post_produce import finalize_delivery
 from .review_workflow import apply_human_review_decision
 from .stage_orchestrator import rerun as rerun_stage
 from .trace_store import query_traces
@@ -93,6 +93,20 @@ def _configure_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("bootstrap", help="创建并校验工作区目录")
     subparsers.add_parser("doctor", help="检查工具链可用性")
+
+    command_parser=subparsers.add_parser('production-command',help='向当前制作 Graph 提交命令')
+    command_parser.add_argument('manifest',type=Path)
+    command_parser.add_argument('action',choices=['continue','approve','return','realign','update_timing','cancel'])
+    command_parser.add_argument('--checkpoint-id')
+    command_parser.add_argument('--target-version')
+    command_parser.add_argument('--payload',type=Path,help='命令参数JSON文件')
+    command_parser.add_argument('--session-id',default=DEFAULT_SESSION_ID)
+    migration_parser=subparsers.add_parser('migration-preview',help='只读预览旧项目迁移')
+    migration_parser.add_argument('manifest',type=Path)
+
+    realign_parser=subparsers.add_parser('production-realign',help='保留完整录音重新分析和对齐')
+    realign_parser.add_argument('manifest',type=Path)
+    realign_parser.add_argument('--session-id',default=DEFAULT_SESSION_ID)
 
     plan_parser = subparsers.add_parser("plan", help="从 JSON 清单构建项目计划")
     plan_parser.add_argument("manifest", type=Path)
@@ -316,6 +330,19 @@ def _configure_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = _configure_parser()
     args = parser.parse_args()
+
+    if args.command in {'production-command','migration-preview','production-realign'}:
+        from .production_control import command,status,migration_preview
+        plan=_build_plan_model_from_manifest(args.manifest)
+        if args.command=='migration-preview':result=migration_preview(plan)
+        else:
+            current=status(plan)
+            payload=json.loads(args.payload.read_text(encoding='utf-8-sig')) if getattr(args,'payload',None) else {}
+            result=command(plan,action='realign' if args.command=='production-realign' else args.action,session_id=args.session_id,
+                source_manifest=str(args.manifest),
+                checkpoint_id=args.checkpoint_id if getattr(args,'checkpoint_id',None) else current['checkpoint_id'],
+                target_version=args.target_version if getattr(args,'target_version',None) else current['target_version'],**payload)
+        print(json.dumps(result,ensure_ascii=False,indent=2));return
 
     if args.command in {'console','work-plan','rework-plan','production-status','samples','timeline-update'}:
         from .production_control import status, work_list, full_work_list, samples, save_timeline, rework_preview, sync_routes
@@ -562,9 +589,15 @@ def main() -> None:
         return
 
     if args.command == 'review-video':
-        plan = _build_plan_model_from_manifest(args.manifest)
-        print(json.dumps(export_review_video(plan,args.session_id),ensure_ascii=False,indent=2))
-        return
+        from .production_control import status,advance
+        plan=_build_plan_model_from_manifest(args.manifest)
+        current=status(plan)
+        if current.get('checkpoint')=='final' and current['status']=='waiting_for_human':
+            result=current['preview']
+        elif current.get('action')=='final' and current['status'] in {'ready','blocked'}:
+            result=advance(plan,args.session_id,str(args.manifest))['preview']
+        else:raise SystemExit('final_review_not_ready')
+        print(json.dumps(result,ensure_ascii=False,indent=2));return
 
     if args.command == "human-review":
         plan = _build_plan_model_from_manifest(args.manifest)

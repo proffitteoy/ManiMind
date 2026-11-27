@@ -53,7 +53,7 @@ def get_contract_schemas(roles: str | None = None) -> dict[str, Any]:
 def get_project_runtime(project_id: str) -> dict[str, Any]:
     layout = build_runtime_layout(project_id)
     project_dir = Path(layout.project_context_dir)
-    return {
+    result = {
         "project_id": project_id,
         "paths": {
             "project_dir": str(project_dir),
@@ -68,6 +68,19 @@ def get_project_runtime(project_id: str) -> dict[str, Any]:
         "execution_tasks": read_json_if_exists(project_dir / "execution-tasks.json"),
         "project_plan": read_json_if_exists(project_dir / "project-plan.json"),
     }
+
+    from fastapi import HTTPException
+    from .common import plan_for_project
+    from manimind.production_control import status
+    try:
+        production=status(plan_for_project(project_id))
+    except HTTPException as exc:
+        if exc.status_code!=404:raise
+    else:
+        result['production']=production
+        if production.get('task_results') is not None:
+            result['execution_tasks']={'execution_tasks':production['task_results'],'updated_at':production.get('updated_at')}
+    return result
 
 
 @router.get("/{project_id}/review-evidence")
