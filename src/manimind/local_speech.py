@@ -123,13 +123,13 @@ def synthesize(model_dir: Path, reference: Path, text_path: Path, output: Path, 
         raise ValueError('local_speech_text_empty')
     processor = AutoProcessor.from_pretrained(str(model_dir), local_files_only=True, trust_remote_code=False)
     model = AutoModelForTextToWaveform.from_pretrained(str(model_dir), local_files_only=True,
-        trust_remote_code=False, use_safetensors=True, dtype=torch.float32, attn_implementation='sdpa').eval()
+        trust_remote_code=False, use_safetensors=True, dtype=torch.float32, attn_implementation='eager').eval()
     conversation = [{'role':'0','content':[{'type':'text','text':text},
                                            {'type':'audio','url':str(reference.resolve())}]}]
     inputs = processor.apply_chat_template(conversation, return_dict=True, tokenize=True,
                                           add_generation_prompt=True).to('cpu', torch.float32)
-    limit = 16384
-    if inputs['input_ids'].shape[-1]+limit > model.config.text_config.max_position_embeddings:
+    limit = model.config.text_config.max_position_embeddings-inputs['input_ids'].shape[-1]
+    if limit<=0:
         raise ValueError('local_speech_context_limit_exceeded')
     print('Generating one complete take on CPU; no sentence splitting or local retries.', flush=True)
     with torch.inference_mode():
