@@ -15,6 +15,8 @@ description: 在 ManiMind 讲稿已确认、音轨锁定后设计分镜，选择
 4. 为每镜写初态和末态。下一镜继续使用相同对象、术语和类别色，避免连续清屏、重新开场或把旁白复制成卡片墙。
 5. 检查同屏标题、图形标签与来源是否能读完。长解释留在旁白，图形应实际承载所讲关系。
 
+正式全片分镜要求段落的实测采样范围完整；不要求已确认句级字幕。仅有完整 WAV 两端、段落映射缺失时，先交时间轴流程补测，不能把整片塞进一个 Manim/SVG 镜头来避开 HTML 的时长检查。所有媒介的单个视觉节拍最长45秒；长 Manim 连续镜头可保留，但必须按多个实测锚点安排具体动作。shots 的正文与音频范围须按顺序、不重不漏覆盖全文和原始 WAV。handoff_notes.blocking_issues 非空时，候选仍须修复，不能标成可制作。measured_audio_words 提供已绑定当前 WAV 的实际 ASR 词语及采样范围，供定位长段落内的动作；识别文本不取代已认可正文，也不是已确认字幕。
+
 ## 按当前配方输出
 
 - audio-visual-plan：正式 Graph 入口。返回 shots、storyboard_master、handoff_notes。每镜包含稳定 shot_id、text_spans=[{start_char,end_char}]（完整正文的 Unicode 半开区间）、start_sample/end_sample（原始完整 WAV 的半开采样区间）、renderer=html|manim|svg、title、reason、formula_refs、visual_beats、worker_instructions。可一段多镜、跨相邻段落；不回写讲稿，不把公式塞进段落。formula_refs 仅引用给定来源目录 ID。

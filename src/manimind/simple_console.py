@@ -155,6 +155,10 @@ def review_page(plan, current, *, audio_review_error=None):
     instruction = ('审核依据已失效。请回到终端提交音频修改意见，或输入“退出”；“继续”不会批准旧版本。'
                    if audio_review_error else '复查后回到终端：输入“继续”，或直接写修改意见。也可以退出，之后再继续。')
     body = [f'<h1>{esc(label)}</h1>', '<p>'+instruction+'</p>']
+    if checkpoint == 'storyboard':
+        for issue in current.get('issues',[]):
+            if isinstance(issue,dict) and issue.get('detail'):
+                body.append('<p><strong>'+esc(issue.get('message',''))+'</strong> '+esc(issue['detail'])+'</p>')
     def link(path, title):
         if path and Path(path).is_file():
             uri = esc(Path(path).resolve().as_uri())

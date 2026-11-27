@@ -238,7 +238,7 @@
       "width": 800,
       "height": 240,
       "color": "3",
-      "text": "# production_quality / audio_timeline / review_evidence\n\n完整录音先保存，ASR与声学疑点为提示\nSoundFile解码/librosa重采样 → Whisper数组接口\n缺时间保留WAV，独立重新对齐\n会话ASR报告经SHA/WAV/时间范围校验 → 分镜逐词采样输入\n可信范围继续预览，完整句级字幕后交付\n真实关键帧与独立图片审核不可跳过"
+      "text": "# production_quality / audio_timeline / review_evidence\n\n完整录音先保存，ASR与声学疑点为提示\nSoundFile解码/librosa重采样 → Whisper数组接口\n缺时间保留WAV，独立重新对齐；正式分镜先验段落覆盖\n会话ASR报告经SHA/WAV/时间范围校验 → 分镜逐词采样输入\n完整正文/WAV覆盖；各媒介节拍≤45秒；旧方案渲染前重验\n可信范围继续预览，完整句级字幕后交付\n真实关键帧与独立图片审核不可跳过"
     },
     {
       "id": "node-shared-design",

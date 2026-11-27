@@ -42,7 +42,7 @@ def spoken_record(plan, *, include_pending=False):
     return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
 
 
-def shot_view(plan, shots):
+def shot_view(plan, shots, *, require_complete=False):
     """Validate independent shots and derive the legacy worker input view.
 
     The view owns no prose. Text and audio are read through half-open ranges.
@@ -50,17 +50,19 @@ def shot_view(plan, shots):
     """
     from .models import ShotSpec
     from .production_control import _read
-    from .audio_timeline import measured_markers
+    from .audio_timeline import measured_markers, validate_timeline
     import re
     script = _read(plan, 'narration.script')
     text = script.get('full_narration') or ''.join(r['narration'] for r in script['script_outline'])
+    if require_complete:
+        validate_timeline(plan, script, require_confirmed=False)
     timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
     with wave.open(timing['complete_audio_path'], 'rb') as audio:
         count, rate = audio.getnframes(), audio.getframerate()
     markers = measured_markers(plan, script)
     formulas = _read(plan, 'formula.catalog').get('items', [])
     catalog = {f.get('id', 'formula-'+digest(f)[:16]):f['formula'] for f in formulas}
-    result, seen, previous = [], set(), 0
+    result, seen, previous, text_end = [], set(), 0, 0
     if not isinstance(shots, list) or not shots:
         raise ValueError('independent_shots_required')
     for row in shots:
@@ -75,6 +77,8 @@ def shot_view(plan, shots):
         seen.add(shot.shot_id)
         if shot.start_sample < previous:
             raise ValueError('shot_audio_ranges_overlap_or_unordered')
+        if require_complete and shot.start_sample != previous:
+            raise ValueError(f'shot_audio_coverage_gap:{previous}:{shot.start_sample}')
         if shot.start_sample not in markers or shot.end_sample not in markers:
             raise ValueError('shot_measured_audio_marker_required')
         previous = shot.end_sample
@@ -82,6 +86,11 @@ def shot_view(plan, shots):
             raise ValueError('unknown_shot_formula_reference')
         if any(a['end_char']>b['start_char'] for a,b in zip(shot.text_spans,shot.text_spans[1:])):
             raise ValueError('shot_text_ranges_overlap_or_unordered')
+        if require_complete:
+            for span in shot.text_spans:
+                if span['start_char'] != text_end:
+                    raise ValueError(f'shot_text_coverage_invalid:{text_end}:{span["start_char"]}')
+                text_end = span['end_char']
         duration = (shot.end_sample-shot.start_sample)/rate
         if shot.renderer=='html' and duration>45.001:
             raise ValueError('html_shot_duration_over_45:split_at_measured_markers')
@@ -111,6 +120,8 @@ def shot_view(plan, shots):
                     raise ValueError('shot_beat_measured_anchor_required')
                 beat.update(start_fraction=(start-shot.start_sample)/(shot.end_sample-shot.start_sample),
                             end_fraction=(stop-shot.start_sample)/(shot.end_sample-shot.start_sample))
+            if require_complete and duration*(beat['end_fraction']-beat['start_fraction'])>45.001:
+                raise ValueError('shot_visual_beat_duration_over_45:split_at_measured_markers:'+shot.shot_id)
         result.append({**row, 'segment_id':shot.shot_id, 'title':shot.title or shot.shot_id,
             'narration':''.join(text[s['start_char']:s['end_char']] for s in shot.text_spans),
             'formulas':[catalog[ref] for ref in shot.formula_refs], 'modality':shot.renderer,
@@ -122,6 +133,8 @@ def shot_view(plan, shots):
                 'wav_sha256':timing['complete_audio_sha256'], 'duration_seconds':duration,
                 'source_start_sample':shot.start_sample,'source_end_sample':shot.end_sample,
                 'sample_rate':rate,'sentences':[],'bookmarks':[]}})
+    if require_complete and (previous != count or text_end != len(text)):
+        raise ValueError(f'shot_full_coverage_required:text={text_end}/{len(text)},audio={previous}/{count}')
     return result
 
 

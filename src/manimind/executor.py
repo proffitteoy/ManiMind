@@ -564,7 +564,9 @@ def _load_plan_context(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     )
     if storyboard_payload.get('shots'):
         from .production_assets import shot_view
-        storyboard_payload['script_outline']=shot_view(plan,storyboard_payload['shots'])
+        storyboard_payload['script_outline']=shot_view(plan,storyboard_payload['shots'],require_complete=True)
+        if storyboard_payload.get('handoff_notes',{}).get('blocking_issues'):
+            raise ValueError('storyboard_blocking_issues:'+json.dumps(storyboard_payload['handoff_notes']['blocking_issues'],ensure_ascii=False))
     handoff_payload = _read_output_payload(
         plan, session_id, f"{plan.project_id}.session.handoff"
     ) or {}

@@ -408,17 +408,28 @@ def status(plan) -> dict:
     checkpoint_id = saved.config['configurable']['checkpoint_id'] if saved and saved.values else None
     next_action = state.get('action', 'facts')
     targets = state.get('targets', [])
+    storyboard_issue = None
     if state['status'] == 'waiting_for_human':
         next_action = state['next_action']
         if state.get('checkpoint') == 'storyboard' and not state.get('samples_verified'):
             next_action, targets = 'samples', _sample_targets(plan)
+            board = _read(plan,'storyboard.master')
+            if board.get('shots'):
+                from .production_assets import shot_view
+                try:
+                    shot_view(plan,board['shots'],require_complete=True)
+                    if board.get('handoff_notes',{}).get('blocking_issues'):
+                        raise ValueError('storyboard_blocking_issues:'+json.dumps(board['handoff_notes']['blocking_issues'],ensure_ascii=False))
+                except ValueError as exc:
+                    storyboard_issue = str(exc)
+                    next_action, targets = 'storyboard', []
     actions = ([] if state['status'] == 'running' else
                ['approve', 'return'] if state['status'] == 'waiting_for_human' else
                ['continue', 'return'] if state['status'] != 'complete' else ['continue', 'return'])
-    if state.get('audio_master'):
-        actions += ['realign', 'update_timing']
     if state.get('checkpoint')=='storyboard' and not state.get('samples_verified'):
         actions = ['continue','return']
+    if state.get('audio_master'):
+        actions += ['realign', 'update_timing']
     if state['status'] == 'running':
         actions = ['cancel'] if writer_active(plan) else ['continue','cancel','return']
     if state['status']=='complete':actions=['return']
@@ -440,7 +451,9 @@ def status(plan) -> dict:
             'updated_at':saved.created_at if saved else None,
             'current_versions':state.get('versions',{}),
             'current_shots':state.get('media_versions',{}),
-            'issues':state.get('warnings',[]) + ([state['failure']] if state.get('failure') else []),
+            'issues':state.get('warnings',[]) + ([state['failure']] if state.get('failure') else [])
+                     + ([{'message':'当前分镜未通过制作校验，继续时会重做；若缺实测时间，请先重新对齐。',
+                          'detail':storyboard_issue}] if storyboard_issue else []),
             'artifacts':state.get('preview',{}), 'links':links,
             'shots':_read(plan,'storyboard.master').get('shots',[]),
             'costs':ledger_summary(Path(plan.runtime_layout.project_context_dir)),
@@ -599,7 +612,9 @@ def _visual_plan(plan, session, cfg) -> None:
     from .swiss_production import validate_shot_plan
     script = _read(plan, 'narration.script')
     previous = _read(plan,'storyboard.master')
-    timeline = validate_timeline(plan,script,require_confirmed=False,allow_partial=True)
+    # Full-storyboard planning requires measured paragraph ranges, but does not
+    # require confirmed sentence subtitles or repeat the listening approval.
+    timeline = validate_timeline(plan,script,require_confirmed=False)
     text=script.get('full_narration') or ''.join(r['narration'] for r in script['script_outline'])
     catalog=_read(plan,'formula.catalog').get('items',[])
     formulas=[{**f,'id':f.get('id','formula-'+digest(f)[:16])} for f in catalog]
@@ -607,12 +622,16 @@ def _visual_plan(plan, session, cfg) -> None:
     markers=sorted(measured_markers(plan,script))
     recipe=PromptRecipe('audio-visual-plan','为已批准正文和完整录音规划独立镜头','镜头与媒介理由',
         '正文与录音只读。一个段落可多镜，一个镜头可跨相邻段落。公式从来源目录引用，不添加到段落。'
-        '镜头采样范围必须使用提供的实测标记；缺口显式保留，不估计时间。保留已有稳定shot_id，HTML镜头最长45秒。',
+        '镜头采样范围必须使用提供的实测标记；镜头按顺序完整且不重不漏覆盖正文和录音。'
+        '缺定位时报告阻断，不估计时间，也不通过切换媒介绕过。保留已有稳定shot_id，HTML镜头最长45秒；'
+        '所有媒介的单个视觉节拍最长45秒，长Manim镜头必须有多个实测锚点和具体动作。',
         'JSON包含shots数组、storyboard_master、handoff_notes。每镜包含shot_id、text_spans=[{start_char,end_char}]（Unicode半开区间）、'
         'start_sample、end_sample（完整WAV半开采样范围）、renderer=html|manim|svg、title、reason、formula_refs、visual_beats、worker_instructions。')
     def validate(value):
         try:
-            shot_view(plan,value.get('shots'))
+            shot_view(plan,value.get('shots'),require_complete=True)
+            if value.get('handoff_notes',{}).get('blocking_issues'):
+                raise ValueError('storyboard_blocking_issues:'+json.dumps(value['handoff_notes']['blocking_issues'],ensure_ascii=False))
         except (KeyError,TypeError,AttributeError) as exc:
             raise ValueError('independent_shot_contract_invalid:'+str(exc)) from exc
         return value
@@ -624,7 +643,7 @@ def _visual_plan(plan, session, cfg) -> None:
                  'previous_shots':previous.get('shots',[]),'research_summary':_read(plan,'research.summary')},
         prompt_cache=PromptSectionCache(),validate=validate)
     validate(reply)
-    outline=shot_view(plan,reply['shots'])
+    outline=shot_view(plan,reply['shots'],require_complete=True)
     choices=[{'segment_id':r['segment_id'],'renderer':r['modality'],
               'reason':r.get('reason') or '依据实测音轨和正文引用','object_continuity':r.get('object_continuity','')} for r in outline]
     master={**reply,'script_outline':outline,'media_choices':choices,
@@ -1083,7 +1102,8 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
         except RuntimeError as exc:
             if str(exc)!='project_execution_in_progress':raise
         return status(plan)
-    available=status(plan)['available_actions']
+    current=status(plan)
+    available=current['available_actions']
     with project_lock(plan):
         state=_check_command(plan,checkpoint_id,target_version)
         if action not in available:
@@ -1091,7 +1111,11 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
         state=graph.migrate(plan)
         if action=='continue':
             if state.get('checkpoint')=='storyboard' and state['status']=='waiting_for_human':
-                state.update(status='ready',action='samples',targets=_sample_targets(plan))
+                # Old accepted drafts must pass today's checks before rendering.
+                # Replan invalid drafts through the normal graph and harness.
+                replan=current['work_list']['action']=='storyboard'
+                state.update(status='ready',action='storyboard' if replan else 'samples',
+                             targets=[] if replan else _sample_targets(plan),samples_verified=False)
                 graph.update(plan,state)
             (Path(plan.runtime_layout.project_context_dir)/'stop-requested').unlink(missing_ok=True)
             graph.advance(plan,session_id,source_manifest)
