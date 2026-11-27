@@ -185,6 +185,48 @@ def test_timing_command_refreshes_only_the_human_interrupt(plan,monkeypatch):
     assert control.status(plan)['phase']=='storyboard'
 
 
+@pytest.mark.parametrize('fault',[None,'report_hash','wave_binding','backwards','nan','outside_session'])
+def test_asr_word_markers_are_measured_and_verified_without_subtitle_confirmation(plan,monkeypatch,fault):
+    from manimind.audio_timeline import measured_audio_words, measured_markers
+    prepare_audio(plan,monkeypatch)
+    root=Path(plan.runtime_layout.project_context_dir)
+    timing_path=root/'timing_manifest.json'
+    timing=json.loads(timing_path.read_text(encoding='utf-8'))
+    report={'wav_sha256':timing['complete_audio_sha256'],'transcript':{
+        'source':'asr','wav_sha256':timing['complete_audio_sha256'],
+        'words':[{'text':'实际','start_seconds':.12,'end_seconds':.31},
+                 {'text':'声音','start_seconds':.42,'end_seconds':.64}]}}
+    if fault=='wave_binding':report['transcript']['wav_sha256']='other WAV'
+    if fault=='backwards':report['transcript']['words'][1]['start_seconds']=.1
+    if fault=='nan':report['transcript']['words'][0]['end_seconds']=float('nan')
+    path=Path(plan.runtime_layout.session_context_root)/'asr-test/artifacts/review.json'
+    if fault=='outside_session':path=root/'untrusted-asr-report.json'
+    _write_json(path,report)
+    timing['audio_quality']['complete_take_review'].update(report_path=str(path),
+        report_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    _write_json(timing_path,timing)
+    if fault=='report_hash':path.write_bytes(path.read_bytes()+b' ')
+    if fault:
+        with pytest.raises(ValueError,match='complete_audio_asr_'):
+            measured_audio_words(plan)
+        return
+    with wave.open(timing['complete_audio_path'],'rb') as audio:rate=audio.getframerate()
+    assert measured_audio_words(plan)==[{'text':w['text'],'start_sample':round(w['start_seconds']*rate),
+        'end_sample':round(w['end_seconds']*rate)} for w in report['transcript']['words']]
+    marks=measured_markers(plan,control._read(plan,'narration.script'))
+    assert {round(t*rate) for t in (.12,.31,.42,.64)}<=marks
+    assert all(not s['confirmed'] for s in json.loads(timeline_path(plan).read_text())['segments'].values())
+    from manimind import executor
+    original=executor._call_json_role
+    def call(**kwargs):
+        if kwargs['recipe'].name=='audio-visual-plan':
+            assert kwargs['payload']['measured_audio_words']==measured_audio_words(plan)
+        return original(**kwargs)
+    monkeypatch.setattr('manimind.executor._call_json_role',call)
+    send(plan,'approve',listening_checks={'whole_recording':True})
+    assert send(plan,'continue')['checkpoint']=='storyboard'
+
+
 def test_end_to_end_failure_restart_single_shot_rework_alignment_and_delivery(plan,monkeypatch):
     current=prepare_audio(plan,monkeypatch)
     install_media_tools(monkeypatch)

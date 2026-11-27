@@ -603,7 +603,7 @@ def _visual_plan(plan, session, cfg) -> None:
     text=script.get('full_narration') or ''.join(r['narration'] for r in script['script_outline'])
     catalog=_read(plan,'formula.catalog').get('items',[])
     formulas=[{**f,'id':f.get('id','formula-'+digest(f)[:16])} for f in catalog]
-    from .audio_timeline import measured_markers
+    from .audio_timeline import measured_markers, measured_audio_words
     markers=sorted(measured_markers(plan,script))
     recipe=PromptRecipe('audio-visual-plan','为已批准正文和完整录音规划独立镜头','镜头与媒介理由',
         '正文与录音只读。一个段落可多镜，一个镜头可跨相邻段落。公式从来源目录引用，不添加到段落。'
@@ -620,6 +620,7 @@ def _visual_plan(plan, session, cfg) -> None:
         stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=recipe,
         payload={'full_text':text,'blocks':script['script_outline'],'formula_catalog':formulas,
                  'audio_timeline':timeline,'measured_sample_markers':markers,
+                 'measured_audio_words':measured_audio_words(plan),
                  'previous_shots':previous.get('shots',[]),'research_summary':_read(plan,'research.summary')},
         prompt_cache=PromptSectionCache(),validate=validate)
     validate(reply)

@@ -285,8 +285,45 @@ def update_timeline(plan, script: dict, segment_id: str, *, sentences: list, boo
     return timeline
 
 
+def measured_audio_words(plan) -> list[dict]:
+    """Read independent ASR anchors bound to this WAV and its saved report."""
+    timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
+    reference = timing.get('audio_quality',{}).get('complete_take_review',{})
+    if not reference.get('report_path'):
+        return []
+    path = Path(reference['report_path']).resolve()
+    if (not path.is_relative_to(Path(plan.runtime_layout.session_context_root).resolve())
+            or hashlib.sha256(path.read_bytes()).hexdigest()!=reference.get('report_sha256')):
+        raise ValueError('complete_audio_asr_report_changed')
+    report = json.loads(path.read_text(encoding='utf-8'))
+    transcript = report.get('transcript')
+    if transcript is None:
+        return []
+    master = Path(timing['complete_audio_path'])
+    sha = hashlib.sha256(master.read_bytes()).hexdigest()
+    if (sha!=timing['complete_audio_sha256'] or report.get('wav_sha256')!=sha
+            or transcript.get('wav_sha256')!=sha or transcript.get('source')!='asr'):
+        raise ValueError('complete_audio_asr_binding_mismatch')
+    with wave.open(str(master),'rb') as audio:
+        count,rate = audio.getnframes(),audio.getframerate()
+    words = transcript.get('words')
+    if not isinstance(words,list) or not words:
+        raise ValueError('complete_audio_asr_words_required')
+    result,previous = [],0
+    for word in words:
+        if not isinstance(word,dict):raise ValueError('complete_audio_asr_time_invalid')
+        start,end = word.get('start_seconds'),word.get('end_seconds')
+        if (not isinstance(word.get('text'),str) or not word['text'].strip()
+                or any(type(t) not in (int,float) or not math.isfinite(t) for t in (start,end))
+                or start<0 or start<previous-1/rate or end<=start or end>count/rate):
+            raise ValueError('complete_audio_asr_time_invalid')
+        result.append({'text':word['text'],'start_sample':round(start*rate),'end_sample':round(end*rate)})
+        previous=end
+    return result
+
+
 def measured_markers(plan, script: dict) -> set[int]:
-    """Absolute master samples; paragraph bounds and explicitly confirmed cues."""
+    """Master samples from paragraph ranges, verified ASR and confirmed cues."""
     timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
     with wave.open(timing['complete_audio_path'], 'rb') as audio:
         count, rate = audio.getnframes(), audio.getframerate()
@@ -314,6 +351,8 @@ def measured_markers(plan, script: dict) -> set[int]:
         markers.update((origin, span.get('source_end_sample', origin+span['sample_count'])))
         if span.get('confirmed'):
             markers.update(origin+round(t*rate) for t in cut_times(span))
+    for word in measured_audio_words(plan):
+        markers.update((word['start_sample'],word['end_sample']))
     return markers
 
 
