@@ -10,7 +10,7 @@ const API_BASE =
   process.env.MANIMIND_API_BASE_URL ??
   'http://127.0.0.1:8000';
 
-const PROJECT_ID = 'max-function-review-demo';
+const PROJECT_ID = process.env.NEXT_PUBLIC_MANIMIND_PROJECT_ID || 'max-function-review-demo';
 const SESSION_ID = 'manual-session';
 const MANIFEST_PATH = 'configs/max-function-review-demo.json';
 
@@ -75,8 +75,8 @@ export default async function ReviewPage() {
     fetchJson<{ payload: ReviewReturnPayload | null }>(
       `${API_BASE}/api/projects/${PROJECT_ID}/review-return?session_id=${SESSION_ID}`
     ),
-    fetchJson<{ state?: { current_stage?: string } | null }>(
-      `${API_BASE}/api/projects/${PROJECT_ID}/runtime`
+    fetchJson<{ phase: string; available_actions: string[] }>(
+      `${API_BASE}/api/projects/${PROJECT_ID}/production`
     ),
     fetchJson<ContractResponse>(
       `${API_BASE}/api/projects/contracts?roles=planner,coordinator,reviewer`
@@ -88,8 +88,8 @@ export default async function ReviewPage() {
   const checkpoints = evidence?.checkpoints ?? [];
   const renderItems = evidence?.render_evidence ?? [];
   const latestReturn = returnResp?.payload;
-  const currentStage = runtimeResp?.state?.current_stage ?? 'unknown';
-  const isReviewStage = currentStage === 'review';
+  const currentStage = runtimeResp?.phase ?? 'unknown';
+  const isReviewStage = runtimeResp?.available_actions?.includes('approve') ?? false;
   const contracts = contractResp?.contracts ?? {};
   const reviewerRequired = contracts.reviewer?.required ?? [];
   const plannerRequired = contracts.planner?.required ?? [];
@@ -156,7 +156,7 @@ export default async function ReviewPage() {
         </Panel>
       )}
 
-      <ReviewActions apiBaseUrl={API_BASE} manifestPath={MANIFEST_PATH} sessionId={SESSION_ID} />
+      <ReviewActions apiBaseUrl={API_BASE} projectId={PROJECT_ID} sessionId={SESSION_ID} />
     </>
   );
 }

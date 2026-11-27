@@ -41,3 +41,7 @@ npm run dev
 可通过 query 覆盖，例如：
 
 `/live?project_id=stage1-golden-path&session_id=manual-session&manifest_path=configs/stage1-golden-path.example.json`
+
+## 制作状态
+
+Web 读取 GET /api/projects/{id}/production，并仅展示 available_actions 返回的操作。命令携带 checkpoint_id 和 target_version，过期409后重新读取。NEXT_PUBLIC_MANIMIND_PROJECT_ID 统一选择概览、执行、审核、输入和产物页的项目，默认 max-function-review-demo。完整试听整体确认；集中实测时间导入不撤销录音批准。

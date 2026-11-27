@@ -1,19 +1,20 @@
 'use client';
 
+import { ReviewActions } from '../review/review-actions';
 import { useEffect, useRef, useState } from 'react';
 import { Activity, CheckCircle2, Clock3, Play, Square, Zap } from 'lucide-react';
 
 const API_BASE = process.env.NEXT_PUBLIC_MANIMIND_API_BASE_URL || 'http://127.0.0.1:8000';
-const PROJECT_ID = 'cauchy-backward-induction-real';
+const PROJECT_ID = process.env.NEXT_PUBLIC_MANIMIND_PROJECT_ID || 'max-function-review-demo';
 
 const STAGES = [
-  { key: 'ingest', label: '素材导入' },
-  { key: 'summarize', label: '内容摘要' },
-  { key: 'plan', label: '计划生成' },
-  { key: 'dispatch', label: '任务分发' },
-  { key: 'review', label: '审核关卡' },
-  { key: 'post_produce', label: '后期制作' },
-  { key: 'package', label: '打包交付' },
+  { key: 'research', label: '资料研究' },
+  { key: 'script', label: '讲稿审核' },
+  { key: 'audio', label: '完整试听' },
+  { key: 'storyboard', label: '分镜样片' },
+  { key: 'render', label: '分批渲染' },
+  { key: 'final', label: '最终审核' },
+  { key: 'delivery', label: '打包交付' },
 ];
 
 type EventItem = {
@@ -35,11 +36,11 @@ export default function ExecutionPage() {
 
   async function pollStatus() {
     try {
-      const res = await fetch(`${API_BASE}/api/projects/${PROJECT_ID}/runtime`);
+      const res = await fetch(`${API_BASE}/api/projects/${PROJECT_ID}/production`);
       if (res.ok) {
         const data = await res.json();
-        setCurrentStage(data.state?.current_stage || 'prestart');
-        setTasks(data.execution_tasks || []);
+        setCurrentStage(data.phase || 'prestart');
+        setTasks(data.task_results || []);
       }
       const evRes = await fetch(
         `${API_BASE}/api/projects/${PROJECT_ID}/events?limit=50`
@@ -63,30 +64,6 @@ export default function ExecutionPage() {
     eventsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [events]);
 
-  async function startExecution() {
-    setRunning(true);
-    setError('');
-    try {
-      const res = await fetch(`${API_BASE}/api/projects/run-to-review`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          manifest_path: `configs/${PROJECT_ID}.json`,
-          session_id: `session-${Date.now()}`,
-        }),
-      });
-      if (!res.ok) {
-        const data = await res.json();
-        setError(data.detail || 'execution failed');
-      }
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setRunning(false);
-      pollStatus();
-    }
-  }
-
   const completed = tasks.filter((t) => t.status === 'completed').length;
   const total = tasks.length || 1;
   const progress = Math.round((completed / total) * 100);
@@ -100,25 +77,11 @@ export default function ExecutionPage() {
           <h1 className="text-2xl font-bold text-white">执行控制</h1>
           <p className="mt-1 text-sm text-slate-400">启动 pipeline 并监控执行进度</p>
         </div>
-        <button
-          onClick={startExecution}
-          disabled={running}
-          className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg transition hover:from-indigo-500 hover:to-purple-500 disabled:opacity-50"
-        >
-          {running ? (
-            <>
-              <Square className="h-4 w-4" />
-              执行中...
-            </>
-          ) : (
-            <>
-              <Play className="h-4 w-4" />
-              启动 Run-to-Review
-            </>
-          )}
-        </button>
+
       </div>
 
+
+      <ReviewActions apiBaseUrl={API_BASE} projectId={PROJECT_ID} sessionId='web-production' />
       {error && (
         <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
           {error}
