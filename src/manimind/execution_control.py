@@ -1,4 +1,4 @@
-"""Durable request admission, shared attempt limits and exact-response reuse.
+"""Durable request accounting, explicit policies and exact-response reuse.
 
 The project ledger is authoritative across threads, processes and sessions.  A
 successful HTTP response is stored before parsing; an interrupted send remains
@@ -118,18 +118,17 @@ class RequestBlocked(RuntimeError):
 
 _task: ContextVar[dict | None] = ContextVar('request_task', default=None)
 
-# Input limits are UTF-8 bytes, deliberately not presented as measured tokens.
-# Output includes reasoning AND the answer. DeepSeek's documented thinking
-# default is 64K; 8K can be exhausted before any JSON answer is produced.
+# Input/image sizes guide batching and lossless packing, not default admission.
+# Output length belongs to the provider unless the project explicitly sets it.
 PROFILES = {
-    'research': dict(input_bytes=300_000, output_tokens=65536, images=0, effort='low'),
-    'script': dict(input_bytes=240_000, output_tokens=32768, images=0, effort='low'),
-    'text_audit': dict(input_bytes=200_000, output_tokens=65536, images=0, effort='high'),
-    'audit': dict(input_bytes=200_000, output_tokens=65536, images=8, effort='high'),
-    'visual_audit': dict(input_bytes=160_000, output_tokens=16384, images=8, effort='low'),
-    'html': dict(input_bytes=100_000, output_tokens=16384, images=0, effort='low'),
-    'manim': dict(input_bytes=120_000, output_tokens=32768, images=0, effort='low'),
-    'svg': dict(input_bytes=100_000, output_tokens=16384, images=0, effort='low'),
+    'research': dict(input_bytes=300_000, output_tokens=None, images=0, effort='low'),
+    'script': dict(input_bytes=240_000, output_tokens=None, images=0, effort='low'),
+    'text_audit': dict(input_bytes=200_000, output_tokens=None, images=0, effort='high'),
+    'audit': dict(input_bytes=200_000, output_tokens=None, images=8, effort='high'),
+    'visual_audit': dict(input_bytes=160_000, output_tokens=None, images=8, effort='low'),
+    'html': dict(input_bytes=100_000, output_tokens=None, images=0, effort='low'),
+    'manim': dict(input_bytes=120_000, output_tokens=None, images=0, effort='low'),
+    'svg': dict(input_bytes=100_000, output_tokens=None, images=0, effort='low'),
     'tts': dict(input_bytes=30_000, output_tokens=0, images=0, effort=None),
 }
 
@@ -137,6 +136,16 @@ PROFILES = {
 def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
                                     separators=(',', ':')).encode()).hexdigest()
+
+
+def work_input_sha256(name: str) -> str | None:
+    """Hash frozen file inputs or the explicitly named local speech settings."""
+    if name == 'local_speech_configuration':
+        return digest({key:os.environ.get(key) for key in (
+            'MANIMIND_LOCAL_SPEECH_PYTHON','MANIMIND_LOCAL_TTS_MODEL_DIR','MANIMIND_LOCAL_ASR_MODEL_DIR',
+            'MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO','MANIMIND_AUDIO_TRANSCRIPT_COMMAND','MANIMIND_LOCAL_SPEECH_TIMEOUT')})
+    path = Path(name)
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
 
 def now() -> str:
@@ -147,9 +156,25 @@ def current_task() -> dict | None:
     return _task.get()
 
 
+def repair_limit(plan=None) -> int:
+    """Corrections per invocation; explicit project send and cost limits still apply."""
+    scope = current_task()
+    if scope is not None and (plan is None or scope['root'] == Path(plan.runtime_layout.project_context_dir)):
+        policy = scope['policy']
+    elif plan is not None:
+        path = Path(plan.runtime_layout.project_context_dir)/'execution-policy.json'
+        policy = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+    else:
+        policy = {}
+    limit = policy.get('max_repair_rounds', 3)
+    if type(limit) is not int or limit < 0:
+        raise RequestBlocked('invalid_repair_limit')
+    return limit
+
+
 def _revision(plan) -> Any:
-    path = Path(plan.runtime_layout.project_context_dir) / 'production-control.json'
-    state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    from .production_control import load_control
+    state = load_control(plan)
     return state.get('revisions', {})
 
 
@@ -162,7 +187,7 @@ def controlled_role(function):
         stage = kwargs['stage'].value
         recipe = kwargs.get('recipe') or args[0].recipe
         payload = kwargs.get('payload', {})
-        if not kwargs.get('role_id') and not (Path(plan.runtime_layout.project_context_dir)/'production-control.json').exists():
+        if not kwargs.get('role_id') and plan.production_context is None:
             raise RequestBlocked('role_execution_requires_frozen_production_work')
         phase = 'final' if payload.get('mathematical_audit') and payload.get('baseline') else 'initial'
         paths = plan.source_bundle.source_paths()
@@ -243,7 +268,28 @@ def controlled_worker(function):
         with request_task(plan, kwargs['session_id'], task_id=task.id, stage='dispatch',
                           profile=task.owner_role.removesuffix('_worker'), target=target,
                           dependencies=deps, recipe='render'):
-            return function(*args, **kwargs)
+            from .runtime_store import _write_json, _append_jsonl
+            from .worker_adapters import WorkerRunResult
+            from .production_control import _visual_bindings
+            from .production_quality import require_media_quality
+            dependency=digest({'inputs':deps,'rules':_visual_bindings(),
+                'adapter':hashlib.sha256(Path(__file__).with_name('worker_adapters.py').read_bytes()).hexdigest()})
+            cache=root/'tool-results'/task.id/(dependency+'.json')
+            if cache.is_file():
+                record=json.loads(cache.read_text(encoding='utf-8'))
+                if all(Path(p).is_file() and hashlib.sha256(Path(p).read_bytes()).hexdigest()==sha
+                       for p,sha in record['bindings'].items()):
+                    require_media_quality([{'segment_id':segment.id,'artifact_files':record['artifact_files'],
+                                            'metadata':record['metadata']}])
+                    _append_jsonl(Path(plan.runtime_layout.session_context_root)/kwargs['session_id']/'reuse-events.jsonl',
+                                  {'kind':'tool_result','task_id':task.id,'dependency':dependency,'at':now()})
+                    return WorkerRunResult(task.owner_role,segment.id,record['summary'],record['artifact_files'],
+                                           {**record['metadata'],'tool_cache_hit':True})
+            result=function(*args, **kwargs)
+            require_media_quality([{'segment_id':segment.id,'artifact_files':result.artifact_files,'metadata':result.metadata}])
+            _write_json(cache,{'summary':result.summary,'artifact_files':result.artifact_files,'metadata':result.metadata,
+                'bindings':{p:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in result.artifact_files}})
+            return result
     return call
 
 
@@ -266,11 +312,16 @@ def request_task(plan, session_id: str, *, task_id: str, stage: str,
     resources = {**PROFILES[profile], **policy.get('profiles', {}).get(profile, {})}
     for key,minimum in [('input_bytes',1),('output_tokens',0),('images',0)]:
         value=resources.get(key)
+        if key=='output_tokens' and value is None:
+            continue
         if isinstance(value,bool) or not isinstance(value,int) or value<minimum:
             raise RequestBlocked('invalid_execution_resource:'+key)
-    control_path = root / 'production-control.json'
-    if control_path.exists():
-        control = json.loads(control_path.read_text(encoding='utf-8'))
+    from .production_graph import database_path
+    if getattr(plan,'production_context',None) is not None or database_path(plan).exists():
+        if getattr(plan,'production_context',None) is None:
+            raise RequestBlocked('production_work_not_running')
+        from .production_control import load_control
+        control = load_control(plan)
         work = control.get('active_work')
         if not work:
             raise RequestBlocked('production_work_not_running')
@@ -284,8 +335,7 @@ def request_task(plan, session_id: str, *, task_id: str, stage: str,
             if matched.get('resources') != resources:
                 raise RequestBlocked('execution_policy_changed_during_work')
             for name,sha in work.get('bindings',{}).items():
-                path=Path(name)
-                if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=sha:
+                if work_input_sha256(name)!=sha:
                     raise RequestBlocked('work_inputs_changed:'+name)
         else:
             matched = None
@@ -296,11 +346,21 @@ def request_task(plan, session_id: str, *, task_id: str, stage: str,
           else 'lead' if task_id=='summarize.research' else 'explorer' if profile=='research' else 'coordinator')
     prompt_paths=[repo/'src/manimind/prompt_system.py',repo/f'resources/prompts/roles/{role}.md',
                   *list((repo/'resources/prompts/shared').glob('*.md'))]
+    from .prompt_system import RECIPE_SKILLS
+    skill_names = RECIPE_SKILLS.get(recipe.split(':')[0], ())
+    if recipe == 'render':
+        skill_names = {'html_worker':('html-animation',), 'manim_worker':('manim',),
+                       'svg_worker':('svg-animation',)}.get(role, ())
+    elif recipe.startswith('spoken-reading'):
+        skill_names = ('speech-production',)
+    for name in skill_names:
+        prompt_paths.extend((repo/'resources/skills'/name).rglob('*.md'))
     version=digest({str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in prompt_paths if p.is_file()})
     identity = {'task_id': task_id, 'stage': stage, 'target': target, 'prompt_version':version,
                 'recipe': recipe, 'dependencies': digest(dependencies)}
     token = _task.set({'root': root, 'session_id': session_id, 'identity': identity,
                        'profile': resources, 'policy': policy, 'plan': plan,
+                       'explicit_limits':policy.get('profiles',{}).get(profile,{}),
                        'work':work, 'allowance':matched})
     try:
         yield
@@ -385,6 +445,12 @@ def request_reservation(limits: dict, text_bytes: int, image_count: int, price: 
 
 
 def _valid_policy(policy: dict) -> None:
+    repair_rounds = policy.get('max_repair_rounds', 3)
+    if type(repair_rounds) is not int or repair_rounds < 0:
+        raise RequestBlocked('invalid_repair_limit')
+    send_limit=policy.get('max_sends_per_operation')
+    if send_limit is not None and (type(send_limit) is not int or send_limit<1):
+        raise RequestBlocked('invalid_operation_send_limit')
     budget = policy.get('budget')
     if budget is not None and (not isinstance(budget,dict) or isinstance(budget.get('amount'),bool)
                    or not isinstance(budget.get('amount'), (int, float))
@@ -465,6 +531,15 @@ def execute_request(*, payload: dict, route: str, endpoint: str,
     raise AssertionError('unreachable')
 
 
+def reject_cached_response(metadata: dict) -> None:
+    """Keep failed repair usage, without replaying it as a completed response."""
+    scope=current_task()
+    if scope is None or not metadata.get('attempt_id'):
+        return
+    with _connect(scope['root']) as db:
+        db.execute("UPDATE attempts SET status='invalid' WHERE id=? AND status='succeeded'",(metadata['attempt_id'],))
+
+
 def response_truncated(response: dict) -> bool:
     return response.get('status') == 'incomplete' or any(
         isinstance(c,dict) and c.get('finish_reason') == 'length'
@@ -493,7 +568,9 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
     encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'),allow_nan=False)
     size=request_size(payload)
     text_bytes,image_count=size['input_bytes'],size['images']
-    if text_bytes > limits['input_bytes'] or image_count > limits['images'] or size['wire_bytes'] > 8 * 1024 * 1024:
+    explicit=scope.get('explicit_limits',{})
+    if ((explicit.get('input_bytes') is not None and text_bytes>explicit['input_bytes'])
+            or (explicit.get('images') is not None and image_count>explicit['images'])):
         exc=RequestBlocked('request_resource_limit')
         exc.metadata={'input_bytes':text_bytes,'input_limit':limits['input_bytes'],
                       'images':image_count,'image_limit':limits['images'],'sent':False}
@@ -515,10 +592,9 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
     db = _connect(scope['root'])
     try:
         db.execute('BEGIN IMMEDIATE')
-        cached = db.execute("SELECT * FROM attempts WHERE operation_id=? AND request_hash=? AND status IN ('succeeded','truncated') ORDER BY id DESC LIMIT 1",
+        cached = db.execute("SELECT * FROM attempts WHERE operation_id=? AND request_hash=? AND status='succeeded' ORDER BY id DESC LIMIT 1",
                             (operation, request_hash)).fetchone()
         if cached:
-            db.commit()
             result = json.loads(cached['response'])
             if 'cache_path' in result:
                 path=Path(result['cache_path'])
@@ -527,30 +603,49 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                 result=json.loads(path.read_text(encoding='utf-8'))
             metadata = {**json.loads(cached['metadata']), 'cache_hit': True, 'new_sends': 0}
             if response_truncated(result):
-                # Also recognize responses written by older versions as HTTP
-                # successes. Keep usage/cost and stop before another purchase.
+                # Legacy rows may call a truncated response successful. Keep
+                # the usage, but let an explicit new run request a complete one.
                 db.execute("UPDATE attempts SET status='truncated' WHERE id=?",(cached['id'],))
-                error = RequestBlocked('request_output_truncated_requires_changed_contract')
-                error.metadata = {**metadata,'truncated':True}
-                raise error
-            result['_control'] = metadata
-            return result
+            else:
+                db.commit()
+                result['_control'] = metadata
+                return result
         if scope.get('work'):
             work_id = scope['work']['work_id']
             slot = digest(scope['allowance'])
-            assigned = db.execute('SELECT 1 FROM work_operations WHERE work_id=? AND slot=? AND operation_id=?',
-                                  (work_id,slot,operation)).fetchone()
-            used = db.execute('SELECT count(*) FROM work_operations WHERE work_id=? AND slot=?',(work_id,slot)).fetchone()[0]
-            if not assigned and used >= scope['allowance']['max_operations']:
-                raise RequestBlocked('work_operation_limit')
             db.execute('INSERT OR IGNORE INTO work_operations VALUES (?,?,?)',(work_id,slot,operation))
         if db.execute("SELECT 1 FROM attempts WHERE operation_id=? AND status IN ('sent','unknown')", (operation,)).fetchone():
             raise RequestBlocked('request_result_unknown_or_in_flight')
+        # A changed prompt, migrated shot ID or dependency digest must not buy
+        # a second request while an earlier send in this scope is unresolved.
+        pending = db.execute("SELECT o.identity FROM attempts a JOIN operations o ON o.id=a.operation_id WHERE a.status IN ('sent','unknown')").fetchall()
+        for row in pending:
+            prior = json.loads(row['identity'])
+            current = scope['identity']
+            if prior.get('stage') != current['stage']:
+                continue
+            same = prior.get('task_id') == current['task_id']
+            if prior.get('recipe')==current.get('recipe')=='speech':
+                same=True  # Legacy paragraph sends overlap the new full take.
+            if current['stage'] == 'dispatch':
+                from .production_assets import resolve_shots
+                try:
+                    mapped = resolve_shots(scope['plan'],prior.get('target') or None)
+                    same = current['target'] in mapped
+                except (ValueError,KeyError):
+                    try:
+                        parent=prior.get('task_id','').removeprefix('render.').rsplit('.',1)[0]
+                        same=current['target'] in resolve_shots(scope['plan'],parent)
+                    except (ValueError,KeyError):
+                        same = True  # The old scope cannot be proved disjoint.
+            if same:
+                raise RequestBlocked('request_result_unknown_in_prior_scope')
         db.execute('INSERT OR IGNORE INTO operations(id,identity) VALUES (?,?)',
                    (operation, json.dumps(scope['identity'], ensure_ascii=False)))
         count = db.execute('SELECT sends FROM operations WHERE id=?', (operation,)).fetchone()['sends']
-        if count >= 2:
-            raise RequestBlocked('operation_send_limit:2')
+        send_limit=policy.get('max_sends_per_operation')
+        if send_limit is not None and count>=send_limit:
+            raise RequestBlocked('operation_send_limit:'+str(send_limit))
         if budget:
             historical=legacy_trace_index(scope['root'],project_id=getattr(scope['plan'],'project_id',None),
                                           session_root=Path(scope['plan'].runtime_layout.session_context_root))
@@ -567,9 +662,11 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             if committed + reserve > budget['amount'] + 1e-12:
                 raise RequestBlocked('project_budget_exceeded')
         stamp = now()
+        # Legacy schema requires an integer; zero means no output reservation.
+        # Metadata retains None, and an unbounded monetary reservation is None.
         attempt_id = db.execute('''INSERT INTO attempts(operation_id,request_hash,session_id,status,reservation,
           reserved_input,reserved_output,currency,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)''',
-          (operation, request_hash, scope['session_id'], 'sent', reserve, input_bound, limits['output_tokens'],
+          (operation, request_hash, scope['session_id'], 'sent', reserve, input_bound, limits['output_tokens'] or 0,
            (price or {}).get('currency'), stamp, stamp)).lastrowid
         db.execute('UPDATE operations SET sends=sends+1 WHERE id=?', (operation,))
         db.commit()
@@ -599,7 +696,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                 'image_count': image_count, 'reserved_output': limits['output_tokens']}
         from .runtime_store import _write_json
         cache_root=scope['root'].parent.parent/'cache/request-responses'/digest(str(scope['root'].resolve()))[:16]
-        cache_path=cache_root/f'{digest([operation,request_hash])}.json'
+        cache_path=cache_root/f'{attempt_id}-{digest([operation,request_hash])}.json'
         _write_json(cache_path,response)
         pointer={'cache_path':str(cache_path),'sha256':hashlib.sha256(cache_path.read_bytes()).hexdigest()}
         truncated = response_truncated(response)
@@ -610,9 +707,10 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
         _log_attempt(scope, meta)
         if scope.get('work'):
             for name,sha in scope['work'].get('bindings',{}).items():
-                path=Path(name)
-                if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=sha:
-                    raise RequestBlocked('inputs_changed_during_request:'+name)
+                if work_input_sha256(name)!=sha:
+                    exc=RequestBlocked('inputs_changed_during_request:'+name)
+                    exc.metadata=meta
+                    raise exc
         return {**response, '_control': meta}
     finally:
         if db.in_transaction:

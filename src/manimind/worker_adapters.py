@@ -22,7 +22,6 @@ from .prompt_system import (
     build_prompt_bundle,
     html_worker_recipe,
     manim_generate_recipe,
-    manim_repair_recipe,
     svg_worker_recipe,
     visual_reference_context,
 )
@@ -364,14 +363,43 @@ class HtmlWorkerAdapter:
         )
         cfg = load_llm_runtime_config()
         t0 = time.perf_counter()
+        artifact_files = [str(html_path)] + [str(p) for p in sorted((out_dir/'fonts').iterdir()) if p.is_file()]
+        video_path = out_dir / 'scene.mp4'
+        slots_path = out_dir / 'slots.json'
+        browser_report = video_path.with_suffix('.render.json')
+        checked = {}
+        def validate_html(html_text):
+            attempt = checked.get('attempts',0)+1
+            checked['attempts'] = attempt
+            (out_dir/f'attempt-{attempt}.reply.txt').write_text(html_text,encoding='utf-8')
+            try:
+                slots = json.loads(_strip_markdown_fences(html_text))
+                slots_path.write_text(json.dumps(slots,ensure_ascii=False,indent=2),encoding='utf-8')
+                html_path.write_text(compose_shot(slots,shot),encoding='utf-8')
+                render_html_to_video(out_dir,video_path)
+                quality = inspect_video(video_path,key_times=[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS])
+                browser = json.loads(browser_report.read_text(encoding='utf-8'))
+                if browser.get('errors') != [] or browser.get('chart_area_fraction',0) < .55:
+                    raise WorkerExecutionError('swiss_browser_or_chart_area_failed:'+json.dumps(browser,ensure_ascii=False))
+            except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
+                from .failure import failure_feedback
+                feedback = failure_feedback(exc)
+                report = video_path.with_suffix('.visual-quality.json')
+                if report.is_file():
+                    feedback['actual_frame_checks'] = json.loads(report.read_text(encoding='utf-8')).get('issues',[])
+                (out_dir/f'attempt-{attempt}.failure.json').write_text(json.dumps(feedback,ensure_ascii=False),encoding='utf-8')
+                raise WorkerExecutionError('html_render_or_visual_quality_failed:'+json.dumps(feedback,ensure_ascii=False)) from exc
+            checked['quality'] = quality
+            return html_text
         try:
             html_text, meta = generate_text_for_role(
                 cfg=cfg,
                 role_id=task.owner_role,
                 instructions=bundle.system_prompt,
                 prompt=bundle.user_prompt,
+                validate=validate_html,
             )
-        except LLMRequestError as exc:
+        except (LLMRequestError,WorkerExecutionError) as exc:
             persist_llm_trace(
                 plan=plan,
                 session_id=session_id,
@@ -393,7 +421,7 @@ class HtmlWorkerAdapter:
                     duration_ms=int((time.perf_counter() - t0) * 1000),
                     token_usage=exc.metadata.get('usage'),
                     request_metrics=exc.metadata,
-                    retry_count=0,
+                    retry_count=int(exc.metadata.get('correction_rounds',0)),
                     failure_reason=f"worker_output_invalid:{exc}",
                 ),
             )
@@ -420,38 +448,13 @@ class HtmlWorkerAdapter:
                 duration_ms=int((time.perf_counter() - t0) * 1000),
                 token_usage=meta.get('token_usage'),
                 request_metrics=meta.get('request'),
-                retry_count=0,
+                retry_count=int(meta.get('correction_rounds',0)),
                 failure_reason=None,
             ),
         )
 
-        artifact_files = [str(html_path)] + [str(p) for p in sorted((out_dir/'fonts').iterdir()) if p.is_file()]
-        video_path = out_dir / "scene.mp4"
-        attempt = 2 if shared_context.get('_html_repair') is not None else 1
-        (out_dir/f'attempt-{attempt}.reply.txt').write_text(html_text, encoding='utf-8')
-        try:
-            slots = json.loads(_strip_markdown_fences(html_text))
-            slots_path = out_dir/'slots.json'
-            slots_path.write_text(json.dumps(slots, ensure_ascii=False, indent=2), encoding='utf-8')
-            html_path.write_text(compose_shot(slots, shot), encoding='utf-8')
-            render_html_to_video(out_dir, video_path)
-            artifact_files.append(str(video_path))
-            visual_quality = inspect_video(video_path, key_times=[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS])
-            browser_report = video_path.with_suffix('.render.json')
-            browser = json.loads(browser_report.read_text(encoding='utf-8'))
-            if browser.get('errors') != [] or browser.get('chart_area_fraction',0) < .55:
-                raise WorkerExecutionError('swiss_browser_or_chart_area_failed')
-        except (RuntimeError, subprocess.SubprocessError, ValueError, FileNotFoundError) as exc:
-            (out_dir/f'attempt-{attempt}.failure.json').write_text(json.dumps({'failure':str(exc)}, ensure_ascii=False), encoding='utf-8')
-            if shared_context.get('_html_repair') is not None:
-                raise WorkerExecutionError(f"html_render_or_visual_quality_failed:{exc}") from exc
-            feedback = {'previous_slots':html_text,'failure':str(exc),
-                'instruction':'依据实际失败修复JSON插槽。保持旁白、时长、图形含义及固定母版；减少同屏文字，遵守cue/tws契约。'}
-            report = video_path.with_suffix('.visual-quality.json')
-            if report.is_file():
-                feedback['actual_frame_checks'] = json.loads(report.read_text(encoding='utf-8')).get('issues',[])
-            return self.render(plan=plan,segment=segment,task=task,session_id=session_id,
-                shared_context={**shared_context,'_html_repair':feedback},prompt_cache=prompt_cache)
+        attempt, visual_quality = checked['attempts'], checked['quality']
+        artifact_files.append(str(video_path))
         artifact_files.extend(_quality_files(visual_quality))
         artifact_files.extend([str(slots_path),str(browser_report)])
         shot_record = {'shot_id':shot['shot_id'], 'html_path':str(html_path.resolve()),
@@ -476,7 +479,7 @@ class HtmlWorkerAdapter:
                 "title": segment.title,
                 "llm_generation": meta,
                 "has_video": video_path.exists(),
-                "attempts":2 if shared_context.get('_html_repair') is not None else 1,
+                "attempts":attempt,
                 "visual_quality": visual_quality,
                 "shot_record": shot_record,
             },
@@ -536,14 +539,37 @@ class SvgWorkerAdapter:
         )
         cfg = load_llm_runtime_config()
         t0 = time.perf_counter()
+        duration = _storyboard_entry(shared_context,segment.id).get('duration_seconds',segment.estimated_seconds)
+        from .swiss_production import SKILL
+        profile = json.loads((SKILL.parents[2]/'configs/visual-style.json').read_text(encoding='utf-8'))
+        shutil.copytree(SKILL/'fonts',out_dir/'fonts',dirs_exist_ok=True)
+        html_path, video_path = out_dir/'index.html', out_dir/'scene.mp4'
+        checked = {}
+        def validate_svg(svg_text):
+            checked['attempts'] = checked.get('attempts',0)+1
+            try:
+                svg_path.write_text(_ensure_svg_document(svg_text),encoding='utf-8')
+                wrapper = ("<!doctype html><html><head><meta charset='utf-8'><link rel='stylesheet' href='fonts/fonts.css'><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:"
+                    +profile['colors']['paper']+";color:"+profile['colors']['ink']
+                    +";font-family:'Microsoft YaHei',sans-serif}svg{width:100%;height:100%}</style></head><body>"
+                    +svg_path.read_text(encoding='utf-8')
+                    +"<script>const s=document.querySelector('svg');s.pauseAnimations();window.__timelines={svg:{duration:()=>"
+                    +str(float(duration))+",seek:t=>{s.setCurrentTime(t);document.getAnimations().forEach(a=>{a.pause();a.currentTime=t*1000})}}};</script></body></html>")
+                html_path.write_text(wrapper,encoding='utf-8')
+                render_html_to_video(out_dir,video_path)
+                checked['quality'] = inspect_video(video_path)
+            except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
+                raise WorkerExecutionError('svg_render_or_visual_quality_failed:'+str(exc)) from exc
+            return svg_text
         try:
             svg_text, meta = generate_text_for_role(
                 cfg=cfg,
                 role_id=task.owner_role,
                 instructions=bundle.system_prompt,
                 prompt=bundle.user_prompt,
+                validate=validate_svg,
             )
-        except LLMRequestError as exc:
+        except (LLMRequestError,WorkerExecutionError) as exc:
             persist_llm_trace(
                 plan=plan,
                 session_id=session_id,
@@ -565,7 +591,7 @@ class SvgWorkerAdapter:
                     duration_ms=int((time.perf_counter() - t0) * 1000),
                     token_usage=exc.metadata.get('usage'),
                     request_metrics=exc.metadata,
-                    retry_count=0,
+                    retry_count=int(exc.metadata.get('correction_rounds',0)),
                     failure_reason=f"worker_output_invalid:{exc}",
                 ),
             )
@@ -592,27 +618,12 @@ class SvgWorkerAdapter:
                 duration_ms=int((time.perf_counter() - t0) * 1000),
                 token_usage=meta.get('token_usage'),
                 request_metrics=meta.get('request'),
-                retry_count=0,
+                retry_count=int(meta.get('correction_rounds',0)),
                 failure_reason=None,
             ),
         )
 
-        svg_path.write_text(_ensure_svg_document(svg_text), encoding="utf-8")
-        duration = _storyboard_entry(shared_context,segment.id).get("duration_seconds",segment.estimated_seconds)
-        from .swiss_production import SKILL
-        profile = json.loads((SKILL.parents[2]/'configs/visual-style.json').read_text(encoding='utf-8'))
-        shutil.copytree(SKILL/'fonts', out_dir/'fonts', dirs_exist_ok=True)
-        wrapper = ("<!doctype html><html><head><meta charset='utf-8'><link rel='stylesheet' href='fonts/fonts.css'><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:"
-                   + profile['colors']['paper'] + ";color:" + profile['colors']['ink']
-                   + ";font-family:'Microsoft YaHei',sans-serif}svg{width:100%;height:100%}</style></head><body>"
-                   + svg_path.read_text(encoding="utf-8")
-                   + "<script>const s=document.querySelector('svg');s.pauseAnimations();window.__timelines={svg:{duration:()=>"
-                   + str(float(duration)) + ",seek:t=>{s.setCurrentTime(t);document.getAnimations().forEach(a=>{a.pause();a.currentTime=t*1000})}}};</script></body></html>")
-        html_path = out_dir / "index.html"
-        html_path.write_text(wrapper,encoding="utf-8")
-        video_path = out_dir / "scene.mp4"
-        render_html_to_video(out_dir,video_path)
-        visual_quality = inspect_video(video_path)
+        visual_quality = checked['quality']
         return WorkerRunResult(
             worker_role=task.owner_role,
             segment_id=segment.id,
@@ -621,6 +632,7 @@ class SvgWorkerAdapter:
                 + [str(p) for p in sorted((out_dir/'fonts').iterdir()) if p.is_file()],
             metadata={
                 "worker": "svg",
+                "attempts": checked['attempts'],
                 "visual_quality": visual_quality,
                 "segment_id": segment.id,
                 "title": segment.title,
@@ -636,7 +648,7 @@ class ManimWorkerAdapter:
         self,
         quality: str = "ql",
         timeout: int = 240,
-        max_repair_rounds: int = 1,
+        max_repair_rounds: int | None = None,
     ) -> None:
         self.quality = quality
         self.timeout = timeout
@@ -738,14 +750,50 @@ class ManimWorkerAdapter:
 
         cfg = load_llm_runtime_config()
         t0 = time.perf_counter()
+        checked = {}
+        output_scene, output_log, output_mp4 = out_dir/'scene.py', out_dir/'render.log', out_dir/'scene.mp4'
+        def validate_manim(code):
+            attempt = checked.get('attempts',0)+1
+            checked['attempts'] = attempt
+            current_code = _strip_markdown_fences(code)+'\n'
+            attempt_scene = out_dir/f'attempt_{attempt:03d}.py'
+            attempt_log = out_dir/f'attempt_{attempt:03d}.log'
+            attempt_scene.write_text(current_code,encoding='utf-8')
+            attempt_media = media_dir/f'attempt_{attempt:03d}_{time.time_ns()}'
+            attempt_media.mkdir(parents=True,exist_ok=False)
+            render_log = ''
+            try:
+                _validate_scene_code(current_code,scene_class,backend=self.backend)
+                success,render_log = _render_scene(manim_bin=manim_bin,scene_file=attempt_scene,
+                    scene_class=scene_class,quality=self.quality,timeout=self.timeout,
+                    media_dir=attempt_media,backend=self.backend)
+                if not success:
+                    raise WorkerExecutionError(_classify_manim_error(render_log)+'\n'+render_log)
+                source_mp4 = _locate_rendered_video(attempt_media,scene_class)
+                if source_mp4 is None:
+                    raise WorkerExecutionError('manim_output_not_found')
+                shutil.copyfile(source_mp4,output_mp4)
+                checked['quality'] = inspect_video(output_mp4)
+            except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
+                from .failure import failure_feedback
+                feedback = failure_feedback(exc)
+                attempt_log.write_text(render_log+'\n'+feedback['traceback'],encoding='utf-8')
+                raise WorkerExecutionError('manim_render_failed:'+str(attempt_log)+'\n'
+                    +json.dumps(feedback,ensure_ascii=False)) from exc
+            attempt_log.write_text(render_log,encoding='utf-8')
+            output_scene.write_text(current_code,encoding='utf-8')
+            output_log.write_text(render_log,encoding='utf-8')
+            return code
         try:
             code, meta = generate_text_for_role(
                 cfg=cfg,
                 role_id=task.owner_role,
                 instructions=bundle.system_prompt,
                 prompt=bundle.user_prompt,
+                validate=validate_manim,
+                max_repair_rounds=self.max_repair_rounds,
             )
-        except LLMRequestError as exc:
+        except (LLMRequestError,WorkerExecutionError) as exc:
             persist_llm_trace(
                 plan=plan,
                 session_id=session_id,
@@ -767,7 +815,7 @@ class ManimWorkerAdapter:
                     duration_ms=int((time.perf_counter() - t0) * 1000),
                     token_usage=exc.metadata.get('usage'),
                     request_metrics=exc.metadata,
-                    retry_count=0,
+                    retry_count=int(exc.metadata.get('correction_rounds',0)),
                     failure_reason=f"worker_output_invalid:{exc}",
                 ),
             )
@@ -794,154 +842,19 @@ class ManimWorkerAdapter:
                 duration_ms=int((time.perf_counter() - t0) * 1000),
                 token_usage=meta.get('token_usage'),
                 request_metrics=meta.get('request'),
-                retry_count=0,
+                retry_count=int(meta.get('correction_rounds',0)),
                 failure_reason=None,
             ),
         )
 
-        current_code = _strip_markdown_fences(code) + "\n"
-        final_log = ""
-        last_meta = meta
-
-        for attempt in range(1, self.max_repair_rounds + 2):
-            attempt_scene = out_dir / f"attempt_{attempt:03d}.py"
-            attempt_log = out_dir / f"attempt_{attempt:03d}.log"
-            attempt_scene.write_text(current_code, encoding="utf-8")
-
-            try:
-                _validate_scene_code(current_code, scene_class, backend=self.backend)
-                success, render_log = _render_scene(
-                    manim_bin=manim_bin,
-                    scene_file=attempt_scene,
-                    scene_class=scene_class,
-                    quality=self.quality,
-                    timeout=self.timeout,
-                    media_dir=media_dir,
-                    backend=self.backend,
-                )
-            except WorkerExecutionError as exc:
-                success = False
-                render_log = f"PRE_RENDER_VALIDATION_ERROR: {exc}"
-
-            attempt_log.write_text(render_log, encoding="utf-8")
-            final_log = render_log
-
-            if success:
-                source_mp4 = _locate_rendered_video(media_dir, scene_class)
-                if source_mp4 is None:
-                    raise WorkerExecutionError("manim_output_not_found")
-                output_scene = out_dir / "scene.py"
-                output_log = out_dir / "render.log"
-                output_mp4 = out_dir / "scene.mp4"
-                output_scene.write_text(current_code, encoding="utf-8")
-                output_log.write_text(render_log, encoding="utf-8")
-                shutil.copyfile(source_mp4, output_mp4)
-                try:
-                    visual_quality = inspect_video(output_mp4)
-                except (RuntimeError, subprocess.SubprocessError, ValueError) as exc:
-                    success = False
-                    render_log = f"VISUAL_QUALITY_ERROR: {exc}; 修复实际帧文字负担、纸底色板与布局，不改旁白和数学含义。"
-                    attempt_log.write_text(render_log,encoding='utf-8')
-                    final_log = render_log
-                if success:
-                    return WorkerRunResult(
-                        worker_role=task.owner_role, segment_id=segment.id,
-                        summary=f"Manim rendered: {segment.title}",
-                        artifact_files=[str(output_scene),str(output_mp4),str(output_log)] + _quality_files(visual_quality),
-                        metadata={"worker":"manim","backend":self.backend,"segment_id":segment.id,
-                            "title":segment.title,"scene_class":scene_class,"llm_generation":last_meta,
-                            "attempts":attempt,"visual_quality":visual_quality})
-
-            if attempt > self.max_repair_rounds:
-                raise WorkerExecutionError(
-                    f"manim_render_failed:{attempt_log}:{_classify_manim_error(render_log)}"
-                )
-
-            repair_payload = {
-                **scene_payload,
-                "previous_code": current_code,
-                "render_log": render_log,
-                "error_type": _classify_manim_error(render_log),
-                "attempt": attempt,
-            }
-            repair_bundle = build_prompt_bundle(
-                plan=plan,
-                session_id=session_id,
-                role_id=task.owner_role,
-                stage=PipelineStage.DISPATCH,
-                recipe=manim_repair_recipe(backend=self.backend),
-                payload=repair_payload,
-                cache=prompt_cache,
-            )
-            persist_context_packet(
-                plan=plan,
-                session_id=session_id,
-                packet=repair_bundle.packet,
-                prompt_sections=repair_bundle.prompt_sections,
-            )
-            repair_t0 = time.perf_counter()
-            try:
-                repaired_code, last_meta = generate_text_for_role(
-                    cfg=cfg,
-                    role_id=task.owner_role,
-                    instructions=repair_bundle.system_prompt,
-                    prompt=repair_bundle.user_prompt,
-                )
-            except LLMRequestError as exc:
-                persist_llm_trace(
-                    plan=plan,
-                    session_id=session_id,
-                    trace=LLMTrace(
-                        trace_id=f"{task.id}-repair-{attempt}-{int(time.time() * 1000)}",
-                        role_id=task.owner_role,
-                        stage=PipelineStage.DISPATCH.value,
-                        task_id=task.id,
-                        timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                        input_context_keys=_context_keys_from_packet(repair_bundle.packet),
-                        prompt_sections=repair_bundle.prompt_sections,
-                        model_route="worker",
-                        model_output_excerpt=str(exc)[:2000],
-                        parsed_output_keys=[],
-                        schema_validation="n/a",
-                        artifact_files=[],
-                        render_command=None,
-                        render_exit_code=None,
-                        duration_ms=int((time.perf_counter() - repair_t0) * 1000),
-                        token_usage=exc.metadata.get('usage'),
-                        request_metrics=exc.metadata,
-                        retry_count=attempt,
-                        failure_reason=f"worker_output_invalid:{exc}",
-                    ),
-                )
-                raise WorkerExecutionError(f"manim_repair_failed:{exc}") from exc
-            persist_llm_trace(
-                plan=plan,
-                session_id=session_id,
-                trace=LLMTrace(
-                    trace_id=f"{task.id}-repair-{attempt}-{int(time.time() * 1000)}",
-                    role_id=task.owner_role,
-                    stage=PipelineStage.DISPATCH.value,
-                    task_id=task.id,
-                    timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    input_context_keys=_context_keys_from_packet(repair_bundle.packet),
-                    prompt_sections=repair_bundle.prompt_sections,
-                    model_route=str(last_meta.get("route") or "worker"),
-                    model_output_excerpt=repaired_code[:2000],
-                    parsed_output_keys=[],
-                    schema_validation="n/a",
-                    artifact_files=[],
-                    render_command=None,
-                    render_exit_code=None,
-                    duration_ms=int((time.perf_counter() - repair_t0) * 1000),
-                    token_usage=last_meta.get('token_usage'),
-                    request_metrics=last_meta.get('request'),
-                    retry_count=attempt,
-                    failure_reason=None,
-                ),
-            )
-            current_code = _strip_markdown_fences(repaired_code) + "\n"
-
-        raise WorkerExecutionError("manim_repair_loop_unreachable")
+        visual_quality = checked['quality']
+        return WorkerRunResult(
+            worker_role=task.owner_role,segment_id=segment.id,
+            summary=f'Manim rendered: {segment.title}',
+            artifact_files=[str(output_scene),str(output_mp4),str(output_log)]+_quality_files(visual_quality),
+            metadata={'worker':'manim','backend':self.backend,'segment_id':segment.id,
+                'title':segment.title,'scene_class':scene_class,'llm_generation':meta,
+                'attempts':checked['attempts'],'visual_quality':visual_quality})
 
 
 def render_with_worker(
@@ -1017,8 +930,10 @@ def render_html_to_video(html_dir: Path, output_path: Path, *, fps: int = 30) ->
         timeout=int(os.environ.get('MANIMIND_HTML_RENDER_TIMEOUT','1200')),
     )
     if result.returncode != 0:
+        from .execution_control import redact_log
         raise WorkerExecutionError(
-            f"html_render_failed: exit={result.returncode} stderr={result.stderr[:800]}"
+            f"html_render_failed: exit={result.returncode}\n"
+            +redact_log('stdout:\n'+(result.stdout or '')+'\nstderr:\n'+(result.stderr or ''))
         )
     if not output_path.exists():
         raise WorkerExecutionError("html_render_no_output")
