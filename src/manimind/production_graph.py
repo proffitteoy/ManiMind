@@ -256,4 +256,3 @@ def update(plan, state):
         else:
             graph.update_state(config, {'control': state}, as_node='human')
     _export_projection(plan, state)
-
