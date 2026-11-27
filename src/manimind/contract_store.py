@@ -50,6 +50,10 @@ def load_contract_for_role(role_id: str, recipe_name: str = '') -> dict[str, Any
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         return None
+    if role_id=='coordinator' and recipe_name in {'audio-visual-plan','swiss-shot-plan'}:
+        field='shots' if recipe_name=='audio-visual-plan' else 'swiss_shots'
+        return {'type':'object','required':[field],
+                'properties':{field:{'type':'array','minItems':1,'items':{'type':'object'}}}}
     if role_id=='coordinator' and recipe_name in {'continuous-script','humanizer-editorial','script-repair'}:
         payload = {'type':'object','required':['full_narration','narrative_contract'], 'properties':{
             'full_narration':{'type':'string','minLength':1},

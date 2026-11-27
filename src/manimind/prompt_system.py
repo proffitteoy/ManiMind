@@ -19,6 +19,38 @@ from .models import PipelineStage, ProjectPlan
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 ROLE_PROMPT_DIR = _REPO_ROOT / "resources" / "prompts" / "roles"
 SHARED_PROMPT_DIR = _REPO_ROOT / "resources" / "prompts" / "shared"
+SKILL_DIR = _REPO_ROOT / "resources" / "skills"
+
+# A recipe selects its working instructions; roles alone span several stages.
+RECIPE_SKILLS = {
+    "explorer-findings": ("paper-research",),
+    "lead-summary": ("paper-research",),
+    "planner-brief": ("narrative-planning",),
+    "continuous-script": ("mathematician-humanizer",),
+    "humanizer-editorial": ("mathematician-humanizer",),
+    "script-repair": ("mathematician-humanizer",),
+    "script-preflight": ("production-review",),
+    "coordinator-storyboard": ("storyboard",),
+    "approved-visual-plan": ("storyboard",),
+    "audio-visual-plan": ("storyboard",),
+    "swiss-shot-plan": ("storyboard",),
+    "html-worker": ("html-animation",),
+    "svg-worker": ("svg-animation",),
+    "manim-generate": ("manim",),
+    "manim-repair": ("manim",),
+    "review-draft": ("production-review", "delivery"),
+    "visual-unit-review": ("production-review",),
+}
+
+
+def load_skill_prompt(name: str) -> str:
+    return (SKILL_DIR / name / "SKILL.md").read_text(encoding="utf-8")
+
+
+def spoken_reading_instructions() -> tuple[str, str]:
+    skill = load_skill_prompt('speech-production')
+    return tuple(skill+'\n\n'+(SHARED_PROMPT_DIR/name).read_text(encoding='utf-8')
+                 for name in ('spoken-reading.md', 'spoken-reading-audit.md'))
 
 
 def load_role_prompt(role_id: str) -> str:
@@ -73,7 +105,7 @@ def _default_quality_rules(role_id: str) -> list[str]:
             "输出必须可落盘、可复跑、可进入审核证据。",
         ]
     return shared + [
-        "输出要服务于后续角色，不把关键事实埋在长段自然语言里。",
+        "事实、来源和审核记录放进当前契约的对应字段；full_narration写成完整自然的讲解，不把内部字段名读进正文。",
     ]
 
 
@@ -106,13 +138,18 @@ def build_recipe_sections(
             lines.append(f"角色输出契约：{output_contract.strip()}")
         return "\n".join(lines)
 
-    return [
+    sections = [
         section(f"{role_id}.shared-contract", load_shared_prompts),
         section(f"{role_id}.role-prompt", lambda: load_role_prompt(role_id)),
         section(f"{role_id}.{recipe.name}.system", _system_section),
         section(f"{role_id}.{recipe.name}.quality", _quality_section),
         section(f"{role_id}.{recipe.name}.contract", _contract_section),
     ]
+    sections[2:2] = [
+        section(f"{role_id}.{recipe.name}.skill.{name}", lambda name=name: load_skill_prompt(name))
+        for name in RECIPE_SKILLS.get(recipe.name, ())
+    ]
+    return sections
 
 
 def _render_sections(
@@ -289,8 +326,8 @@ def continuous_script_recipe() -> PromptRecipe:
         deliverable="全片通稿及论证主线 JSON",
         task_brief="从原材料中选一条可解释的主线，连起具体对象、当前障碍、采用的方法和所得结论；通读整篇后再交给分镜阶段。",
         response_contract="JSON 必须含 narrative_contract={central_question,throughline,ending_answer}、full_narration（完整连续口播字符串，按完整论证段落用空行分段）；兼容角色契约的 script_outline=[]、storyboard_master={}、handoff_notes={}。",
-        extra_rules=[(_REPO_ROOT/'resources/skills/mathematician-humanizer/SKILL.md').read_text(encoding='utf-8'),
-                     "此阶段不安排每段hook或镜头，不按输入segments的数量分段；它们只提供内容覆盖要求。使用真实问题、尝试、障碍、新方法和最后的回收推进全片，避免虚构悬念。",
+        extra_rules=[(_REPO_ROOT/'resources/skills/mathematician-humanizer/references/video-narration.md').read_text(encoding='utf-8'),
+                     "此阶段不安排每段hook或镜头，不按输入segments的数量分段；它们只提供内容覆盖要求。围绕具体对象和问题说明操作与结果；材料确有障碍时再引入新方法，不为套叙事步骤虚构困难或悬念。",
                      "输入分镜中的旧旁白仅为历史草稿；从研究事实重写全片，不沿用旧稿逐段润色。",
                      "按论证焦点分段，前段建立的对象在后段继续使用；转换主题时解释已有结果如何支持下一步。",
                      "保留关键条件与实验范围，但将重复边界说明放在第一次相关结论出现处；不逐句加免责话术。"],
@@ -299,12 +336,12 @@ def continuous_script_recipe() -> PromptRecipe:
 
 def humanizer_edit_recipe() -> PromptRecipe:
     root = _REPO_ROOT / "resources/skills/mathematician-humanizer"
-    guide = (root / "SKILL.md").read_text(encoding="utf-8")
     return PromptRecipe(
         name="humanizer-editorial", focus="依据 Mathematician Humanizer v2 通读并改写整片口播。",
-        deliverable="修订后的完整脚本与分镜 JSON", task_brief="先读本稿数学审核，再通读整片；修复割裂、抽象空话、拗口术语和重复铺垫，保留数学条件、公式与来源范围。",
+        deliverable="修订后的完整讲稿 JSON", task_brief="先读本稿数学审核，再通读整片；修复割裂、抽象空话、拗口术语和重复铺垫，保留数学条件、公式与来源范围。",
         response_contract="返回 full_narration（完整连续正文）、narrative_contract、editorial_changes；script_outline=[]、storyboard_master={}、handoff_notes={}仅作角色载体。不要安排镜头或固定段数。依据humanizer_task的当前数学回执和真实测量编辑，保护公式、条件和归属。",
-        extra_rules=[guide, "视频适配：按全片论证修订，不逐段制造 hook；原技能的文章独立公式块预算改为单个视觉节拍的阅读预算，必要推导不删。",
+        extra_rules=[(root/'references/video-narration.md').read_text(encoding='utf-8'),
+                     "视频适配：按全片论证修订，不逐段制造hook；文章独立公式块预算不限制口播稿。屏幕阅读预算只在后续视觉阶段使用，必要推导不删。",
                      "逐句连读全稿，对照统一语言基准修正人称、语体、术语称呼、句法节奏和句尾语气的突然切换；相邻句应像同一个人继续解释。保留必要的强调和自然变化，不把每句改成同一模板。",
                      "正文直接谈对象和因果关系，不把内部字段、审核条目、‘信息互补的可能’式概括当成解释。",
                      "此阶段只编辑完整正文，不安排镜头、visual_beats或屏幕标签；分镜在人工认可正文并锁定配音后制作。"],
@@ -336,7 +373,8 @@ def script_repair_recipe() -> PromptRecipe:
         deliverable='修复后的完整脚本、叙事契约与分镜JSON',
         task_brief='逐项处理audit指出的数学、范围、正文承接与屏幕负担；回查原文后通读全片修复，不只添加连接词或免责声明。',
         response_contract='返回full_narration完整修订正文、narrative_contract、repair_notes，并含script_outline=[]、storyboard_master={}、handoff_notes={}。不固定技术段数，保留经核对的公式及事实范围。',
-        extra_rules=['旧audit只是返修问题清单，不是新稿通过回执；修复后必须重新审核。',
+        extra_rules=[(_REPO_ROOT/'resources/skills/mathematician-humanizer/references/video-narration.md').read_text(encoding='utf-8'),
+                     '旧audit只是返修问题清单，不是新稿通过回执；修复后必须重新审核。',
                      '输入audit_scope=narration时只修完整正文；不补镜头、visual_beats或屏幕标签，分镜留在锁定配音后制作。',
                      '数学错误可依据原文修正公式与条件；不为保留旧稿维持错误。事实不支持的承诺应删除或收缩范围。',
                      '降低同屏标签与公式叠加；来源标题写实际短标题，不写“两篇论文标题”等占位。',
@@ -398,7 +436,7 @@ def reviewer_recipe() -> PromptRecipe:
             "必须指出人工还需要看的具体风险，而不是只写’整体良好’。",
             "evidence_checks 核验现有结构化产物、数学依据与技术检查；人工听审和完整播放的待办写入 must_check，由 human_reviewer 最终确认。decision=pending_human_confirmation 已表示尚未人工批准。",
             "必须检查配音语速与时长对齐：每段视觉产物时长与 timing_manifest 偏差是否 < 10%。",
-            "必须检查叙事质量：hook、桥接、动机铺垫是否齐全。",
+            "引用当前旁白检查对象、操作、条件和段间承接；旧hook或bridge字段为空不能单独作为退回理由。",
             "按固定卡片墙审核 swiss_production 逐镜计划、源码和实测帧证据，返回 swiss_shot_checks 数组。保留协议字段system/flatness/hierarchy/chart_match，分别核对组件一致、纸面与金边材质、文字图形层级、内容图型匹配；暖纸渐变与投影符合样板。每项{status:ok|block|missing,evidence:具体依据}。无法从证据判断时填missing，不声称看过未提供的图像。",
         ],
     )
@@ -457,7 +495,7 @@ def manim_generate_recipe(backend: str = "manimce") -> PromptRecipe:
         ),
         extra_rules=[
             "优先使用稳定 Manim API，避免插件、外部资产、额外依赖和脆弱 LaTeX。",
-            "storyboard_entry 含 duration_seconds 时，所有 play 与 wait 的总时长须覆盖该实测配音时长，按此重排节拍。",
+            "所有play与wait的总时长等于storyboard_entry.duration_seconds；不足时只补剩余秒数，超时则调整动作，不额外强加结尾停留。",
             f"本次后端为 {renderer}，不得混用另一套后端的导入和 API；ManimGL 使用 Tex/ShowCreation 等原生对象。",
             "不要在 always_redraw 的 lambda 中创建 Tex/MathTex；动态数值使用 DecimalNumber 或更新已有对象，避免逐帧重新编译 LaTeX。",
             "画面要适合最终视频，禁止只打印一页静态文本后结束。",
@@ -480,7 +518,7 @@ def manim_repair_recipe(backend: str = "manimce") -> PromptRecipe:
         extra_rules=[
             f"保持 render_backend={backend} 的导入和 API，不得通过切换渲染引擎绕过错误。",
             "不要大改故事，只修复导致渲染失败或明显不稳定的问题。",
-            "如果 LaTeX 风险高，优先简化为稳定的 MathTex 或 Text。",
+            "如果LaTeX报错，保留数学含义并修复当前后端的MathTex/Tex表达；普通中文用Text，不以文字近似替代公式。",
             "dynamic_tex_redraw 预检错误必须移除 always_redraw 中的 Tex/MathTex 创建，改用 DecimalNumber 或更新已有对象。",
         ],
     )

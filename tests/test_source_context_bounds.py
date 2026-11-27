@@ -1,12 +1,14 @@
 import json
 from pathlib import Path
+import pytest
 
 from test_execution_control import plan
 from manimind.executor import _source_chunks,_relevant_documents,_load_sources
 from manimind.production_control import work_list
 
 
-def test_editorial_receipts_fit_script_request_without_losing_source_text(plan):
+@pytest.mark.parametrize('explicit_limit',[False,True])
+def test_editorial_receipts_have_only_explicit_input_limits_and_keep_source_text(plan,explicit_limit):
     import pytest
     from manimind.execution_control import request_task, execute_request, RequestBlocked, PROFILES
     from manimind.models import PipelineStage
@@ -28,14 +30,22 @@ def test_editorial_receipts_fit_script_request_without_losing_source_text(plan):
     compact=wire(bundle.user_prompt)
     size=lambda value:len(json.dumps(value,ensure_ascii=False,separators=(',',':')).encode())
     assert size(compact)<PROFILES['script']['input_bytes']<size(pretty)
+    if explicit_limit:
+        root=Path(plan.runtime_layout.project_context_dir);root.mkdir(parents=True,exist_ok=True)
+        (root/'execution-policy.json').write_text(json.dumps({'profiles':{'script':{
+            'input_bytes':PROFILES['script']['input_bytes']}}}),encoding='utf-8')
     with request_task(plan,'offline',task_id='plan.storyboard',stage='plan',profile='script',
                       dependencies='editor-fixture',recipe=recipe.name):
-        with pytest.raises(RequestBlocked,match='request_resource_limit'):
+        if explicit_limit:
+            with pytest.raises(RequestBlocked,match='request_resource_limit'):
+                execute_request(payload=pretty,route='worker',endpoint='https://offline.test',
+                    send=lambda:pytest.fail('explicit limit must not send'))
+        else:
             execute_request(payload=pretty,route='worker',endpoint='https://offline.test',
-                send=lambda:pytest.fail('oversize request must not send'))
+                send=lambda:sent.append(1) or {'value':'offline fixture'})
         execute_request(payload=compact,route='worker',endpoint='https://offline.test',
             send=lambda:sent.append(1) or {'value':'offline fixture'})
-    assert sent==[1]
+    assert sent==([1] if explicit_limit else [1,1])
     decoded=json.loads(bundle.user_prompt.split('输入载荷（JSON）：\n',1)[1])
     assert decoded==payload and decoded['documents'][0]['excerpt']==text
 
@@ -50,8 +60,9 @@ def test_research_chunks_cover_every_character_with_frozen_call_count(plan):
     assert chunks[0]['start_char']==0 and chunks[-1]['end_char']==len(text)
     assert all(a['end_char']==b['start_char'] for a,b in zip(chunks,chunks[1:]))
     listing=work_list(plan,'facts')
-    assert listing['allowed'][0]['max_operations']==len(chunks)
-    assert listing['totals']['max_sends']==sum(r['max_sends'] for r in listing['allowed'])
+    assert listing['allowed'][0]['planned_operations']==len(chunks)
+    assert listing['totals']['max_sends'] is None
+    assert listing['totals']['estimated_sends']==sum(r['estimated_sends'] for r in listing['allowed'])
 
 
 def test_source_windows_keep_citable_offsets_and_detect_cache_corruption(plan):

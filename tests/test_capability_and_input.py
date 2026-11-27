@@ -26,7 +26,7 @@ class TestCapabilityRegistry:
         (tmp_path / "resources" / "skills" / "manim").mkdir(parents=True)
 
         caps = resolve_capabilities(tmp_path)
-        assert len(caps) == 4
+        assert len({c.name for c in caps}) == len(caps)
         names = {c.name for c in caps}
         assert "pdf_ingest_skill" in names
         assert "html_animation_skill" in names

@@ -43,6 +43,24 @@ def test_image_packing_accounts_for_body_bytes_as_well_as_image_count():
     assert len(batches)==2
 
 
+def test_changed_review_skill_invalidates_cached_image_approval(prepared_review,monkeypatch):
+    from manimind import prompt_system
+    plan=prepared_review
+    def read(key):return json.loads(output_path_for_key(plan,'session-1',f'{plan.project_id}.{key}').read_text(encoding='utf-8'))
+    units=review_units(plan,read('review.evidence')['render_evidence'],read('narration.script'))
+    cfg=SimpleNamespace(review=SimpleNamespace(model='skill-fixture'))
+    calls=[]
+    def call(**kwargs):
+        calls.append(kwargs['payload'])
+        return unit_review_reply(kwargs['payload']),{}
+    audit_visual_units(plan,'before',cfg,units,call)
+    before=len(calls)
+    load=prompt_system.load_skill_prompt
+    monkeypatch.setattr(prompt_system,'load_skill_prompt',lambda name:load(name)+'\n更新逐镜核验要求')
+    audit_visual_units(plan,'after',cfg,units,call)
+    assert len(calls)==2*before
+
+
 def test_final_payload_bounds_audit_prose_and_keeps_original_receipts():
     text='证据'*10000
     check={'status':'ok','evidence':text,'unexpected':text}
@@ -68,7 +86,8 @@ def test_offline_packet_measurement_reads_real_images_without_creating_audits(pr
     before={str(p):p.read_bytes() for p in root.glob('*.json')}
     measured=measure_review_packets(plan,read('narration.script'),read('review.evidence')['render_evidence'])
     assert measured['status']=='measured' and measured['totals']['images']>0
-    assert measured['totals']['max_sends']==2*len(measured['packets'])
+    assert measured['totals']['max_sends'] is None and measured['totals']['max_output_tokens'] is None
+    assert measured['totals']['estimated_sends']==2*len(measured['packets'])
     assert measured['totals']['text_utf8_bytes']==sum(p['text_utf8_bytes'] for p in measured['packets'])
     assert before=={str(p):p.read_bytes() for p in root.glob('*.json')}
 
@@ -85,6 +104,11 @@ def test_ordinary_image_resource_change_keeps_valid_math_image_audits(prepared_r
     units=review_units(plan,read('review.evidence')['render_evidence'],read('narration.script'))
     units[0]['formulas']=[]
     units[0]['binding']=digest({k:v for k,v in units[0].items() if k!='binding'})
+    # This test explicitly assigns a source formula to a visual unit; formulas
+    # are no longer inserted into the first manuscript paragraph.
+    for unit in units[1:]:
+        unit['formulas']=[read('formula.catalog')['items'][0]['formula']]
+        unit['binding']=digest({k:v for k,v in unit.items() if k!='binding'})
     assert any(u['formulas'] for u in units[1:])
     cfg=SimpleNamespace(review=SimpleNamespace(model='resource-fixture'))
     calls=[]

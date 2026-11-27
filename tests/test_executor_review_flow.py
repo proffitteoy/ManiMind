@@ -15,8 +15,8 @@ from manimind.models import (
     SegmentSpec,
     SourceBundle,
 )
-from manimind.post_produce import finalize_delivery
-from manimind.review_workflow import apply_human_review_decision
+from manimind.post_produce import _finalize_delivery as finalize_delivery
+from production_fixtures import adapter_review as apply_human_review_decision
 from manimind.runtime import load_project_runtime
 from manimind.worker_adapters import WorkerRunResult
 from manimind.workflow import build_project_plan
@@ -535,7 +535,7 @@ def test_return_recommendation_blocks_even_when_evidence_is_ok(prepared_review):
 
 
 def test_script_only_stops_before_audio_and_resets_downstream(prepared_review, monkeypatch):
-    from manimind.stage_orchestrator import _rerun_unattended as rerun
+    from legacy_stage_harness import _rerun_unattended as rerun
     from manimind.models import TaskStatus
     from manimind import executor
 
@@ -639,7 +639,7 @@ def test_source_changes_invalidate_preproduction(prepared_review):
 def test_prepared_script_audio_never_rewrites_accepted_prose(prepared_review, monkeypatch):
     from manimind import executor
     from manimind.artifact_store import output_path_for_key
-    from manimind.stage_orchestrator import _rerun_unattended as rerun
+    from legacy_stage_harness import _rerun_unattended as rerun
     path = output_path_for_key(prepared_review, 'session-1', f'{prepared_review.project_id}.narration.script')
     original = path.read_bytes()
     monkeypatch.setattr(executor, '_call_json_role', lambda **kwargs: pytest.fail('accepted script must not be rewritten'))
@@ -691,7 +691,7 @@ def test_visual_replan_rejects_a_single_changed_word(prepared_review, monkeypatc
 def test_unreviewed_draft_still_requires_math_editor_and_final_audit(prepared_review, monkeypatch, tmp_path):
     from manimind import executor
     from manimind.artifact_store import output_path_for_key
-    from manimind.stage_orchestrator import _rerun_unattended as rerun
+    from legacy_stage_harness import _rerun_unattended as rerun
     plan = prepared_review
     script = json.loads(output_path_for_key(plan, 'session-1', f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
     draft = tmp_path/'unreviewed.json'

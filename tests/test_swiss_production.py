@@ -163,8 +163,9 @@ def test_real_swiss_worker_render(tmp_path,monkeypatch,multiple):
         row=context['storyboard_outline'][0];row['duration_seconds']=30
         first=context['swiss_shots'][0];first['end_seconds']=15
         context['swiss_shots'].append({**first,'shot_id':'seg-1-2','start_seconds':15,'end_seconds':30})
-    monkeypatch.setattr('manimind.worker_adapters.load_llm_runtime_config',lambda:object())
-    monkeypatch.setattr('manimind.worker_adapters.generate_text_for_role',lambda **_:(json.dumps(swiss_slots()),{'model':'deterministic-smoke'}))
+    from test_execution_control import config
+    monkeypatch.setattr('manimind.worker_adapters.load_llm_runtime_config',config)
+    monkeypatch.setattr('manimind.llm_client._call_role_route',lambda **_:(json.dumps(swiss_slots()),{'model':'deterministic-smoke'}))
     result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
         session_id='swiss-browser-smoke',shared_context=context)
     require_swiss_evidence({'worker_role':'html_worker','metadata':result.metadata,'artifact_files':result.artifact_files})

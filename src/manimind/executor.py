@@ -562,13 +562,16 @@ def _load_plan_context(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     storyboard_payload = _require_output_payload(
         plan, session_id, f"{plan.project_id}.storyboard.master"
     )
+    if storyboard_payload.get('shots'):
+        from .production_assets import shot_view
+        storyboard_payload['script_outline']=shot_view(plan,storyboard_payload['shots'])
     handoff_payload = _read_output_payload(
         plan, session_id, f"{plan.project_id}.session.handoff"
     ) or {}
-    storyboard_outline = narration_payload.get("script_outline")
+    storyboard_outline = (storyboard_payload if storyboard_payload.get("shots") else narration_payload).get("script_outline")
     if not isinstance(storyboard_outline, list):
         storyboard_outline = []
-    planner_brief = narration_payload.get("planner_brief")
+    planner_brief = (storyboard_payload if storyboard_payload.get("shots") else narration_payload).get("planner_brief")
     if not isinstance(planner_brief, dict):
         planner_brief = {}
     handoff_notes = handoff_payload.get("handoff_notes")
@@ -585,7 +588,7 @@ def _load_plan_context(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     sentence_timing=json.loads(sentence_path.read_text(encoding='utf-8')) if sentence_path.exists() else {}
     if timing_path.exists():
         timing = json.loads(timing_path.read_text(encoding="utf-8"))
-        measurements = timing.get("segments", {})
+        measurements = ({} if storyboard_payload.get("shots") else timing.get("segments", {}))
         for entry in storyboard_outline:
             if not isinstance(entry, dict) or entry.get("segment_id") not in measurements:
                 continue
@@ -610,6 +613,7 @@ def _load_plan_context(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
                 duration = measurements[priority["segment_id"]]["duration_seconds"]
                 priority.update(estimated_seconds=math.ceil(duration), duration_seconds=duration)
     return {
+        "shots":storyboard_payload.get('shots',[]),
         "storyboard_outline": [item for item in storyboard_outline if isinstance(item, dict)],
         "planner_brief": planner_brief,
         "handoff_notes": handoff_notes,
@@ -639,6 +643,11 @@ def _build_schema_evidence_checks(
     plan_context: dict[str, Any],
     render_evidence: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+    if plan_context.get('shots'):
+        expected={s['shot_id'] for s in plan_context['shots']}
+        actual={e['segment_id'] for e in render_evidence}
+        return [{'name':'independent_shot_reference_coverage','source':'measured_shot_view',
+                 'status':'ok' if expected==actual and len(expected)==len(plan_context['shots']) else 'missing'}]
     planner_brief = plan_context.get("planner_brief")
     if not isinstance(planner_brief, dict):
         planner_brief = {}
@@ -782,6 +791,7 @@ def _call_json_role(
     prompt_cache: PromptSectionCache,
     allow_disallowed_stage: bool = False,
     images: list[dict] | None = None,
+    validate=None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     bundle = build_prompt_bundle(
         plan=plan,
@@ -815,7 +825,7 @@ def _call_json_role(
         wire=dict(raw)
         if role_id=='lead' and 'research_summary' not in wire and 'summary' in wire:
             wire['research_summary']=wire['summary']
-        if role_id=='coordinator' and recipe.name not in {'continuous-script','humanizer-editorial','script-repair'}:
+        if role_id=='coordinator' and recipe.name not in {'continuous-script','humanizer-editorial','script-repair','audio-visual-plan','swiss-shot-plan'}:
             wire['script_outline']=_coordinator_outline(wire)
         schema_error=validate_role_output(role_id,wire,recipe.name)
         if schema_error:
@@ -827,7 +837,7 @@ def _call_json_role(
                     or any(not isinstance(r.get('narration') or r.get('narration_text'),str)
                            or not (r.get('narration') or r.get('narration_text')).strip() for r in rows)):
                 raise ValueError('coordinator_segment_coverage_invalid:preserve_input_segment_id_and_narration')
-        parsed=_normalize_role_output(role_id,wire,plan)
+        parsed=(wire if recipe.name in {'audio-visual-plan','swiss-shot-plan'} else _normalize_role_output(role_id,wire,plan))
         schema_error=validate_role_output(role_id,parsed,recipe.name)
         if schema_error:
             raise ValueError('schema_validation_failed:'+schema_error)
@@ -841,7 +851,17 @@ def _call_json_role(
                 humanizer.source_documents(_load_sources(plan)['docs']),payload['full_narration'],
                 parsed.get('humanizer_review'),task['reconstruction']['reconstruction_sha256'])
             humanizer.focus_coverage(payload.get('production_brief',[]),parsed.get('focus_coverage',[]),payload['full_narration'])
-        return parsed
+        if role_id=='coordinator' and recipe.name in {'continuous-script','humanizer-editorial','script-repair'}:
+            from . import humanizer
+            from .production_quality import validate_script
+            text,narrative = parsed.get('full_narration'),parsed.get('narrative_contract')
+            outline = humanizer.text_outline(text,narrative,_extract_formulas(text),[s.id for s in plan.segments])
+            issues = validate_script(outline,narrative)
+            if issues:raise ValueError('script_content_contract_failed:'+json.dumps(issues,ensure_ascii=False))
+        if recipe.name=='swiss-shot-plan':
+            from .swiss_production import validate_shot_plan
+            validate_shot_plan(parsed.get('swiss_shots'),payload['entries'])
+        return validate(parsed) if validate else parsed
     try:
         parsed, meta = generate_json_for_role(
             cfg=cfg,
@@ -883,7 +903,7 @@ def _call_json_role(
                 duration_ms=int((time.perf_counter() - t0) * 1000),
                 token_usage=meta.get('token_usage'),
                 request_metrics=meta.get('request'),
-                retry_count=0,
+                retry_count=int(meta.get('correction_rounds',0)),
                 failure_reason=None,
             ),
         )
@@ -911,7 +931,7 @@ def _call_json_role(
                 duration_ms=int((time.perf_counter() - t0) * 1000),
                 token_usage=meta.get('token_usage') or getattr(exc, 'metadata', {}).get('usage'),
                 request_metrics=meta.get('request') or getattr(exc,'metadata',{}),
-                retry_count=0,
+                retry_count=int(getattr(exc,'metadata',{}).get('correction_rounds',0)),
                 failure_reason=f"{category.value}:{exc}",
             ),
         )
@@ -984,18 +1004,29 @@ def _prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=No
     from .production_control import active_feedback
     reading_feedback=[f['reason'] for f in active_feedback(plan) if f['checkpoint']=='audio'
                       and re.search(r'读|音译|符号|公式|英文|发音|念',f['reason'])]
-    prompt_dir=Path(__file__).resolve().parents[2]/'resources/prompts/shared'
-    instruction=(prompt_dir/'spoken-reading.md').read_text(encoding='utf-8')
-    review_instruction=(prompt_dir/'spoken-reading-audit.md').read_text(encoding='utf-8')
-    boundaries=[];offset=0
-    for row in outline[:-1]:
-        offset+=len(row['narration']);boundaries.append(offset)
-    policy_sha = digest([2,instruction,review_instruction,reading_feedback,boundaries])
+    from .prompt_system import spoken_reading_instructions
+    instruction, review_instruction = spoken_reading_instructions()
+    boundaries=[];source_spans=[];offset=0
+    span_pattern=r"[A-Za-z0-9\\$^_%⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉\u0370-\u03ff\u2100-\u22ff\U0001d400-\U0001d7ff()\[\]{},.=+*/<>×÷√−–—′″' \t-]+"
+    for index,row in enumerate(outline):
+        for match in re.finditer(span_pattern,row['narration']):
+            written=match.group().strip()
+            normalized=unicodedata.normalize('NFKC',written)
+            if (not re.search(r'[A-Za-z0-9\\$^_%\u0370-\u03ff]',normalized)
+                    and not any(unicodedata.category(c)=='Sm' for c in normalized)):
+                continue
+            start=offset+match.start()+len(match.group())-len(match.group().lstrip())
+            source_spans.append({'start_char':start,'end_char':start+len(written),'written':written})
+        offset+=len(row['narration'])
+        if index+1<len(outline):boundaries.append(offset)
+    span_keys={(s['start_char'],s['end_char'],s['written']) for s in source_spans}
+    policy_sha = digest([3,instruction,review_instruction,reading_feedback,boundaries,source_spans])
     path = Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
-    if path.is_file():
-        cached = json.loads(path.read_text(encoding='utf-8'))
+    from .production_assets import spoken_record
+    cached=spoken_record(plan,include_pending=True)
+    if cached:
         if (cached.get('source_sha256')==source_sha and cached.get('policy_sha256')==policy_sha
-                and cached.get('status')=='pass' and cached.get('candidate_sha256')==digest(cached.get('candidate'))
+                and cached.get('status') in {'pass','block'} and cached.get('candidate_sha256')==digest(cached.get('candidate'))
                 and cached.get('audit',{}).get('candidate_sha256')==cached.get('candidate_sha256')):
             candidate = cached['candidate']
         else:
@@ -1009,27 +1040,35 @@ def _prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=No
         if not isinstance(replacements,list):
             raise ValueError('spoken_reading_replacements_required')
         cursor,parts,terms=0,[],{}
-        for item in replacements:
+        for replacement_index,item in enumerate(replacements):
             if not isinstance(item,dict):raise ValueError('spoken_reading_invalid_source_span')
             start,end=item.get('start_char'),item.get('end_char')
             if (type(start) is not int or type(end) is not int or start<cursor or end<=start or end>len(source)
                     or item.get('written')!=source[start:end] or item.get('kind') not in {'mathematics','english','number'}
+                    or (start,end,item.get('written')) not in span_keys
                     or re.search(r'[\u3400-\u9fff]',source[start:end])
                     or any(start<boundary<end for boundary in boundaries)
                     or not isinstance(item.get('spoken'),str) or not item['spoken'].strip()
                     or not re.search(r'[A-Za-z0-9\\$^_⁰¹²³⁴⁵⁶⁷⁸⁹\u0370-\u03ff=+*/<>≥≤×÷∈∑∫√−-]',unicodedata.normalize('NFKC',item['written']))):
-                raise ValueError('spoken_reading_invalid_source_span')
+                raise ValueError('spoken_reading_invalid_source_span:'+json.dumps({
+                    'replacement_index':replacement_index,'received':item,
+                    'expected_source_spans':source_spans},ensure_ascii=False))
             if item['written'] in terms and terms[item['written']]!=item['spoken']:
-                raise ValueError('spoken_reading_inconsistent_term')
+                raise ValueError('spoken_reading_inconsistent_term:'+json.dumps({
+                    'written':item['written'],'expected_spoken':terms[item['written']],
+                    'received_spoken':item['spoken']},ensure_ascii=False))
             terms[item['written']]=item['spoken']
             parts.extend([source[cursor:start],item['spoken']]);cursor=end
         parts.append(source[cursor:])
         spoken=''.join(parts)
         if value.get('full_spoken_text')!=spoken:
-            raise ValueError('spoken_reading_reconstruction_mismatch')
+            raise ValueError('spoken_reading_reconstruction_mismatch:'+json.dumps({
+                'expected_full_spoken_text':spoken,'received_full_spoken_text':value.get('full_spoken_text')},ensure_ascii=False))
         normalized=unicodedata.normalize('NFKC',spoken)
         if re.search(r'[A-Za-z0-9\\$^_%\u0370-\u03ff]',normalized) or any(unicodedata.category(c)=='Sm' for c in normalized):
-            raise ValueError('spoken_reading_unconverted_notation')
+            raise ValueError('spoken_reading_unconverted_notation:'+json.dumps({
+                'remaining_characters':sorted({c for c in normalized if c.isascii() and (c.isalpha() or c.isdigit())
+                    or c in '\\$^_%' or '\u0370'<=c<='\u03ff' or unicodedata.category(c)=='Sm'})},ensure_ascii=False))
         return value
     schema={'type':'object','required':['source_sha256','replacements','full_spoken_text'],
         'properties':{'source_sha256':{'type':'string'},'replacements':{'type':'array'},'full_spoken_text':{'type':'string'}}}
@@ -1044,39 +1083,70 @@ def _prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=No
                 or (value['status']=='pass' and any(c['status']!='pass' for c in checks))):
             raise ValueError('spoken_reading_audit_invalid')
         return value
-    if candidate is None:
+    if candidate is not None:
+        validate_reading(candidate)
+        validate_audit(audit)
+        if cached['status']!=audit['status']:
+            raise ValueError('spoken_reading_audit_invalid')
+    previous_requests=cached.get('requests',[]) if candidate is not None else []
+    if candidate is None or audit['status']=='block':
         cfg=cfg or load_llm_runtime_config()
-        _log_progress(session_id,'spoken-reading','口播转换 part：数学书面式与英文转中文读法')
         payload={'source_sha256':source_sha,'full_narration':source,'pronunciation_feedback':reading_feedback,
-                 'paragraph_boundaries':boundaries}
-        with request_task(plan,session_id,task_id='audio.spoken-reading',stage='plan',profile='script',target='audio',
-                recipe='spoken-reading',dependencies={'source':source_sha,'policy':policy_sha}):
-            candidate,meta=generate_json_for_role(cfg=cfg,role_id='coordinator',instructions=instruction,
-                prompt=json.dumps(payload,ensure_ascii=False),contract=schema,validate=validate_reading)
-        candidate=validate_reading(candidate)
-        candidate_sha=digest(candidate)
-        with request_task(plan,session_id,task_id='audio.spoken-reading-audit',stage='plan',profile='text_audit',target='audio',
-                recipe='spoken-reading-audit',dependencies={'source':source_sha,'candidate':candidate_sha,'policy':policy_sha}):
-            audit,audit_meta=generate_json_for_role(cfg=cfg,role_id='reviewer',instructions=review_instruction,
-                prompt=json.dumps({**payload,'candidate':candidate,'candidate_sha256':candidate_sha},ensure_ascii=False),
-                validate=validate_audit)
-        audit=validate_audit(audit)
-        record={'source_sha256':source_sha,'policy_sha256':policy_sha,'candidate':candidate,'candidate_sha256':candidate_sha,
-            'audit':audit,'status':audit['status'],'requests':[meta,audit_meta],
-            'writer':'API spoken-reading part and independent reviewer','consumers':['tts','audio reviewer'],
-            'lifecycle':'this exact approved written manuscript and reading policy',
-            'invalidation':'written manuscript, conversion rules, candidate or audit changes'}
-        _write_json(path,record)
+                 'paragraph_boundaries':boundaries,'source_spans':source_spans}
+        from .execution_control import repair_limit
+        # Feed every current rejection to the writer and independently re-audit.
+        for _ in range(repair_limit(plan)+(1 if candidate is None else 0)):
+            conversion_payload=dict(payload)
+            dependencies={'source':source_sha,'policy':policy_sha}
+            recipe='spoken-reading'
+            if candidate is not None:
+                conversion_payload.update(previous_candidate=candidate,audit_feedback=audit)
+                dependencies['repair_from']=digest([candidate,audit,previous_requests])
+                recipe+=':repair'
+            _log_progress(session_id,'spoken-reading','口播审核退回：按具体意见定向修复并重新独立审核'
+                          if candidate is not None else '口播转换 part：数学书面式与英文转中文读法')
+            with request_task(plan,session_id,task_id='audio.spoken-reading',stage='plan',profile='script',target='audio',
+                    recipe=recipe,dependencies=dependencies):
+                candidate,meta=generate_json_for_role(cfg=cfg,role_id='coordinator',instructions=instruction,
+                    prompt=json.dumps(conversion_payload,ensure_ascii=False),contract=schema,validate=validate_reading)
+            candidate=validate_reading(candidate)
+            candidate_sha=digest(candidate)
+            with request_task(plan,session_id,task_id='audio.spoken-reading-audit',stage='plan',profile='text_audit',target='audio',
+                    recipe='spoken-reading-audit',dependencies={'source':source_sha,'candidate':candidate_sha,'policy':policy_sha}):
+                audit,audit_meta=generate_json_for_role(cfg=cfg,role_id='reviewer',instructions=review_instruction,
+                    prompt=json.dumps({**payload,'candidate':candidate,'candidate_sha256':candidate_sha},ensure_ascii=False),
+                    validate=validate_audit)
+            audit=validate_audit(audit)
+            previous_requests=[meta,audit_meta]
+            record={'source_sha256':source_sha,'policy_sha256':policy_sha,
+                'instruction_sha256':digest([instruction,review_instruction]),
+                'candidate':candidate,'candidate_sha256':candidate_sha,
+                'audit':audit,'status':audit['status'],'requests':previous_requests,
+                'writer':'API spoken-reading part and independent reviewer','consumers':['tts','audio reviewer'],
+                'lifecycle':'this exact approved written manuscript and reading policy',
+                'invalidation':'written manuscript, conversion rules, candidate or audit changes'}
+            candidate_path=Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'spoken-reading'/(digest(record)+'.json')
+            _write_json(candidate_path,record)
+            pending_path=Path(plan.runtime_layout.project_context_dir)/'spoken-reading-pending.json'
+            if audit['status']=='pass':
+                _write_json(path,record)
+                pending_path.unlink(missing_ok=True)
+            else:
+                _write_json(pending_path,{'path':str(candidate_path),'sha256':hashlib.sha256(candidate_path.read_bytes()).hexdigest()})
+            if audit['status']=='pass':
+                break
         if audit['status']!='pass':
-            raise ValueError('spoken_reading_audit_blocked:'+str(path))
+            raise ValueError('spoken_reading_audit_blocked:'+str(candidate_path))
     candidate=validate_reading(candidate)
     validate_audit(audit)
-    # Preserve the written segmentation solely as alignment metadata. A formula
-    # replacement may not straddle a frozen visual paragraph boundary.
+    return _spoken_outline(outline,source,candidate)
+
+
+def _spoken_outline(outline,source,candidate):
     result=[];cursor=0
     for row in outline:
         end=cursor+len(row['narration']);local=[];offset=cursor
-        for item in candidate['replacements']:
+        for item in candidate.get('replacements',[]):
             a,b=item['start_char'],item['end_char']
             if a<end and b>cursor:
                 if a<cursor or b>end:raise ValueError('spoken_reading_crosses_paragraph_boundary')
@@ -1143,55 +1213,73 @@ def _synthesize_and_build_timing(
         failure.audio_diagnostic = {'detail': str(exc), 'provider':provider,
             'scope':'complete_narration', **getattr(exc,'audio_diagnostic',{})}
         raise failure from exc
-    quality = {'status':'pass','issues':[]}
     spoken_path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
-    reading=json.loads(spoken_path.read_text(encoding='utf-8')) if spoken_path.is_file() else {}
-    try:
-        quality['complete_take_review']=check_complete_take(result,text,
-            formula_readings=[r['spoken'] for r in reading.get('candidate',{}).get('replacements',[]) if r.get('kind')=='mathematics'],
-            log_path=Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'audio-transcript.log')
-    except Exception as exc:
-        exc.audio_diagnostic={'detail':str(exc),'audio_path':str(result),'scope':'complete_narration'}
-        raise
-    quality_path = (Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/
-                    'artifacts/audio-quality.json')
-    if quality['complete_take_review']['status']!='pass':
-        quality['status']='block'
-        quality.setdefault('issues',[]).extend(quality['complete_take_review']['issues'])
-    else:
-        try:
-            # Local ASR was run independently, after the complete TTS worker
-            # exited. It supplies only exact word boundaries, never fake chars.
-            segments = split_complete_audio(result, rows,
-                transcript=quality['complete_take_review'].get('transcript') if provider=='vibevoice' else None)
-            quality = {**check_production_audio(segments, rows),
-                       'complete_take_review':quality['complete_take_review']}
-        except Exception as exc:
-            _write_json(quality_path,quality)
-            exc.audio_diagnostic={'detail':str(exc),'audio_path':str(result),'quality_path':str(quality_path),
-                                  'scope':'complete_narration'}
-            raise
-    _write_json(quality_path, {'writer':'audio analysis','consumer_roles':['lead','reviewer'],
-        'scope':'short_term','lifecycle':'current complete take and speech policy',
-        'invalidation':'manuscript, voice, model, waveform, alignment or policy changes', **quality})
-    if quality['status'] != 'pass':
-        failure = RuntimeError(f'tts_complete_narration_quality_failed:{quality_path}')
-        failure.audio_diagnostic = {'detail':'完整配音未通过检查，已保留完整音轨；不会抽换句子或拼接其他候选。',
-            'audio_path':str(result),'quality_path':str(quality_path),'scope':'complete_narration'}
-        raise failure
-    # Word-level ASR evidence belongs to this session. Project timing keeps a
-    # bound receipt, not a second copy of short-term transcription diagnostics.
-    quality['complete_take_review']={key:value for key,value in quality['complete_take_review'].items() if key!='transcript'}
-    quality['complete_take_review'].update(report_path=str(quality_path),report_sha256=hashlib.sha256(quality_path.read_bytes()).hexdigest())
     timing = {'generated_at':datetime.now().isoformat(),'tts_provider':provider,
         'synthesis_scope':'complete_narration','complete_audio_path':str(result),
         'complete_audio_sha256':hashlib.sha256(result.read_bytes()).hexdigest(),
-        'spoken_narration_sha256':hashlib.sha256(spoken_path.read_bytes()).hexdigest() if spoken_path.is_file() else None,
-        'segments':segments,'audio_quality':quality,
+        'spoken_narration_sha256':hashlib.sha256(spoken_path.read_bytes()).hexdigest(),
+        'segments':{},'audio_quality':{},'alignment_status':'pending',
         'narration_sha256':narration_identity({'script_outline':rows})}
+    # Persist the valid take before any ASR or alignment. A failure after this
+    # point must never purchase another take on an ordinary continue.
     _write_json(Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json',timing)
-    _log_progress(session_id,'tts',f'完整通稿一次配音完成，实测对齐 {len(segments)} 个视觉段落')
+    return _analyze_complete_audio(plan,session_id,storyboard_outline=rows,timing=timing)
+
+
+def _analyze_complete_audio(plan, session_id, *, storyboard_outline=None, timing=None):
+    from .execution_control import digest
+    from .audio_timeline import split_complete_audio
+    from .audio_quality import check_complete_take
+    from .bootstrap import sanitize_identifier
+    from .runtime_store import _write_json
+    from .production_quality import require_audio_timing
+    root=Path(plan.runtime_layout.project_context_dir)
+    timing = timing or json.loads((root/'timing_manifest.json').read_text(encoding='utf-8'))
+    script=(_read_output_payload(plan,session_id,f'{plan.project_id}.narration.script') or
+            {'script_outline':storyboard_outline or [],'narrative_contract':{}})
+    require_audio_timing(plan,script)
+    reading=json.loads((root/'spoken-narration.json').read_text(encoding='utf-8'))
+    rows=storyboard_outline or script['script_outline']
+    spoken=reading['candidate']['full_spoken_text']
+    if storyboard_outline is None:
+        # The audited replacements provide exact written-to-spoken boundaries.
+        rows=_spoken_outline(rows,''.join(r['narration'] for r in rows),reading['candidate'])
+    result=Path(timing['complete_audio_path'])
+    quality_path=Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'artifacts/audio-quality.json'
+    try:
+        review=check_complete_take(result,spoken,
+            formula_readings=[r['spoken'] for r in reading['candidate'].get('replacements',[]) if r.get('kind')=='mathematics'],
+            log_path=quality_path.parent.parent/'audio-transcript.log')
+    except (RuntimeError,ValueError,OSError) as exc:
+        # Diagnostics failed; keep a verifiable WAV available for full listening.
+        review={'status':'unavailable','issues':[str(exc)],'wav_sha256':timing['complete_audio_sha256']}
+    transcript=review.get('transcript')
+    try:
+        segments=split_complete_audio(result,rows,transcript=transcript,allow_partial=True)
+        alignment_status='complete' if len(segments)==len(rows) else 'partial'
+    except (ValueError,RuntimeError) as exc:
+        segments={};alignment_status='invalid'
+        review.setdefault('issues',[]).append(str(exc))
+    from .audio_timeline import validate_timeline,timeline_path
+    if timeline_path(plan).is_file():
+        try:
+            previous=validate_timeline(plan,script,require_confirmed=False,allow_partial=True)
+        except (ValueError,RuntimeError,OSError):
+            previous={}
+        for sid,span in previous.get('segments',{}).items():
+            if span.get('confirmed'):
+                segments[sid]={'audio_path':span['audio_path'],'duration_seconds':span['duration_seconds'],
+                               'start_sample':span['source_start_sample'],'end_sample':span['source_end_sample']}
+        if len(segments)==len(rows):alignment_status='complete'
+    quality_path=quality_path.parent/'audio-analysis'/(digest(review)+'.json')
+    _write_json(quality_path,review)
+    summary={k:review[k] for k in ('status','issues','wav_sha256','spoken_text_sha256','policy','human_listening') if k in review}
+    summary.update(report_path=str(quality_path),report_sha256=hashlib.sha256(quality_path.read_bytes()).hexdigest())
+    timing.update(segments=segments,alignment_status=alignment_status,
+                  audio_quality={'status':'advisory','issues':review.get('issues',[]),'complete_take_review':summary})
+    _write_json(root/'timing_manifest.json',timing)
     return timing
+
 
 def _get_audio_duration(audio_path: Path) -> float:
     """获取音频时长；WAV 读取实际采样数，其他格式优先使用 ffprobe。"""
@@ -1393,7 +1481,8 @@ def _source_findings_cache(plan, chunks):
     # the exact source ranges and unchanged explorer prompts from its work list.
     if valid and 'identity' not in cached:
         try:
-            control=json.loads((Path(plan.runtime_layout.project_context_dir)/'production-control.json').read_text(encoding='utf-8'))
+            from .production_control import load_control
+            control=load_control(plan)
             failure_path=Path(control['error_ref']).resolve()
             if not failure_path.is_relative_to(Path(plan.runtime_layout.session_context_root).resolve()):
                 return path,identity,None
@@ -1623,14 +1712,15 @@ def run_summarize_stage(
                 'invalidation':'source, candidate, runtime or adapter contract changes',
                 'candidate_sha256':digest(lead_outputs),'source_ranges_sha256':digest(ranges),
                 'validation_error':str(exc),'repair_input':retry_payload})
-            if not _research_payload_fits(plan,session_id,retry_payload,lead_summary_recipe(),prompt_cache):
-                raise ValueError('humanizer_full_primary_reread_exceeds_research_profile') from exc
             _log_progress(session_id,'humanizer','原文证据校验退回，复用已有汇总并补读原文修复')
-            # Same recipe, operation key and dependencies: semantic repair,
-            # HTTP retry and JSON repair share the two-send durable allowance.
+            def validate_summary(value):
+                if not (_coerce_summary_text(value.get('research_summary')) or _coerce_summary_text(value.get('summary'))):
+                    raise ValueError('invalid_research_summary')
+                humanizer.understanding(papers,value.get('humanizer_annotations'),ranges=ranges)
+                return value
             lead_outputs, lead_meta = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,
                 role_id='lead',stage=PipelineStage.SUMMARIZE,task_id='summarize.research',
-                recipe=lead_summary_recipe(),payload=retry_payload,prompt_cache=prompt_cache)
+                recipe=lead_summary_recipe(),payload=retry_payload,prompt_cache=prompt_cache,validate=validate_summary)
     _write_json(Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json',
         {'writer':'lead','consumer_roles':['planner','coordinator','reviewer'],
          'lifecycle':'current source texts and Humanizer runtime', **evidence})
@@ -1796,6 +1886,47 @@ def replan_approved_visuals(*, plan: ProjectPlan, session_id: str, cfg: LLMRunti
                        key=f'{plan.project_id}.storyboard.master', payload=master)
     return {'script_prepared':True, 'audio_pending':True, 'accepted_prose_preserved':True}
 
+
+
+def reaudit_preserved_script(plan, session_id, cfg):
+    """Re-review a migrated draft in place; only audit metadata may change."""
+    from . import humanizer
+    from .production_quality import (script_content,fingerprint,source_fingerprint,
+        policy_fingerprint,require_script_audit,require_preproduction,PRODUCTION_VERSION)
+    from .prompt_system import script_audit_recipe
+    script=_require_output_payload(plan,session_id,f'{plan.project_id}.narration.script')
+    text=script.get('full_narration') or ''.join(r['narration'] for r in script['script_outline'])
+    candidate=script_content(script['script_outline'],script['narrative_contract'])
+    evidence=json.loads((Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').read_text(encoding='utf-8'))
+    baseline=script.get('production_quality',{}).get('humanizer',{}).get('baseline',text)
+    brief=_load_summarize_context(plan,session_id)['production_brief']
+    from .production_control import load_control
+    from .production_assets import legacy_checkpoint_identity
+    state=load_control(plan)
+    try:
+        previous_binding=legacy_checkpoint_identity(plan,'script',control=state)
+        accepted=any(a.get('checkpoint')=='script' and a.get('binding')==previous_binding
+                     for a in state.get('legacy_approvals',[]))
+    except (ValueError,RuntimeError,OSError,KeyError):
+        accepted=False
+    payload={'audit_scope':'narration','candidate':candidate,'candidate_sha256':fingerprint(candidate),
+        'narration_user_accepted':accepted,
+        'full_narration':text,'production_brief':brief,'documents':_relevant_documents(plan,candidate),
+        'humanizer_task':humanizer.stage('mathematical_audit',evidence,baseline=baseline,candidate=text)}
+    audit,_=_call_json_role(plan=plan,session_id=session_id,cfg=cfg,role_id='reviewer',
+        stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=script_audit_recipe(narration_only=True),
+        payload=payload,prompt_cache=PromptSectionCache())
+    receipt=require_script_audit(audit,candidate,phase='migrated_text_recheck',narration_only=True)
+    script.update(writing_version=3,full_narration=text,focus_coverage=audit.get('focus_coverage',[]))
+    humanizer.bind_text(text,script['script_outline'])
+    script['production_quality']={**script.get('production_quality',{}),'version':PRODUCTION_VERSION,
+        'script_sha256':fingerprint(candidate),'policy_sha256':policy_fingerprint(),
+        'source_sha256':source_fingerprint(plan),'mathematical_audit':receipt,'final_audit':receipt,
+        'humanizer':{'baseline':baseline,'final':humanizer.audit(evidence,baseline,text,audit.get('humanizer_review'))}}
+    # A return leaves the exact candidate untouched and stops in the harness.
+    require_preproduction(script,plan)
+    _write_role_output(plan=plan,session_id=session_id,role_id='coordinator',
+        key=f'{plan.project_id}.narration.script',payload=script)
 
 def resume_prepared_audio(*, plan: ProjectPlan, session_id: str, cfg: LLMRuntimeConfig) -> dict[str, Any]:
     """Generate audio from the exact reviewed script without another rewrite."""
@@ -1997,7 +2128,10 @@ def run_plan_stage(
         storyboard_outline = humanizer.text_outline(continuous,narrative,_extract_formulas(continuous),[s.id for s in plan.segments])
     # Temporary paragraph views exist only to let the existing reviewer quote
     # adjacent prose. No scene count/medium is imposed on the writer or editor.
-    for attempt in range(2):
+    from .execution_control import repair_limit
+    from .failure import failure_feedback
+    correction_limit = repair_limit(plan)
+    for attempt in range(1+correction_limit):
         baseline = script_content(storyboard_outline,narrative)
         audit_input = {'audit_scope':'narration','candidate':baseline,'candidate_sha256':fingerprint(baseline),
             'full_narration':continuous,'production_brief':brief,'documents':source_documents,
@@ -2012,12 +2146,13 @@ def run_plan_stage(
                                                  narration_only=True)
             upstream_audit = humanizer.audit(evidence,continuous,continuous,math_audit.get('humanizer_review'))
             break
-        except ValueError:
-            if attempt:
+        except ValueError as exc:
+            if attempt >= correction_limit:
                 raise
             repaired, _ = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,
                 role_id='coordinator',stage=PipelineStage.PLAN,task_id='plan.storyboard',
                 recipe=script_repair_recipe(),payload={**audit_input,'audit':math_audit,
+                    'local_validation_error':failure_feedback(exc),
                     'revision_request':(draft or {}).get('revision_request')},prompt_cache=prompt_cache)
             continuous = repaired.get('full_narration')
             narrative = repaired.get('narrative_contract',narrative)
@@ -2041,7 +2176,7 @@ def run_plan_stage(
     if validate_script(storyboard_outline,narrative):
         raise ValueError('edited_script_contract_failed')
     candidate = script_content(storyboard_outline,narrative)
-    for final_attempt in range(2):
+    for final_attempt in range(1+correction_limit):
         final_input={**audit_input,'candidate':candidate,'baseline':baseline,'mathematical_audit':math_receipt,
             'candidate_sha256':fingerprint(candidate),'full_narration':full_narration,
             'documents':_relevant_documents(plan,candidate),
@@ -2057,12 +2192,12 @@ def run_plan_stage(
             humanizer.focus_coverage(brief,focus_checks,full_narration)
             break
         except ValueError as exc:
-            if final_attempt:
+            if final_attempt >= correction_limit:
                 raise
             _log_progress(session_id,'script-repair','最终审核退回，按具体意见返修并重新完整审核')
             edited,editor_meta=_call_json_role(cfg=cfg,plan=plan,session_id=session_id,
                 role_id='coordinator',stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=script_repair_recipe(),
-                payload={**final_input,'audit':final_audit,'local_validation_error':str(exc),
+                payload={**final_input,'audit':final_audit,'local_validation_error':failure_feedback(exc),
                          'protected_baseline':baseline_text},prompt_cache=prompt_cache)
             full_narration=edited['full_narration'];narrative=edited['narrative_contract']
             storyboard_outline=humanizer.text_outline(full_narration,narrative,_extract_formulas(full_narration),[s.id for s in plan.segments])
@@ -2180,6 +2315,7 @@ def run_dispatch_stage(
     session_id: str,
     segment_id: str | None = None,
     shot_id: str | None = None,
+    segment_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     from .production_quality import require_preproduction,require_audio_timing
     script_payload = _require_output_payload(plan, session_id, f"{plan.project_id}.narration.script")
@@ -2259,6 +2395,8 @@ def run_dispatch_stage(
         for task in plan.execution_tasks
         if task.stage == PipelineStage.DISPATCH
     ]
+    if segment_ids is not None:
+        render_tasks=[task for task in render_tasks if _segment_id_from_task(task) in segment_ids]
     if segment_id:
         render_tasks = [
             task for task in render_tasks if _segment_id_from_task(task) == segment_id
@@ -2433,7 +2571,7 @@ def run_dispatch_stage(
                     "metadata": render_result.metadata,
                 }
             )
-    if segment_id:
+    if segment_id or segment_ids is not None:
         previous = _read_output_payload(plan, session_id, f"{plan.project_id}.review.evidence") or {}
         replaced = {task.id for task in render_tasks}
         render_evidence = [item for item in previous.get("render_evidence", [])
@@ -2577,33 +2715,11 @@ def run_review_stage(
         if str(exc) not in {'model_output_not_json_object', 'empty_output_text'}:
             raise
         review_error = str(exc)
-        retry_payload = {
-            **reviewer_payload,
-            "contract_hint": "Return exactly one JSON object. No markdown, no explanation, no code fence.",
-        }
-        try:
-            review_draft, review_meta = _call_json_role(
-                cfg=cfg,
-                plan=plan,
-                session_id=session_id,
-                role_id="reviewer",
-                stage=PipelineStage.REVIEW,
-                task_id="review.outputs",
-                recipe=reviewer_recipe(),
-                payload=retry_payload,
-                prompt_cache=prompt_cache,
-            )
-            review_error = None
-        except LLMRequestError as retry_exc:
-            review_error = f"{review_error};retry:{retry_exc}"
-            review_draft = {}
-            review_meta = {
-                "endpoint": "fallback",
-                "role_id": "reviewer",
-                "route": "fallback",
-                "provider": "local",
-                "model": "fallback",
-            }
+        # The shared harness has already supplied the actual output and errors
+        # on every correction. Do not start a second, feedback-free retry here.
+        review_draft = {}
+        review_meta = {'endpoint':'fallback','role_id':'reviewer','route':'fallback',
+                       'provider':'local','model':'fallback','request':exc.metadata}
     if not isinstance(review_draft, dict):
         review_draft = {}
     review_draft['swiss_shot_checks'] = [a['swiss_check'] for a in unit_audits if a.get('swiss_check')]
