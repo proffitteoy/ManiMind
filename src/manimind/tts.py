@@ -216,6 +216,97 @@ class CommandTTSAdapter:
         return str(target)
 
 
+def validate_local_speech() -> dict:
+    """Check the selected offline environment without loading either model."""
+    python = os.environ.get('MANIMIND_LOCAL_SPEECH_PYTHON','')
+    tts_dir = os.environ.get('MANIMIND_LOCAL_TTS_MODEL_DIR','')
+    asr_dir = os.environ.get('MANIMIND_LOCAL_ASR_MODEL_DIR','')
+    reference = os.environ.get('MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO','')
+    if not python or not Path(python).is_file() or not reference or not Path(reference).is_file():
+        raise RuntimeError('local_speech_setup_required:请先运行scripts/setup-local-speech.ps1')
+    env = os.environ.copy()
+    env['PYTHONPATH'] = str(Path(__file__).resolve().parents[1])
+    result = subprocess.run([python,'-m','manimind.local_speech','check','--tts',tts_dir,'--asr',asr_dir],
+                            env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180)
+    if result.returncode:
+        raise RuntimeError('local_speech_setup_incomplete:'+result.stderr[-1000:])
+    return json.loads(result.stdout)
+
+
+class VibeVoiceTTSAdapter:
+    """One local long-form generation; no independent sentence candidates."""
+
+    def synthesize(self, job: TTSJob) -> str:
+        from .local_speech import model_identity
+        from .execution_control import current_task, digest, run_logged_process
+        from .runtime_store import _write_json
+        started = time.perf_counter()
+        model = Path(os.environ.get('MANIMIND_LOCAL_TTS_MODEL_DIR',''))
+        reference = Path(os.environ.get('MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO',''))
+        python = os.environ.get('MANIMIND_LOCAL_SPEECH_PYTHON','')
+        if not python or not Path(python).is_file() or not reference.is_file():
+            raise RuntimeError('local_speech_setup_required')
+        env = os.environ.copy()
+        env.update(HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',HF_HUB_DISABLE_IMPLICIT_TOKEN='1',PYTHONIOENCODING='utf-8')
+        env['PYTHONPATH'] = str(Path(__file__).resolve().parents[1])
+        versions = subprocess.run([python,'-c','import importlib.metadata as m,json; print(json.dumps({n:m.version(n) for n in ["torch","transformers","diffusers","soundfile","librosa","accelerate"]}))'],
+            env=env,capture_output=True,text=True,encoding='utf-8',timeout=30,check=True)
+        inputs = {'provider':'vibevoice','text':job.script_text,'model':model_identity(model),
+            'reference_sha256':hashlib.sha256(reference.read_bytes()).hexdigest(),
+            'versions':json.loads(versions.stdout),'generation_revision':job.generation_revision,
+            'device':'cpu','dtype':'float32','max_new_tokens':16384,
+            'adapter_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            'worker_sha256':hashlib.sha256(Path(__file__).with_name('local_speech.py').read_bytes()).hexdigest()}
+        request_sha = digest(inputs)
+        target = Path(job.output_path).resolve().parent/'vibevoice'/f'{request_sha}.wav'
+        receipt_path = target.with_suffix('.receipt.json')
+        if target.is_file() and receipt_path.is_file():
+            receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+            if receipt.get('inputs') != inputs or receipt.get('wav_sha256') != hashlib.sha256(target.read_bytes()).hexdigest():
+                raise ValueError('local_speech_cache_changed')
+            _local_compute_event(job,{'provider':'vibevoice','phase':'cache_hit','request_sha256':request_sha,
+                                     'elapsed_seconds':time.perf_counter()-started})
+            return str(target)
+        pending = target.with_suffix('.pending.wav')
+        if target.exists() or receipt_path.exists() or pending.exists():
+            raise RuntimeError('local_speech_incomplete_candidate_requires_explicit_return:'+str(target if target.exists() else pending))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        text = target.with_suffix('.input.txt'); text.write_text(job.script_text,encoding='utf-8')
+        scope = current_task()
+        log = (Path(scope['plan'].runtime_layout.session_context_root)/scope['session_id']/'local-speech.log'
+               if scope else target.with_suffix('.log'))
+        event = digest([request_sha,os.getpid(),time.time_ns()])
+        _local_compute_event(job,{'provider':'vibevoice','phase':'started','event_id':event,'request_sha256':request_sha})
+        try:
+            result = run_logged_process([python,'-u','-m','manimind.local_speech','tts','--model',str(model.resolve()),
+                '--reference',str(reference.resolve()),'--text',str(text),'--output',str(pending),
+                '--seed',str(job.generation_revision)],env=env,log_path=log,
+                timeout=int(os.environ.get('MANIMIND_LOCAL_SPEECH_TIMEOUT','14400')),
+                stop_path=scope['root']/'stop-requested' if scope else None)
+            if result.returncode or not pending.is_file():
+                raise RuntimeError('local_speech_generation_failed:'+str(log))
+            with wave.open(str(pending),'rb') as audio:
+                if audio.getnchannels()!=1 or audio.getsampwidth()!=2 or not audio.getnframes():
+                    raise ValueError('local_speech_invalid_wave')
+            pending.replace(target)
+            _write_json(receipt_path,{'inputs':inputs,'request_sha256':request_sha,
+                'synthesis_scope':'complete_narration','wav_sha256':hashlib.sha256(target.read_bytes()).hexdigest(),
+                'text_direction_supported':False,'delivery_control':'reference audio; complete-take ASR and human listening required',
+                'writer':'local VibeVoice adapter','consumers':['timeline','reviewer','finalize'],
+                'lifecycle':'this full manuscript, model, reference and revision',
+                'invalidation':'any input, dependency, model, waveform or worker change'})
+        except Exception as exc:
+            saved = target if target.is_file() else pending
+            exc.audio_diagnostic = {'detail':str(exc),'scope':'complete_narration','log_path':str(log),
+                **({'audio_path':str(saved)} if saved.is_file() else {})}
+            _local_compute_event(job,{'provider':'vibevoice','phase':'failed','event_id':event,'counts_known':False,
+                                     'worker_runs':1,'elapsed_seconds':time.perf_counter()-started})
+            raise
+        _local_compute_event(job,{'provider':'vibevoice','phase':'completed','event_id':event,'counts_known':True,
+            'worker_runs':1,'model_generations':1,'chunk_cache_hits':0,'elapsed_seconds':time.perf_counter()-started})
+        return str(target)
+
+
 class _NoSpeechRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -903,6 +994,8 @@ def build_tts_adapter(provider: str = "noop") -> TTSAdapter:
         return ElevenLabsTTSAdapter()
     if normalized == "pocket_tts":
         return PocketTTSAdapter()
+    if normalized == 'vibevoice':
+        return VibeVoiceTTSAdapter()
     if normalized in {"f5_tts", "f5-tts", "f5"}:
         return F5TTSAdapter(
             model=os.environ.get("MANIMIND_F5_MODEL", "F5TTS_v1_Base").strip()

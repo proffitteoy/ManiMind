@@ -227,7 +227,7 @@
       "y": -300,
       "width": 320,
       "height": 540,
-      "text": "# 外部与可选执行能力\n\n- `pdf/` -> ingest 增强\n- `resources/skills/html-animation/`\n- `resources/references/hyperframes/`\n- `resources/skills/manim/SKILL.md`\n- 隔离 ManimGL -> worker_adapters\n- 独立 GPU speech_service -> tts\n- ElevenLabs 官方 HTTPS TTS -> tts.py\n- Pocket TTS 中文模型 + 独立 Python -> tts.py\n- 原始声学门禁 -> 有界恒定增益 -> PCM复测\n- 32/40分组共享已尝试文字/种子，避免重复推理\n- 本地参考音频 + 文件指纹 -> 音频缓存\n- WAV + 回执 -> timing / review / finalize\n- HTTPS 或维护者已有私有隧道\n\n只调用外部引擎；凭据、主机与权重不入仓库",
+      "text": "# 外部与可选执行能力\n\n- `pdf/` -> ingest 增强\n- `resources/skills/html-animation/`\n- `resources/references/hyperframes/`\n- `resources/skills/manim/SKILL.md`\n- 隔离 ManimGL -> worker_adapters\n- 独立 GPU speech_service -> tts\n- ElevenLabs 官方 HTTPS TTS -> tts.py\n- 旧Pocket音轨/回执仅兼容复查；环境与权重退役\n- VibeVoice HF整稿 + 独立CPU worker -> local_speech.py\n- TTS退出后独立Whisper ASR -> 整轨检查 -> 唯一实测词边界\n- setup-local-speech只安装/下载，start-local-speech离线准入\n- 新整稿仅做只读测量；旧Pocket增益记录只作历史证据\n- 旧Pocket分组诊断仅兼容读取，不再安装或启动旧模型\n- 本地参考音频 + 文件指纹 -> 音频缓存\n- WAV + 回执 -> timing / review / finalize\n- HTTPS 或维护者已有私有隧道\n\n只调用外部引擎；凭据、主机与权重不入仓库",
       "color": "5"
     },
     {
@@ -238,7 +238,7 @@
       "width": 800,
       "height": 240,
       "color": "3",
-      "text": "# 制作质量v2\n\nexecutor: 事实 → 通稿/数学范围预审 → 语言编辑 → 完整数学与语体复审 → 人批准 → API口播转换/独立复核 → 整稿配音/实际ASR检查 → 配音试听 → 锁定音轨与句子/关键词时间轴 → 分镜/样片 → 分批制作 → 最终审核\nproduction_quality.py: 文本/来源/规则SHA门禁；纯TeX间距恢复已审原字节，其他公式修改阻断\ntts.py: 整稿一次提交 → 完整WAV；Pocket/F5短块实现不支持正式整稿，明确阻断\naudio_timeline.py: 完整WAV之后校验真实字符时间戳并无损取样，供视觉定位\nexecutor._prepare_spoken_narration: API数学读法/英文音译 → 独立reviewer → spoken-narration.json\naudio_quality.py: 实际ASR重复/遗漏疑点、局部语速/公式停顿、局部LUFS/真峰值/平顶；失败保留整条，不抽换句子\nvisual_quality.py + frame-ocr.ps1: 真实帧OCR/色板；人工完整视听\nscript-only停在配音前，plan.storyboard未完成；失败不得批准与finalize\n预审退回 → coordinator定向返修一次 → 重新数学审查；仍不通过就阻断\n显式script-draft只作为未审输入；不继承旧回执，当前来源下重审/编辑/复核\n已认可稿：锁定旁白/公式 → 卡片墙视觉重排与复审 → 配音续跑；规则变化只复审、不改稿\n发声速度与停顿分测；发音字典绑定声音回执；真实帧失败进入限定修复\nREVIEW按容量发送真实关键帧图片与SHA、必要源码最多24000字符；未变逐镜审核复用，最终短摘要汇总\n显式配置渲染器优先于全局PATH；视频末尾按WAV对齐，差异超1秒阻断\nAI门禁通过 → review-cut MP4，不伪造人工批准；正式finalize仍须人工审核\nwriting_version=3：full_narration为正文，编辑后按Unicode范围无损分段；配音以整篇为一次任务，失败不拼接候选\n讲稿审核audit_scope=narration：只审正文，分镜留在锁定音轨后；历史审核折叠显示，正文回执不批准画面\n整稿配音：audio.complete_narration；原始完整WAV直接试听与交付；旧逐段WAV不能复用成整稿；时间戳缺失不得按字数切分"
+      "text": "# 制作质量v2\n\nexecutor: 事实 → 通稿/数学范围预审 → 语言编辑 → 完整数学与语体复审 → 人批准 → API口播转换/独立复核 → 整稿配音/实际ASR检查 → 配音试听 → 锁定音轨与句子/关键词时间轴 → 分镜/样片 → 分批制作 → 最终审核\nproduction_quality.py: 文本/来源/规则SHA门禁；纯TeX间距恢复已审原字节，其他公式修改阻断\ntts.py: 整稿一次提交 → 完整WAV；Pocket/F5短块实现不支持正式整稿，明确阻断\naudio_timeline.py: 完整WAV之后校验真实字符时间戳或唯一精确ASR词边界并无损取样，供视觉定位；不插值\nexecutor._prepare_spoken_narration: API数学读法/英文音译 → 独立reviewer → spoken-narration.json\naudio_quality.py: 实际ASR重复/遗漏疑点、局部语速/公式停顿、局部LUFS/真峰值/平顶；失败保留整条，不抽换句子\nvisual_quality.py + frame-ocr.ps1: 真实帧OCR/色板；人工完整视听\nscript-only停在配音前，plan.storyboard未完成；失败不得批准与finalize\n预审退回 → coordinator定向返修一次 → 重新数学审查；仍不通过就阻断\n显式script-draft只作为未审输入；不继承旧回执，当前来源下重审/编辑/复核\n已认可稿：锁定旁白/公式 → 卡片墙视觉重排与复审 → 配音续跑；规则变化只复审、不改稿\n发声速度与停顿分测；发音字典绑定声音回执；真实帧失败进入限定修复\nREVIEW按容量发送真实关键帧图片与SHA、必要源码最多24000字符；未变逐镜审核复用，最终短摘要汇总\n显式配置渲染器优先于全局PATH；视频末尾按WAV对齐，差异超1秒阻断\nAI门禁通过 → review-cut MP4，不伪造人工批准；正式finalize仍须人工审核\nwriting_version=3：full_narration为正文，编辑后按Unicode范围无损分段；配音以整篇为一次任务，失败不拼接候选\n讲稿审核audit_scope=narration：只审正文，分镜留在锁定音轨后；历史审核折叠显示，正文回执不批准画面\n整稿配音：audio.complete_narration；原始完整WAV直接试听与交付；旧逐段WAV不能复用成整稿；时间戳缺失不得按字数切分"
     },
     {
       "id": "node-shared-design",

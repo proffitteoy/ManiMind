@@ -264,7 +264,7 @@ def review_page(plan, current, *, audio_review_error=None):
         link(diagnostic.get('log_path'), '打开候选测量与完整失败日志')
         body.append('<p>资料与讲稿的批准保留。'+('可在终端写“全片配音”及具体修改意见，退回后按整稿重录；也可以定位到某段说明问题。' if audio_review_error else '修复后重开终端再继续；这里不会启动配音或调用模型。')+'</p>')
     elif checkpoint == 'audio':
-        body.append('<p>请完整试听，检查发音、句间连贯、音色及语调；核对下列实测范围。输入“继续”即确认这些内容。范围来自实际TTS块，不声称词级对齐。</p>')
+        body.append('<p>请完整试听，检查发音、句间连贯、音色及语调；核对下列实测范围。输入“继续”即确认这些内容。显示的范围仍需结合试听核对，不代表逐词对齐。</p>')
         audio = current.get('audio_master')
         if audio:
             body.append(f'<audio controls src="{esc(Path(audio).resolve().as_uri())}"></audio>')

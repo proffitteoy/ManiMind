@@ -1,0 +1,254 @@
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+import wave
+
+import numpy as np
+import pytest
+
+from production_fixtures import write_voice
+from manimind import local_speech
+from manimind.runtime_store import _write_json
+from manimind.tts import TTSJob, build_tts_adapter
+from test_execution_control import plan
+
+
+@pytest.fixture
+def local_runtime(tmp_path,monkeypatch):
+    model = tmp_path/'model'; model.mkdir()
+    weights = model/'weights.safetensors'; weights.write_bytes(b'offline model artifact fixture')
+    _write_json(model/'manimind-model.json',{'repo':'fixture','revision':'fixed',
+        'files':{weights.name:hashlib.sha256(weights.read_bytes()).hexdigest()}})
+    python = tmp_path/'python.exe'; python.write_bytes(b'isolated executable fixture')
+    reference = write_voice(tmp_path/'reference.wav','参考声音。')
+    for key,value in {'MANIMIND_LOCAL_SPEECH_PYTHON':str(python),'MANIMIND_LOCAL_TTS_MODEL_DIR':str(model),
+                      'MANIMIND_LOCAL_ASR_MODEL_DIR':str(model),'MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO':reference}.items():
+        monkeypatch.setenv(key,value)
+    monkeypatch.setattr('manimind.tts.subprocess.run',lambda *a,**kw:SimpleNamespace(
+        stdout=json.dumps({'torch':'fixture','transformers':'fixture'}),returncode=0))
+    return model
+
+
+@pytest.mark.parametrize('failure',[False,True])
+def test_adapter_runs_one_whole_take_and_never_retries_or_replaces_failed_audio(local_runtime,tmp_path,monkeypatch,failure):
+    calls=[]
+    text='第一部分完整讲解。\n第二部分包括公式中文读法。'
+    def run(command,**kwargs):
+        calls.append(command)
+        assert Path(command[command.index('--text')+1]).read_text(encoding='utf-8') == text
+        assert kwargs['env']['HF_HUB_OFFLINE']=='1'
+        assert kwargs['env']['PYTHONPATH']==str(Path(local_speech.__file__).resolve().parents[1])
+        write_voice(command[command.index('--output')+1],text,duration=3)
+        return SimpleNamespace(returncode=1 if failure else 0)
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',run)
+    adapter=build_tts_adapter('vibevoice')
+    job=TTSJob('demo',text,str(tmp_path/'whole.wav'),complete_narration=True)
+    if failure:
+        with pytest.raises(RuntimeError,match='generation_failed') as error:
+            adapter.synthesize(job)
+        candidate=Path(error.value.audio_diagnostic['audio_path'])
+        before=candidate.read_bytes()
+        with pytest.raises(RuntimeError,match='explicit_return'):
+            adapter.synthesize(job)
+        assert candidate.read_bytes()==before and not list(tmp_path.rglob('*.receipt.json'))
+    else:
+        output=Path(adapter.synthesize(job))
+        before=output.read_bytes()
+        assert adapter.synthesize(job)==str(output) and output.read_bytes()==before
+        receipt=json.loads(output.with_suffix('.receipt.json').read_text(encoding='utf-8'))
+        assert receipt['synthesis_scope']=='complete_narration' and 'alignment' not in receipt
+        output.write_bytes(before+b'changed')
+        with pytest.raises(ValueError,match='cache_changed'):
+            adapter.synthesize(job)
+    assert len(calls)==1
+
+
+def test_changed_model_is_detected_before_any_generation(local_runtime,tmp_path,monkeypatch):
+    (local_runtime/'weights.safetensors').write_bytes(b'changed')
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',lambda *a,**kw:pytest.fail('changed model cannot run'))
+    with pytest.raises(ValueError,match='model_file_changed'):
+        build_tts_adapter('vibevoice').synthesize(TTSJob('demo','整稿。',str(tmp_path/'out.wav'),complete_narration=True))
+
+
+def test_unready_local_backend_stops_before_spoken_api(monkeypatch):
+    from manimind.executor import _synthesize_and_build_timing
+    monkeypatch.setenv('MANIMIND_TTS_PROVIDER','vibevoice')
+    def unavailable(): raise RuntimeError('local_speech_setup_required')
+    monkeypatch.setattr('manimind.tts.validate_local_speech',unavailable)
+    monkeypatch.setattr('manimind.executor._prepare_spoken_narration',lambda *a:pytest.fail('not ready; no API'))
+    with pytest.raises(RuntimeError,match='local_speech_setup_required'):
+        _synthesize_and_build_timing(plan=object(),session_id='offline',cfg=object(),
+            storyboard_outline=[{'segment_id':'one','narration':'整稿。'}],handoff_notes={})
+
+
+def test_local_work_list_binds_asr_settings_without_paid_speech(plan,local_runtime,monkeypatch):
+    from manimind.production_control import work_list
+    monkeypatch.setenv('MANIMIND_TTS_PROVIDER','vibevoice')
+    monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["offline-asr", "{audio}", "{output}"]')
+    before=work_list(plan,'audio')
+    task=next(row for row in before['allowed'] if row['task_id']=='audio.complete_narration')
+    assert task['local_compute'] and task['max_sends']==0
+    assert any(row['task_id']=='audio.spoken-reading' for row in before['allowed'])
+    monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["changed-asr", "{audio}", "{output}"]')
+    assert work_list(plan,'audio')['work_id']!=before['work_id']
+
+
+def test_local_compute_can_read_new_voice_jobs_alongside_old_pocket_repair_logs(plan):
+    from manimind.execution_control import ledger_summary
+    from manimind.runtime_store import _append_jsonl
+    root=Path(plan.runtime_layout.project_context_dir)
+    for row in [[], {'phase':'repair','provider':'pocket_tts','round':1}, {'phase':'failed'},
+                {'phase':'completed','provider':'vibevoice','event_id':'whole','counts_known':True,
+                 'elapsed_seconds':1,'worker_runs':1,'model_generations':1}]:
+        _append_jsonl(root/'local-compute.jsonl',row)
+    result=ledger_summary(root)['local_compute']
+    assert result['provider']=='mixed' and result['model_generations_recorded']==1
+    assert result['invalid_log_lines']==1 and result['unattributed_records']==1 and result['unknown_generation_jobs']==1
+
+
+@pytest.mark.parametrize('eos',[True,False])
+def test_worker_calls_generate_once_with_whole_script_and_preserves_truncated_candidate(tmp_path,monkeypatch,eos):
+    from contextlib import nullcontext
+    text=tmp_path/'whole.txt'; text.write_text('完整稿件第一句。\n接着完整稿件第二句。',encoding='utf-8')
+    calls=[]; conversations=[]
+    signal=np.linspace(-.1,.1,16000)
+    audio=SimpleNamespace(detach=lambda:SimpleNamespace(cpu=lambda:SimpleNamespace(
+        float=lambda:SimpleNamespace(numpy=lambda:signal))))
+    class Batch(dict):
+        def to(self,*args): return self
+    def generate(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(audio=[audio],sequences=np.array([[3,4,9 if eos else 4]]))
+    model=SimpleNamespace(eval=lambda:SimpleNamespace(generate=generate,
+        config=SimpleNamespace(text_config=SimpleNamespace(max_position_embeddings=65536)),
+        generation_config=SimpleNamespace(eos_token_id=9)))
+    processor=SimpleNamespace(feature_extractor=SimpleNamespace(sampling_rate=16000),
+        apply_chat_template=lambda conversation,**kwargs:(conversations.append(conversation) or Batch(
+            input_ids=SimpleNamespace(shape=(1,25)))))
+    def save(path,values,rate,**kwargs):
+        assert kwargs['subtype']=='PCM_16'
+        with wave.open(str(path),'wb') as current:
+            current.setnchannels(1);current.setsampwidth(2);current.setframerate(rate)
+            current.writeframes(np.rint(values*32768).astype('<i2').tobytes())
+    monkeypatch.setitem(sys.modules,'torch',SimpleNamespace(set_num_threads=lambda _:None,
+        float32='fp32',inference_mode=nullcontext))
+    monkeypatch.setitem(sys.modules,'soundfile',SimpleNamespace(write=save))
+    monkeypatch.setitem(sys.modules,'transformers',SimpleNamespace(set_seed=lambda _:None,
+        AutoProcessor=SimpleNamespace(from_pretrained=lambda *a,**kw:processor),
+        AutoModelForTextToWaveform=SimpleNamespace(from_pretrained=lambda *a,**kw:model)))
+    output=tmp_path/'complete.wav'
+    if eos:
+        local_speech.synthesize(tmp_path,tmp_path/'ref.wav',text,output,23)
+    else:
+        with pytest.raises(RuntimeError,match='generation_truncated'):
+            local_speech.synthesize(tmp_path,tmp_path/'ref.wav',text,output,23)
+    assert len(calls)==1 and calls[0]['max_new_tokens']==16384
+    assert conversations[0][0]['content'][0]['text']==text.read_text(encoding='utf-8')
+    assert output.is_file()  # truncated complete candidate is kept for diagnosis
+
+
+def test_local_asr_reads_wave_without_manuscript_or_tts_prompt(local_runtime,tmp_path,monkeypatch):
+    calls=[]
+    def transcribe(path,**kwargs):
+        calls.append((path,kwargs))
+        words=[SimpleNamespace(word='实际听到',start=.1,end=.8),SimpleNamespace(word='的内容。',start=.8,end=1.2)]
+        return iter([SimpleNamespace(words=words)]),SimpleNamespace(language='zh')
+    monkeypatch.setitem(sys.modules,'faster_whisper',SimpleNamespace(WhisperModel=lambda *a,**kw:SimpleNamespace(transcribe=transcribe)))
+    audio=Path(write_voice(tmp_path/'voice.wav','测试。'))
+    output=tmp_path/'asr.json'
+    local_speech.transcribe(local_runtime,audio,output)
+    result=json.loads(output.read_text(encoding='utf-8'))
+    assert result['source']=='asr' and result['wav_sha256']==hashlib.sha256(audio.read_bytes()).hexdigest()
+    assert [w['text'] for w in result['words']]==['实际听到','的内容。']
+    assert calls[0][1]['word_timestamps'] and not calls[0][1]['condition_on_previous_text']
+    assert 'initial_prompt' not in calls[0][1] and 'prefix' not in calls[0][1]
+
+
+def test_builtin_asr_process_does_not_inherit_console_dependencies(tmp_path,monkeypatch):
+    from manimind.audio_quality import check_complete_take
+    path=Path(write_voice(tmp_path/'voice.wav','实际内容。',duration=2))
+    monkeypatch.setenv('PYTHONPATH','unrelated-console-packages')
+    monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND',json.dumps(
+        ['python','-m','manimind.local_speech','asr','--audio','{audio}','--output','{output}']))
+    def run(command,**kwargs):
+        assert kwargs['env']['PYTHONPATH']==str(Path(local_speech.__file__).resolve().parents[1])
+        _write_json(Path(command[-1]),{'source':'asr','wav_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
+            'words':[{'text':'实际内容。','start_seconds':.1,'end_seconds':1.2}]})
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',run)
+    monkeypatch.setattr('manimind.audio_quality.measure_loudness',lambda *a,**kw:{'integrated_lufs':-18,'true_peak_dbtp':-2})
+    assert check_complete_take(path,'实际内容。')['transcript']['source']=='asr'
+
+
+@pytest.mark.parametrize('failure',[None,'ambiguous','inside_word','bad_sha','bad_time'])
+def test_asr_alignment_uses_only_unique_word_boundaries_and_keeps_pcm(tmp_path,failure):
+    from manimind.audio_timeline import split_complete_audio
+    first='声音在这里形成完整结构。'; second='随后我们继续观察变化。'
+    path=Path(write_voice(tmp_path/'complete.wav',first+second,duration=4))
+    before=path.read_bytes()
+    transcript={'source':'asr','wav_sha256':hashlib.sha256(before).hexdigest(),'words':[
+        {'text':first,'start_seconds':.1,'end_seconds':.7},
+        {'text':second,'start_seconds':1.25,'end_seconds':3.9}]}
+    if failure=='ambiguous':
+        transcript['words']=[{'text':first,'start_seconds':.1,'end_seconds':.7},
+            {'text':second+first,'start_seconds':1,'end_seconds':2},
+            {'text':second,'start_seconds':2,'end_seconds':3.9}]
+    elif failure=='inside_word':
+        transcript['words']=[{'text':first+second,'start_seconds':.1,'end_seconds':3.9}]
+    elif failure=='bad_sha': transcript['wav_sha256']='changed'
+    elif failure=='bad_time': transcript['words'][1]['end_seconds']=float('nan')
+    outline=[{'segment_id':'one','narration':first},{'segment_id':'two','narration':second}]
+    if failure:
+        with pytest.raises(ValueError,match='complete_audio_asr_'):
+            split_complete_audio(path,outline,transcript=transcript)
+        assert path.read_bytes()==before and not (tmp_path/'aligned').exists()
+        return
+    result=split_complete_audio(path,outline,transcript=transcript)
+    assert result['one']['duration_seconds']==1.25
+    chunks=[]
+    for value in result.values():
+        audio=Path(value['audio_path'])
+        with wave.open(str(audio),'rb') as current: chunks.append(current.readframes(current.getnframes()))
+        assert json.loads(audio.with_suffix('.receipt.json').read_text(encoding='utf-8'))['alignment_source']=='asr_boundary'
+    with wave.open(str(path),'rb') as current:
+        assert b''.join(chunks)==current.readframes(current.getnframes())
+    assert path.read_bytes()==before
+
+
+@pytest.mark.parametrize('case',['resume','wrong_hash','wrong_revision'])
+def test_model_download_resumes_and_requires_official_file_and_revision_hashes(tmp_path,monkeypatch,case):
+    data=b'verifiable local model data fixture'
+    sha=hashlib.sha256(data).hexdigest()
+    item=SimpleNamespace(rfilename='model.safetensors',lfs=SimpleNamespace(sha256=sha),size=len(data))
+    def info(repo,**kwargs):
+        return SimpleNamespace(sha='changed' if case=='wrong_revision' else kwargs['revision'],siblings=[item])
+    monkeypatch.setitem(sys.modules,'huggingface_hub',SimpleNamespace(HfApi=lambda **kw:SimpleNamespace(model_info=info)))
+    folder=tmp_path/'tts';folder.mkdir()
+    partial=folder/'model.safetensors.download';partial.write_bytes(data[:7])
+    requests=[]
+    class Response:
+        url='https://public-cdn.example/model'
+        def __init__(self,offset):
+            self.offset=offset;self.status_code=206 if offset else 200
+            self.headers={'Content-Range':f'bytes {offset}-{len(data)-1}/{len(data)}'}
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def raise_for_status(self): pass
+        def iter_content(self,**kw): yield b'wrong data' if case=='wrong_hash' else data[self.offset:]
+    def get(url,**kwargs):
+        offset=int(kwargs['headers']['Range'].split('=')[1].split('-')[0]) if kwargs['headers'] else 0
+        requests.append(offset);return Response(offset)
+    monkeypatch.setitem(sys.modules,'requests',SimpleNamespace(get=get))
+    if case!='resume':
+        with pytest.raises(ValueError,match='download_hash_mismatch' if case=='wrong_hash' else 'revision_changed'):
+            local_speech.install(tmp_path)
+        assert not (folder/'manimind-model.json').exists()
+        return
+    local_speech.install(tmp_path)
+    assert requests==[7,0]
+    assert (folder/'model.safetensors').read_bytes()==data and not partial.exists()
+    assert local_speech.model_identity(folder)['revision']==local_speech.TTS_REVISION
+    local_speech.install(tmp_path)
+    assert requests==[7,0]  # complete, verified files are not purchased or downloaded again

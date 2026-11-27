@@ -21,8 +21,8 @@ def timeline_path(plan) -> Path:
     return Path(plan.runtime_layout.project_context_dir) / 'audio-timeline.json'
 
 
-def split_complete_audio(path: Path, outline: list[dict]) -> dict:
-    """Slice a completed take using provider timestamps; never estimate timing."""
+def split_complete_audio(path: Path, outline: list[dict], *, transcript: dict | None = None) -> dict:
+    """Slice one take at provider timestamps or exact, measured ASR word boundaries."""
     from .bootstrap import sanitize_identifier
     receipt_path = path.with_suffix('.receipt.json')
     receipt = json.loads(receipt_path.read_text(encoding='utf-8')) if receipt_path.is_file() else {}
@@ -39,6 +39,7 @@ def split_complete_audio(path: Path, outline: list[dict]) -> dict:
     offsets = [0]
     for row in outline:
         offsets.append(offsets[-1]+len(row.get('spoken_text',row['narration'])))
+    source = 'provider_alignment' if alignment is not None else 'full_take'
     if alignment is not None:
         if not isinstance(alignment,dict):
             raise ValueError('complete_audio_alignment_invalid')
@@ -57,6 +58,39 @@ def split_complete_audio(path: Path, outline: list[dict]) -> dict:
                 raise ValueError('complete_audio_alignment_invalid')
             previous = end
         cuts = [0] + [round(starts[index]*params.framerate) for index in offsets[1:-1]] + [params.nframes]
+    elif transcript is not None and len(outline)>1:
+        import unicodedata
+        def key(value):
+            return ''.join(c for c in unicodedata.normalize('NFKC',value) if c.isalnum())
+        if transcript.get('source')!='asr' or transcript.get('wav_sha256')!=master_sha:
+            raise ValueError('complete_audio_asr_binding_mismatch')
+        actual, word_starts, previous = '', {}, 0.0
+        for word in transcript.get('words',[]):
+            a,b = word.get('start_seconds'),word.get('end_seconds')
+            if (not isinstance(word.get('text'),str) or not word['text'].strip()
+                    or any(type(t) not in (int,float) or not math.isfinite(t) for t in (a,b))
+                    or a<previous-1/params.framerate or b<=a or b>params.nframes/params.framerate):
+                raise ValueError('complete_audio_asr_time_invalid')
+            normalized = key(word['text'])
+            if normalized:
+                word_starts[len(actual)] = a
+                actual += normalized
+            previous = b
+        expected = key(text)
+        cuts, offset = [0], 0
+        for row in outline[:-1]:
+            offset += len(key(row.get('spoken_text',row['narration'])))
+            # Match both sides uniquely. Never interpolate inside an ASR word,
+            # use approximate character ratios, or hide a missing boundary.
+            left = min(8,offset); right = min(8,len(expected)-offset)
+            phrase = expected[offset-left:offset+right]
+            found = actual.find(phrase)
+            if (not left or not right or found<0 or actual.find(phrase,found+1)>=0
+                    or found+left not in word_starts):
+                raise ValueError('complete_audio_asr_boundary_unresolved:'+row['segment_id'])
+            cuts.append(round(word_starts[found+left]*params.framerate))
+        cuts.append(params.nframes)
+        source = 'asr_boundary'
     elif len(outline) == 1:
         cuts = [0, params.nframes]
     else:
@@ -66,7 +100,7 @@ def split_complete_audio(path: Path, outline: list[dict]) -> dict:
         raise failure
     if any(a>=b for a,b in zip(cuts,cuts[1:])):
         raise ValueError('complete_audio_alignment_empty_segment')
-    destination = path.parent/'aligned'/digest([master_sha,alignment])
+    destination = path.parent/'aligned'/digest([master_sha,alignment,transcript if source=='asr_boundary' else None])
     destination.mkdir(parents=True, exist_ok=True)
     result = {}
     for index, row in enumerate(outline):
@@ -86,7 +120,9 @@ def split_complete_audio(path: Path, outline: list[dict]) -> dict:
             'wav_sha256':hashlib.sha256(target.read_bytes()).hexdigest(),
             'chunks':[{'text':row['narration'],'sample_count':last-first,
                 'duration_seconds':(last-first)/params.framerate,'sample_rate':params.framerate,
-                'source':'provider_alignment' if alignment is not None else 'full_take'}],
+                'source':source}],
+            'alignment_source':source,
+            **({'asr_sha256':digest(transcript)} if source=='asr_boundary' else {}),
             'writer':'complete audio alignment','consumers':['timeline','reviewer','finalize'],
             'lifecycle':'sample slice of this complete take',
             'invalidation':'complete WAV, approved narration or provider timestamps change'}
@@ -162,7 +198,7 @@ def validate_timeline(plan, script: dict, *, require_confirmed: bool = True, tim
             start, end = sentence.get('start_seconds'), sentence.get('end_seconds')
             if (any(isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) for t in (start, end))
                     or start < last - 1e-6 or end <= start or end > span['duration_seconds'] + 1e-6
-                    or sentence.get('source') not in {'tts_chunk', 'human', 'provider_alignment', 'full_take'}):
+                    or sentence.get('source') not in {'tts_chunk', 'human', 'provider_alignment', 'full_take', 'asr_boundary'}):
                 raise ValueError(f'timeline_invalid_interval:{sid}')
             last = end
         names = set()

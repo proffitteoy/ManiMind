@@ -73,7 +73,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\sync-thirdparty-assets.ps1 -D
 powershell -ExecutionPolicy Bypass -File .\scripts\check-prerequisites.ps1
 ```
 
-制作质量门禁在编排环境使用 NumPy；首次运行生产链路前安装 `python -m pip install -e ".[pdf,llm,quality]"`。Pocket 模型依赖继续使用独立解释器，不安装到编排进程。
+制作质量门禁在编排环境使用 NumPy；首次运行生产链路前安装 `python -m pip install -e ".[pdf,llm,quality]"`。本地配音与ASR依赖使用独立解释器，不安装到编排进程。
 
 ## 关键约束
 
@@ -209,15 +209,23 @@ python -m manimind.speech_service --model-path '<本地模型目录>' --cache '<
 
 服务只监听 GPU 机器的 `127.0.0.1`；隧道由维护者按已有连接建立，本仓库不保存账号、主机或 token。客户端拒绝重定向及非回环明文 HTTP。音频与回执按请求指纹缓存在 `outputs/<project_id>/audio/remote-speech/`，有效的同请求缓存会复用；回执和音频都纳入审核绑定。更换远端权重后应更新 `MANIMIND_SPEECH_CACHE_VERSION`（默认 `1`）以生成新音频；缓存命中不证明远端模型仍未变化，也不等于人工听审通过。
 
-### Pocket TTS 本地中文旁白
+### 本地整稿配音与独立转写（VibeVoice / CPU）
 
-**当前安装的Pocket中文适配器依赖短块独立生成，不满足整稿连续配音要求，已禁止用于正式整稿任务。** 下述隔离环境和短样本能力保留用于诊断；启动正式项目时不会将整稿拆开兜底，也不会自动切换到付费服务。
+免费本地声音路径使用固定版本的VibeVoice 1.5B HF转换权重，整稿只调用一次`generate`；独立faster-whisper large-v3-turbo在声音进程退出后读取实际WAV。数学和英文口播转换仍使用原有API及独立审核，不会改用静态词典。不会自动选择付费配音。
 
-`MANIMIND_TTS_PROVIDER=pocket_tts` 使用本机 CPU，不需要配音 API key。中文接入使用上游列出的社区模型 [PocketTTS-ZH-6L](https://huggingface.co/hustfyb/PocketTTS-ZH-6L)，不是 Pocket TTS 默认的英文权重。当前适配固定 `pocket-tts==3.0.2`、`wetext==0.2.1`；模型 demo 的 tokenizer 接口与 4.0.1 不兼容，版本不符会显式报错。
+Windows先运行一次环境准备（只安装依赖、下载约7 GB权重并检查文件，不推理、不制作）：
 
-在独立环境安装 `.[speech-local]`，准备模型固定版本 `dbd96b917b7f85443abf249d456db0ffce0d638d` 的 `demo.py`、`tn.py`、`config.yaml`、`tokenizer.model` 和 `model_int8.pt`。设置 `MANIMIND_POCKET_PYTHON`（该环境解释器）、`MANIMIND_POCKET_MODEL_DIR` 和 `MANIMIND_POCKET_REFERENCE_AUDIO`（建议 3–10 秒清晰参考音频）。本次验证使用的环境与公开模型分别位于 `runtime/cache/pocket-tts/venv/`、`runtime/cache/pocket-tts/models/<revision>/`；它们不进入版本控制，也不改全局 Python。参考音频用于条件合成，不修改模型参数。
+```powershell
+.\scripts\setup-local-speech.ps1 -Python python
+.\scripts\start-local-speech.ps1 -Manifest configs/your-project.json -SessionId your-session -ReferenceAudio C:/path/to/reference.wav -CheckOnly
+.\scripts\start-local-speech.ps1 -Manifest configs/your-project.json -SessionId your-session -ReferenceAudio C:/path/to/reference.wav
+```
 
-适配器通过隔离子进程复用上游模型API、规范化和切分函数，强制离线与受限checkpoint加载。按完整标点均衡分组，先采用32 token上限，只有声学失败才重排一次到40 token上限；每块每种分组默认六次，可用`MANIMIND_POCKET_ATTEMPTS`设置1至12次，仅保留声学检查通过的候选。公式与字母读法按实际展开覆盖加权，不把整句误判为公式；不做时间拉伸或变调。`MANIMIND_POCKET_CALIBRATION_AUDIO`可指向已认可样音，独立于音色参考；默认使用参考。文本、模型、依赖、参考、校准、策略和代码指纹绑定WAV与回执；同配置的通过子句可在失败续跑时复用。速度、音高或削波异常会阻断流程。专业术语、漏读、自然度和相似度仍需实际听审；自动测量不等于听审通过。
+环境、权重及安装回执位于`runtime/cache/local-speech/`，与主编排环境隔离。启动脚本读取现有`.env`，显式选用`vibevoice`并装配本地ASR命令，保留原有模型API配置。默认CPU/float32适合有约32 GB内存的机器；实际耗时和听感须由用户正式执行后验收，尚未测得性能或自然度。生成上限16384 token，非EOS结束会保留候选并阻断；不抽换句子、不自动重抽。开关及状态生命周期见[制作质量流程](docs/制作质量流程.md#本地长稿声音路径2026-11-27)。
+
+ASR仅在整轨检查通过后为视觉分段提供可精确匹配的真实词边界；不在词内插值、不按字数分配时间。歧义或缺失边界会保留整条WAV及诊断并停止，不冒充后端字符时间戳。
+
+旧Pocket短块方案已退役，不再提供安装依赖和启动入口；已有音轨、回执及参考/校准音频保留供复查。
 
 ### ElevenLabs 中文旁白
 

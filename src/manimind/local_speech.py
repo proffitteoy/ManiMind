@@ -1,0 +1,192 @@
+"""Isolated, offline VibeVoice whole-take synthesis and independent Whisper ASR."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.metadata
+import json
+import os
+from pathlib import Path
+from urllib.parse import quote
+
+from .runtime_store import _write_json
+
+TTS_REPO = 'vibevoice/VibeVoice-1.5B-hf'
+TTS_REVISION = 'd4cd82eb4371bf3e3d088e1ea7fa4eefb60449bf'
+ASR_REPO = 'dropbox-dash/faster-whisper-large-v3-turbo'
+ASR_REVISION = '0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf'
+PACKAGES = ('torch', 'transformers', 'diffusers', 'accelerate', 'soundfile', 'librosa', 'faster-whisper')
+
+
+def model_identity(folder: Path) -> dict:
+    """Verify downloaded artifacts against the install receipt without loading weights."""
+    receipt = json.loads((folder/'manimind-model.json').read_text(encoding='utf-8'))
+    files = receipt.get('files', {})
+    if not files:
+        raise ValueError('local_speech_model_manifest_empty')
+    for name, expected in files.items():
+        path = (folder/name).resolve()
+        if not path.is_relative_to(folder.resolve()) or not path.is_file():
+            raise ValueError('local_speech_model_file_missing:'+name)
+        with path.open('rb') as stream:
+            actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if actual != expected:
+            raise ValueError('local_speech_model_file_changed:'+name)
+    return receipt
+
+
+def install(cache: Path) -> None:
+    """Download pinned data artifacts only. This never calls a model."""
+    from huggingface_hub import HfApi
+    import requests
+    for kind, repo, revision in [('tts', TTS_REPO, TTS_REVISION), ('asr', ASR_REPO, ASR_REVISION)]:
+        folder = cache/kind
+        folder.mkdir(parents=True,exist_ok=True)
+        info = HfApi(token=False).model_info(repo,revision=revision,files_metadata=True)
+        if info.sha != revision:
+            raise ValueError('local_speech_download_revision_changed')
+        for item in info.siblings:
+            name = item.rfilename
+            if Path(name).suffix not in {'.json','.safetensors','.bin','.txt','.tiktoken','.jinja'}:
+                continue
+            path = (folder/name).resolve()
+            if not path.is_relative_to(folder.resolve()):
+                raise ValueError('local_speech_download_path_invalid')
+            path.parent.mkdir(parents=True,exist_ok=True)
+            def matches(candidate):
+                if not candidate.is_file(): return False
+                if item.lfs:
+                    with candidate.open('rb') as stream:
+                        return hashlib.file_digest(stream,'sha256').hexdigest()==item.lfs.sha256
+                data=candidate.read_bytes()
+                return hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==item.blob_id
+            if matches(path): continue
+            pending=path.with_suffix(path.suffix+'.download')
+            if matches(pending):
+                pending.replace(path); continue
+            offset=pending.stat().st_size if pending.exists() else 0
+            if item.size is not None and offset>=item.size:
+                pending.unlink(); offset=0
+            url='https://huggingface.co/'+repo+'/resolve/'+revision+'/'+quote(name,safe='/')
+            print('Downloading '+kind+'/'+name+' from byte '+str(offset),flush=True)
+            with requests.get(url,headers={'Range':f'bytes={offset}-'} if offset else {},
+                              stream=True,timeout=(20,60)) as response:
+                response.raise_for_status()
+                if not response.url.startswith('https://'):
+                    raise ValueError('local_speech_download_requires_https')
+                if response.status_code==206:
+                    if not response.headers.get('Content-Range','').startswith(f'bytes {offset}-'):
+                        raise ValueError('local_speech_download_range_mismatch')
+                else:
+                    offset=0
+                with pending.open('ab' if offset else 'wb') as stream:
+                    mark=offset//(100*1024**2)
+                    for chunk in response.iter_content(chunk_size=1024**2):
+                        stream.write(chunk); offset+=len(chunk)
+                        if offset//(100*1024**2)>mark:
+                            mark=offset//(100*1024**2); print(f'{name}: {offset//1024**2} MiB',flush=True)
+            if not matches(pending):
+                pending.unlink()
+                raise ValueError('local_speech_download_hash_mismatch:'+name)
+            pending.replace(path)
+        files = {}
+        for path in sorted(folder.iterdir()):
+            if path.is_file() and path.name != 'manimind-model.json' and not path.name.endswith('.download'):
+                with path.open('rb') as stream:
+                    files[path.name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if not files or not any(name.endswith(('.safetensors','.bin')) for name in files):
+            raise ValueError('local_speech_download_incomplete:'+kind)
+        _write_json(folder/'manimind-model.json', {'repo':repo, 'revision':revision, 'files':files,
+            'writer':'local speech setup', 'consumers':['offline preflight','local speech adapter'],
+            'lifecycle':'pinned local model installation', 'invalidation':'any artifact hash or revision changes'})
+        print(kind+' model artifacts ready (no inference)', flush=True)
+
+
+def check(tts: Path, asr: Path) -> dict:
+    # Import class definitions and native dependencies, never from_pretrained.
+    from transformers import AutoProcessor, AutoModelForTextToWaveform, VibeVoiceForConditionalGeneration
+    from faster_whisper import WhisperModel
+    import diffusers
+    return {'tts':model_identity(tts), 'asr':model_identity(asr),
+            'packages':{name:importlib.metadata.version(name) for name in PACKAGES},
+            'inference_executed':False, 'device':'cpu', 'synthesis_scope':'complete_narration'}
+
+
+def synthesize(model_dir: Path, reference: Path, text_path: Path, output: Path, seed: int) -> None:
+    import torch
+    import soundfile as sf
+    from transformers import AutoProcessor, AutoModelForTextToWaveform, set_seed
+    torch.set_num_threads(min(8, os.cpu_count() or 1))
+    set_seed(seed)
+    text = text_path.read_text(encoding='utf-8')
+    if not text.strip():
+        raise ValueError('local_speech_text_empty')
+    processor = AutoProcessor.from_pretrained(str(model_dir), local_files_only=True, trust_remote_code=False)
+    model = AutoModelForTextToWaveform.from_pretrained(str(model_dir), local_files_only=True,
+        trust_remote_code=False, use_safetensors=True, dtype=torch.float32, attn_implementation='sdpa').eval()
+    conversation = [{'role':'0','content':[{'type':'text','text':text},
+                                           {'type':'audio','url':str(reference.resolve())}]}]
+    inputs = processor.apply_chat_template(conversation, return_dict=True, tokenize=True,
+                                          add_generation_prompt=True).to('cpu', torch.float32)
+    limit = 16384
+    if inputs['input_ids'].shape[-1]+limit > model.config.text_config.max_position_embeddings:
+        raise ValueError('local_speech_context_limit_exceeded')
+    print('Generating one complete take on CPU; no sentence splitting or local retries.', flush=True)
+    with torch.inference_mode():
+        result = model.generate(**inputs, max_new_tokens=limit, return_dict_in_generate=True,
+                                monitor_progress=True)
+    if len(result.audio) != 1 or result.audio[0] is None:
+        raise ValueError('local_speech_complete_audio_missing')
+    signal = result.audio[0].detach().cpu().float().numpy().squeeze()
+    if signal.ndim != 1 or not len(signal):
+        raise ValueError('local_speech_complete_audio_invalid')
+    # One PCM16 serialization; no gain, trimming, stretching or candidate mixing.
+    sf.write(str(output), signal, processor.feature_extractor.sampling_rate, subtype='PCM_16')
+    eos = model.generation_config.eos_token_id
+    if result.sequences[0,-1].item() not in (eos if isinstance(eos,list) else [eos]):
+        raise RuntimeError('local_speech_generation_truncated:complete_candidate_saved:'+str(output))
+
+
+def transcribe(model_dir: Path, audio: Path, output: Path) -> None:
+    from faster_whisper import WhisperModel
+    # This process starts after the TTS worker exits and releases its RAM.
+    model = WhisperModel(str(model_dir), device='cpu', compute_type='int8',
+                         cpu_threads=min(8,os.cpu_count() or 1), local_files_only=True)
+    segments, info = model.transcribe(str(audio), language='zh', word_timestamps=True,
+        beam_size=5, condition_on_previous_text=False, vad_filter=False)
+    words = [{'text':word.word, 'start_seconds':word.start, 'end_seconds':word.end}
+             for segment in segments for word in (segment.words or [])]
+    _write_json(output, {'source':'asr', 'wav_sha256':hashlib.sha256(audio.read_bytes()).hexdigest(),
+        'words':words, 'language':info.language, 'model':model_identity(model_dir),
+        'note':'Independent waveform recognition; no manuscript prompt or TTS timestamps.'})
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='command', required=True)
+    setup = sub.add_parser('install'); setup.add_argument('--cache', type=Path, required=True)
+    verify = sub.add_parser('check')
+    verify.add_argument('--tts', type=Path, required=True); verify.add_argument('--asr', type=Path, required=True)
+    tts = sub.add_parser('tts')
+    for name in ('model','reference','text','output'):
+        tts.add_argument('--'+name, type=Path, required=True)
+    tts.add_argument('--seed', type=int, required=True)
+    asr = sub.add_parser('asr')
+    for name in ('model','audio','output'):
+        asr.add_argument('--'+name, type=Path, required=True)
+    args = parser.parse_args()
+    if args.command == 'install':
+        install(args.cache.resolve()); return
+    os.environ.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_HUB_DISABLE_IMPLICIT_TOKEN='1')
+    if args.command == 'check':
+        result = check(args.tts.resolve(),args.asr.resolve())
+        print(json.dumps({**result, 'tts':{k:v for k,v in result['tts'].items() if k!='files'},
+                          'asr':{k:v for k,v in result['asr'].items() if k!='files'}}, ensure_ascii=False))
+    elif args.command == 'tts':
+        synthesize(args.model,args.reference,args.text,args.output,args.seed)
+    else:
+        transcribe(args.model,args.audio,args.output)
+
+
+if __name__ == '__main__':
+    main()
