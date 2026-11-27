@@ -467,6 +467,14 @@ def persist_human_review_return(
 def load_execution_task_snapshot(plan: ProjectPlan) -> bool:
     """从项目快照回填任务状态，返回是否成功回填。"""
     project_dir = Path(plan.runtime_layout.project_context_dir)
+    from .production_graph import database_path, read, restore_tasks
+    if database_path(plan).exists():
+        if plan.production_context is None:
+            from .production_control import sync_routes
+            sync_routes(plan)
+            restore_tasks(plan,read(plan))
+        # Inside a node, task mutations already belong to this live graph run.
+        return True
     task_path = project_dir / "execution-tasks.json"
     state_path = project_dir / "state.json"
     if not task_path.exists() and not state_path.exists():
