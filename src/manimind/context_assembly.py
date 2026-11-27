@@ -162,7 +162,8 @@ def build_context_packet(
             / "review-returns"
             / "latest.json"
         )
-        from .production_control import state_path, active_feedback
+        from .production_control import active_feedback
+        from .production_graph import database_path
         from .execution_control import current_task
         active=current_task()
         target=active['identity']['target'] if active else ''
@@ -170,10 +171,12 @@ def build_context_packet(
         def matches(payload):
             if not role_id.endswith('_worker'):
                 return True
+            if payload.get('shot_targets'):
+                return segment in payload['shot_targets']
             if payload.get('shot_id'):
-                return target==payload['shot_id']
+                return target==payload['shot_id'] or segment==payload['shot_id']
             return not payload.get('segment_id') or segment==payload['segment_id']
-        if state_path(plan).exists():
+        if database_path(plan).exists() or plan.production_context is not None:
             records=[r for r in active_feedback(plan) if matches(r)]
             payload=records[-1] if records else None
         else:

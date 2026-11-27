@@ -7,6 +7,27 @@ from typing import Any
 from .models import FailureCategory
 
 
+def failure_feedback(error: Exception) -> dict[str, Any]:
+    """Keep the actual exception chain available to the repairing role."""
+    import traceback
+    from .execution_control import redact_log
+    feedback = {'error_type': type(error).__name__, 'message': redact_log(str(error)),
+                'traceback': redact_log(''.join(traceback.format_exception(error)))}
+    tool_results, seen, current = [], set(), error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        result = {}
+        for key in ('cmd','returncode','stdout','stderr','output'):
+            value = getattr(current,key,None)
+            if value is not None:
+                if isinstance(value,bytes):value = value.decode('utf-8',errors='replace')
+                result[key] = redact_log(str(value))
+        if result:tool_results.append(result)
+        current = current.__cause__ or current.__context__
+    if tool_results:feedback['tool_results'] = tool_results
+    return feedback
+
+
 def classify_failure(reason: str | Exception | None) -> FailureCategory:
     if reason is None:
         return FailureCategory.UNKNOWN
@@ -36,7 +57,7 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
         return FailureCategory.MISSING_REQUIRED_OUTPUTS
     if "review_not_completed" in lowered:
         return FailureCategory.REVIEW_NOT_COMPLETED
-    if "model_output_not_json_object" in lowered or 'empty_output_text' in lowered:
+    if any(value in lowered for value in ('model_output_not_json_object','empty_output_text','empty_model_output')):
         return FailureCategory.LLM_JSON_INVALID
     if any(part in lowered for part in ('schema_validation_failed','humanizer_annotation','humanizer_review_',
                                        'coordinator_segment_coverage','review_protocol:')):
@@ -67,7 +88,7 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         FailureCategory.REQUEST_BUDGET:'达到项目费用限制，已停止新增请求。',
         FailureCategory.REQUEST_AUTH:'模型认证未通过，请核对当前路由的认证配置。',
         FailureCategory.REQUEST_UNKNOWN:'上次请求结果未确认，已停止自动重发，避免重复付费。',
-        FailureCategory.OUTPUT_TRUNCATED:'模型输出被截断，已保存结果与用量；原样重发已拦截。',
+        FailureCategory.OUTPUT_TRUNCATED:'模型服务未返回完整回答，已保存结果与用量；可继续重新请求。',
         FailureCategory.SCHEMA_VALIDATION_FAILED:'模型输出仍未满足数据契约；候选与修复记录已保存。',
         FailureCategory.LLM_JSON_INVALID:'模型输出仍无法解析；原始响应与修复记录已保存。',
         FailureCategory.RATE_LIMITED:'模型服务限流，当前结果和请求次数已保留。',
@@ -78,6 +99,8 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
     message='已停止本轮执行，合格缓存和检查点已保留。' if stopped else messages.get(category,'这一部分未完成，已保存诊断和可复用结果。')
     if 'interrupted_run' in text:
         message='上次执行已中断；输入继续可恢复，未确认的付费请求不会自动重发。'
+    if 'work_inputs_changed' in text or 'inputs_changed_during_request' in text:
+        message='本轮代码、输入或配置发生变化，已停止执行；请等待修改完成后重新打开终端继续。已有批准与已返回响应保留。'
     if 'tts_complete_narration_unsupported' in text:
         message='当前配音后端不支持整稿连续配音，已停止；不会拆句合成、拼接旧候选或自动切换服务。'
     if 'complete_audio_alignment_required' in text:

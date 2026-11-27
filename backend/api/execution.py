@@ -22,6 +22,41 @@ from .common import build_plan_from_manifest_payload, resolve_manifest_payload
 router = APIRouter()
 
 
+class ProductionCommandRequest(BaseModel):
+    action: str
+    checkpoint_id: str | None
+    target_version: str
+    session_id: str = 'manual-session'
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get('/{project_id}/production')
+def get_production(project_id: str) -> dict:
+    from .common import plan_for_project
+    from manimind.production_control import status
+    return status(plan_for_project(project_id))
+
+
+@router.get('/{project_id}/production/migration-preview')
+def preview_production_migration(project_id: str) -> dict:
+    from .common import plan_for_project
+    from manimind.production_control import migration_preview
+    return migration_preview(plan_for_project(project_id))
+
+
+@router.post('/{project_id}/production/commands')
+def production_command(project_id: str, request: ProductionCommandRequest) -> dict:
+    from .common import plan_for_project
+    from manimind.production_control import command
+    try:
+        return command(plan_for_project(project_id),action=request.action,
+            checkpoint_id=request.checkpoint_id,target_version=request.target_version,
+            session_id=request.session_id,**request.payload)
+    except (RuntimeError,ValueError,OSError) as exc:
+        from manimind.execution_control import redact_log
+        raise HTTPException(status_code=409,detail=redact_log(str(exc))) from exc
+
+
 class RunToReviewRequest(BaseModel):
     manifest: dict[str, Any] | None = None
     manifest_path: str | None = None

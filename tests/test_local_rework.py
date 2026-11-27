@@ -30,7 +30,7 @@ def test_one_html_shot_rework_preserves_sibling_bytes_and_waveform(tmp_path,monk
         slots=swiss_slots()
         if changed:slots['markup']+='<span id="corrected-label">修正标签</span>'
         return json.dumps(slots),{'model':'fixture'}
-    monkeypatch.setattr('manimind.worker_adapters.generate_text_for_role',generate)
+    monkeypatch.setattr('manimind.llm_client._call_role_route',generate)
     adapter=HtmlWorkerAdapter();task=_task('render.seg-1.html','html_worker')
     original=adapter.render(plan=plan,segment=plan.segments[0],task=task,session_id='initial',shared_context=context)
     assert len(calls)==2

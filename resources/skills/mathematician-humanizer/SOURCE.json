@@ -29,12 +29,16 @@
     "style_compiler/linguistic/unicode_scripts.py": "2da9eb8e6162e67c3b4b468c538e0a75251feb6f2bc6f9c9d446969e80c309a4"
   },
   "resource_files": {
-    "SKILL.md": "c6c9b60299f7671b8551e063961966ffe270bb3e1511ba1e37c17e12d81bff4c",
+    "SKILL.md": "b6eaf66fc204e8951de35c7ec81837882ffa81a93c193f4a482ff2b3c9619664",
     "references/mathematical-understanding.md": "118f9e2e74b81e54479a5acfe16893c69e2e5efc761e20e4b056f47790148c7e",
     "references/mathematician-style.md": "e25def69799326119a05e8923f35b60b51d12c45922e349211f4bf161bda6a5c",
     "references/statistical-style.md": "6649403c1ebafe2722581bfbb35a0229e9e35ea2e2fd78d08c1b5251b24f8699",
-    "references/upstream-LICENSE.txt": "4ac4810254ab36d45419141aeb8e69bf50652cfafe5b2dab947d06d44e5cbf96"
+    "references/upstream-LICENSE.txt": "4ac4810254ab36d45419141aeb8e69bf50652cfafe5b2dab947d06d44e5cbf96",
+    "references/video-narration.md": "6a3a8f7916c43250181424d292681cc015aaeb8c22ab40830c485c0c58b4b628"
   },
   "selection_reason": "Complete local Python package is a pinned dependency. Bundle the complete skill and references; website and deployment code are not used.",
-  "adaptation": "Continuous narration before technical segmentation; formula layout budget applies per visual beat."
+  "adaptation": "保留固定版本的数学理解与内容保护要求；SKILL.md增加ManiMind适用范围，references/video-narration.md为本项目原创口播说明，由写稿与编辑配方实际注入。文章公式块预算不限制视频讲稿，屏幕阅读预算在视觉阶段单独核验。upstream_resource_files记录改编前的资源哈希，resource_files绑定当前项目文件。",
+  "upstream_resource_files": {
+    "SKILL.md": "c6c9b60299f7671b8551e063961966ffe270bb3e1511ba1e37c17e12d81bff4c"
+  }
 }

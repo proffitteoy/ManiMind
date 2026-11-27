@@ -46,6 +46,8 @@ def test_all_six_checkpoints_resume_and_use_locked_audio(plan,monkeypatch):
     _install_executor_stubs(monkeypatch)
     monkeypatch.setattr('manimind.post_produce.export_batch_preview',lambda p,s,t:{'video':'fixture.mp4','segments':t})
     monkeypatch.setattr('manimind.post_produce.export_review_video',lambda p,s:{'video':'fixture-final.mp4'})
+    from production_fixtures import install_media_tools
+    install_media_tools(monkeypatch)
     seen=[]
     for _ in range(10):
         current=advance(plan,'one','demo.json')
@@ -98,7 +100,9 @@ def test_old_audio_approval_does_not_imply_heard_sentence_flow_or_prosody(plan):
 def test_audio_cannot_start_before_current_language_audit(plan,monkeypatch):
     from manimind import executor as ex
     state=load_control(plan);state.update(status='ready',action='audio')
-    _write_json(state_path(plan),state)
+    from production_fixtures import freeze_control
+    freeze_control(plan,state)
+    plan.production_context=None
     write(plan,'narration.script',{'script_outline':[],'narrative_contract':{}})
     monkeypatch.setattr(ex,'_synthesize_and_build_timing',lambda **_:pytest.fail('TTS must wait for language audit'))
     with pytest.raises(ValueError,match='preproduction_required'):
@@ -136,7 +140,8 @@ def test_work_list_counts_all_operations_and_respects_local_tts(plan,monkeypatch
     assert len(listing['allowed'])==1
     assert listing['allowed'][0]['task_id']=='audio.complete_narration'
     whole=full_work_list(plan)
-    assert whole['totals']['max_sends']==sum(p['totals']['max_sends'] for p in whole['phases'])
+    assert whole['totals']['max_sends'] is None
+    assert whole['totals']['estimated_sends']==sum(p['totals']['estimated_sends'] for p in whole['phases'])
     assert not state_path(plan).exists()
 
 
@@ -153,7 +158,8 @@ def test_rework_preview_is_local_read_only_and_rejects_unknown_shots(plan):
     assert preview['segment_targets']==['s1'] and preview['audio_locked']
     assert len(preview['work_list']['allowed'])==1
     assert preview['work_list']['allowed'][0]['targets']==['s1-second']
-    assert preview['work_list']['totals']['max_sends']==2
+    assert preview['work_list']['totals']['max_sends'] is None
+    assert preview['work_list']['totals']['estimated_sends']==4
     assert not state_path(plan).exists()
     with pytest.raises(ValueError,match='unknown_physical_shot'):
         decide(plan,'one',decision='return',checkpoint='final',segment_id='s1',shot_id='not-a-shot',reason='label')
@@ -164,8 +170,8 @@ def test_rework_preview_is_local_read_only_and_rejects_unknown_shots(plan):
 def test_explicit_rework_preview_does_not_count_existing_facts_as_free_reuse(plan):
     for key in ('research.summary','glossary','formula.catalog'):
         write(plan,key,{'value':'candidate'})
-    assert work_list(plan,'facts')['totals']['max_sends']>0  # still includes writing and audits
-    assert rework_preview(plan,'facts')['work_list']['totals']['max_sends']>0
+    assert work_list(plan,'facts')['totals']['estimated_sends']>0  # still includes writing and audits
+    assert rework_preview(plan,'facts')['work_list']['totals']['estimated_sends']>0
 
 
 def test_interrupted_storyboard_keeps_first_request_inputs_stable_for_response_reuse(plan,monkeypatch):

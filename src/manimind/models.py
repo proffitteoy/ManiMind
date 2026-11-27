@@ -186,6 +186,38 @@ class WorkerTask:
 
 
 @dataclass(slots=True)
+class ShotSpec:
+    """A visual task references text and measured audio, never owns narration."""
+    shot_id: str
+    text_spans: list[dict[str, int]]
+    start_sample: int
+    end_sample: int
+    renderer: str
+    title: str = ''
+    visual_beats: list[dict] = field(default_factory=list)
+    formula_refs: list[str] = field(default_factory=list)
+
+    def validate(self, text: str, sample_count: int) -> None:
+        if self.renderer not in {'html', 'manim', 'svg'} or not isinstance(self.shot_id,str) or not self.shot_id:
+            raise ValueError('invalid_shot_renderer_or_id')
+        if (type(self.start_sample) is not int or type(self.end_sample) is not int
+                or not 0 <= self.start_sample < self.end_sample <= sample_count):
+            raise ValueError('invalid_shot_sample_range')
+        if not isinstance(self.text_spans,list) or not self.text_spans or any(not isinstance(s,dict) for s in self.text_spans):
+            raise ValueError('shot_text_reference_required')
+        if (not isinstance(self.visual_beats,list) or any(not isinstance(b,dict) for b in self.visual_beats)
+                or not isinstance(self.formula_refs,list) or any(not isinstance(f,str) for f in self.formula_refs)):
+            raise ValueError('invalid_shot_beats_or_formula_references')
+        for span in self.text_spans:
+            if (type(span.get('start_char')) is not int or type(span.get('end_char')) is not int
+                    or not 0 <= span['start_char'] < span['end_char'] <= len(text)):
+                raise ValueError('invalid_shot_text_span')
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
 class ReviewCheckpoint:
     name: str
     stage: PipelineStage
@@ -279,6 +311,10 @@ class ProjectPlan:
     execution_tasks: list[ExecutionTask]
     runtime_layout: RuntimeLayout
     current_stage: PipelineStage = PipelineStage.PRESTART
+    # Explicit, ephemeral bridge for a running graph node. The coordinator
+    # installs it; legacy adapters/ledger consume it; it is cleared on exit
+    # and is deliberately absent from to_dict()/project checkpoints.
+    production_context: dict[str, Any] | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {

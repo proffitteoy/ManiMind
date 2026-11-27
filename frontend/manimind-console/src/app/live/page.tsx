@@ -16,7 +16,7 @@ const API_BASE =
   process.env.MANIMIND_API_BASE_URL ??
   'http://127.0.0.1:8000';
 
-const PROJECT_ID = 'max-function-review-demo';
+const PROJECT_ID = process.env.NEXT_PUBLIC_MANIMIND_PROJECT_ID || 'max-function-review-demo';
 const SESSION_ID = 'manual-session';
 
 type TraceItem = {
@@ -69,10 +69,11 @@ export default async function LiveOverviewPage() {
   const tasks = runtime?.execution_tasks?.execution_tasks ?? [];
   const allEvents = events?.session_events ?? events?.project_events ?? [];
   const profiles = runtime?.project_plan?.plan?.agent_profiles ?? [];
-  const currentStage = runtime?.state?.current_stage ?? 'unknown';
+  const currentStage = runtime?.production?.phase ?? runtime?.state?.current_stage ?? 'unknown';
   const projectTitle = runtime?.project_plan?.plan?.title ?? PROJECT_ID;
 
-  const stages = transformStages(runtime?.state ?? null, allEvents);
+  const stages = transformStages(runtime?.production ? {project_id:PROJECT_ID,current_stage:runtime.production.status==='complete'?'done':runtime.production.phase,
+    stages:['research','script','audio','storyboard','render','final','delivery','done'],updated_at:runtime.production.updated_at} : runtime?.state ?? null, allEvents);
   const metrics = transformMetrics(tasks);
   const recentEvents = transformEvents(allEvents);
   const agents = transformAgents(profiles, tasks);
@@ -88,7 +89,7 @@ export default async function LiveOverviewPage() {
             <h1 className='text-2xl font-semibold tracking-tight text-slate-950'>{projectTitle}</h1>
             <p className='mt-1 text-sm text-slate-500'>从输入到交付的闭环控制</p>
           </div>
-          <Badge tone={currentStage === 'done' ? 'success' : 'active'}>
+          <Badge tone={runtime?.production?.status==='complete' || currentStage === 'done' ? 'success' : 'active'}>
             {currentStage.toUpperCase()}
           </Badge>
         </div>

@@ -17,6 +17,23 @@ def mount(plan, tmp_path, monkeypatch):
     return manifest
 
 
+def test_blocked_spoken_reader_shows_concrete_audit_without_starting_production(plan,monkeypatch):
+    monkeypatch.setattr('manimind.executor._prepare_spoken_narration',
+                        lambda *_:pytest.fail('opening feedback must not execute'))
+    state=load_control(plan)
+    state.update(status='blocked',action='audio',error='ValueError:spoken_reading_audit_blocked')
+    _write_json(state_path(plan),state)
+    reading=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
+    _write_json(reading,{'status':'block','candidate':{'full_spoken_text':'模型 凯艾恩恩。'},
+        'audit':{'status':'block','checks':[{'name':'english','status':'block',
+            'evidence':'KNN多出艾音节，应保留K-N-N三个字母。<script>'}]}})
+    before=state_path(plan).read_bytes(),reading.read_bytes()
+    page=ui.review_page(plan,state).read_text(encoding='utf-8')
+    assert 'KNN多出艾音节' in page and '&lt;script&gt;' in page and '<script>' not in page
+    assert '定向修复' in page and '独立审核' in page
+    assert (state_path(plan).read_bytes(),reading.read_bytes())==before
+
+
 def test_wait_exit_and_reopen_never_start_production(plan, tmp_path, monkeypatch):
     from test_executor_review_flow import _install_executor_stubs
     _install_executor_stubs(monkeypatch)
@@ -58,7 +75,9 @@ def test_natural_feedback_targets_one_segment_and_preserves_upstream_approvals(p
                  targets=['s1','s2'], binding='fixture',
                  approvals=[{'checkpoint':'facts','binding':'facts'}, {'checkpoint':'script','binding':'script'},
                             {'checkpoint':'audio','binding':'audio'}, {'checkpoint':'storyboard','binding':'visual'}])
-    _write_json(state_path(plan),state)
+    from production_fixtures import freeze_control
+    freeze_control(plan,state)
+    plan.production_context=None
     answers = iter(['第二段标签太小，其余保留','退出'])
     calls = []
     ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=lambda _:None,
@@ -95,37 +114,20 @@ def test_real_tts_boundaries_map_pronunciation_and_punctuation_without_guessing(
     assert ui._measured_spans(span) == []
 
 
-def test_missing_or_changed_audio_never_acquires_approval(plan, tmp_path, monkeypatch):
-    from manimind.audio_timeline import timeline_path, narration_identity
-    from manimind.production_control import checkpoint_binding
-    from production_fixtures import write_voice
-    script = {'script_outline':[{'segment_id':'s1','narration':'可信事实。','formulas':[]}], 'narrative_contract':{}}
-    write(plan,'narration.script',script)
-    timeline = {'narration_sha256':narration_identity(script),'segments':{'s1':{
-        'audio_path':write_voice(tmp_path/'voice.wav','可信事实。',duration=1.25),
-        'sentences':[], 'bookmarks':[], 'narration':'可信事实。', 'duration_seconds':1.25, 'confirmed':False}}}
-    import hashlib
-    span = timeline['segments']['s1']
-    span['wav_sha256'] = hashlib.sha256(Path(span['audio_path']).read_bytes()).hexdigest()
-    _write_json(timeline_path(plan),timeline)
-    state = load_control(plan)
-    state.update(status='waiting_for_human',checkpoint='audio',action='audio',next_action='storyboard')
-    state['binding'] = checkpoint_binding(plan,'audio')
-    _write_json(state_path(plan),state)
-    with pytest.raises(ValueError,match='没有可信时间范围'):
+def test_missing_or_changed_audio_never_acquires_approval(plan,tmp_path,monkeypatch):
+    from manimind.audio_timeline import timeline_path
+    from test_executor_review_flow import _install_executor_stubs
+    from manimind.production_control import decide
+    _install_executor_stubs(monkeypatch)
+    advance(plan,'one','fixture');decide(plan,'one',decision='approve')
+    advance(plan,'one','fixture')
+    state=load_control(plan);before=timeline_path(plan).read_bytes()
+    assert ui._confirm_audio(plan,state['binding'])==state['binding']
+    assert timeline_path(plan).read_bytes()==before
+    assert not any(a['checkpoint']=='audio' for a in load_control(plan)['approvals'])
+    Path(state['audio_master']).write_bytes(b'corrupt audio')
+    with pytest.raises(ValueError,match='waveform_changed'):
         ui._confirm_audio(plan,state['binding'])
-    assert not load_control(plan)['approvals']
-    span['sentences'] = [{'text':'可信事实。','start_seconds':0,'end_seconds':1.25,'source':'tts_chunk'}]
-    _write_json(timeline_path(plan),timeline)
-    state['binding'] = checkpoint_binding(plan,'audio')
-    _write_json(state_path(plan),state)
-    before = state['binding']
-    new_binding = ui._confirm_audio(plan,before)
-    assert new_binding != before
-    assert json.loads(timeline_path(plan).read_text(encoding='utf-8'))['segments']['s1']['confirmed']
-    with pytest.raises(ValueError,match='成果已改变'):
-        ui._confirm_audio(plan,before)
-    assert not load_control(plan)['approvals']  # explicit decide still required
 
 
 @pytest.mark.parametrize('written,spoken',[('1.5。','15。'),('-1。','1。')])
@@ -151,7 +153,7 @@ def test_unavailable_audio_actions_cannot_jump_a_new_project_past_research(plan)
     assert not list(Path(plan.runtime_layout.session_context_root).rglob('feedback-*.json'))
 
 
-def test_unchanged_truncated_work_stops_before_child_or_model_load(plan,tmp_path,monkeypatch):
+def test_truncated_work_can_resume_without_editing_or_clearing_state(plan,tmp_path,monkeypatch):
     from manimind.production_control import work_list
     manifest=mount(plan,tmp_path,monkeypatch)
     state=load_control(plan)
@@ -160,12 +162,11 @@ def test_unchanged_truncated_work_stops_before_child_or_model_load(plan,tmp_path
     state.update(status='blocked',error='LLMRequestError:output_truncated',error_ref=str(failure))
     _write_json(state_path(plan),state)
     before=state_path(plan).read_bytes()
-    monkeypatch.setattr('manimind.executor.load_llm_runtime_config',lambda:pytest.fail('must stop before loading model'))
-    with pytest.raises(RuntimeError,match='原样继续已拦截'):
-        advance(plan,'one',str(manifest))
     answers=iter(['继续','退出'])
+    calls=[]
     ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=lambda _:None,
-                   run_part=lambda *args:pytest.fail('must not start child'))
+                   run_part=lambda *args:calls.append(args))
+    assert len(calls)==1 and calls[0][-1]=='run-to-review'
     assert state_path(plan).read_bytes()==before
 
 
@@ -306,36 +307,21 @@ def test_audio_failure_reader_does_not_trust_changed_log(plan,tmp_path):
 
 
 @pytest.fixture
-def legacy_audio_review(plan, tmp_path, monkeypatch):
-    """Old waiting/audio receipt: WAV intact, script approved, old failure retained."""
+def legacy_audio_review(plan,tmp_path,monkeypatch):
+    from test_executor_review_flow import _install_executor_stubs
+    from production_fixtures import freeze_control
     from manimind import production_control as control
-    from manimind.audio_timeline import narration_identity, timeline_path
-    from production_fixtures import write_voice
-    manifest = mount(plan, tmp_path, monkeypatch)
-    script = {'script_outline':[{'segment_id':s.id,'narration':s.narration,'formulas':[]} for s in plan.segments],
-              'narrative_contract':{}}
-    write(plan, 'narration.script', script)
-    audio = Path(write_voice(tmp_path/'master.wav', '可信事实。继续解释。', duration=2.5))
-    timeline = {'narration_sha256':narration_identity(script), 'segments':{s.id:{
-        'audio_path':str(audio), 'narration':s.narration, 'sentences':[], 'bookmarks':[],
-        'duration_seconds':2.5, 'confirmed':False} for s in plan.segments}}
-    _write_json(timeline_path(plan), timeline)
-    failure = tmp_path/'old-failure.json'
-    _write_json(failure, {'audio_diagnostic':{'detail':'历史Pocket失败，不是本次原因'}})
-    state = load_control(plan)
-    state.update(status='waiting_for_human', action='audio', checkpoint='audio', next_action='storyboard',
-                 redo_audio=False, audio_master=str(audio), error_ref=str(failure),
-                 approvals=[{'checkpoint':'script','binding':control.checkpoint_binding(plan,'script')}])
-    # Reproduce the prior binding algorithm, before spoken_narration_sha256 was
-    # added. An unchanged WAV must not be diagnosed as corrupt or reapproved.
-    digest = control.digest
-    with monkeypatch.context() as old_rules:
-        old_rules.setattr(control, 'digest', lambda value: digest({k:v for k,v in value.items()
-                                                                 if k != 'spoken_narration_sha256'}))
-        state['binding'] = control.checkpoint_binding(plan, 'audio', control=state)
-    _write_json(state_path(plan), state)
-    assert state['binding'] != control.checkpoint_binding(plan, 'audio')
-    return manifest, audio
+    _install_executor_stubs(monkeypatch)
+    manifest=mount(plan,tmp_path,monkeypatch)
+    control.advance(plan,'one',str(manifest))
+    control.decide(plan,'one',decision='approve')
+    control.advance(plan,'one',str(manifest))
+    state=control.load_control(plan)
+    audio=Path(state['audio_master'])
+    state['binding']='legacy-unverifiable-binding'
+    freeze_control(plan,state)
+    assert state['binding']!=control.checkpoint_binding(plan,'audio')
+    return manifest,audio
 
 
 @pytest.mark.parametrize('change', ['rules', 'missing_timeline', 'changed_timeline', 'invalid_timeline',
@@ -390,7 +376,7 @@ def test_stale_audio_accepts_return_and_preserves_script_and_wave(
     result = load_control(plan)
     assert calls == ['run-to-review']
     assert result['status'] == 'ready' and result['action'] == 'audio' and result['redo_audio']
-    assert result['targets'] == ([target] if target else [])
+    assert result['targets'] == []  # Audio feedback always schedules the complete take.
     assert result['approvals'] == before['approvals']
     assert result['binding'] == before['binding']  # return does not migrate the old receipt
     assert audio.read_bytes() == wave_before

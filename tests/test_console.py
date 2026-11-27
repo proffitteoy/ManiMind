@@ -38,7 +38,7 @@ def test_console_mounts_and_dispatches_explicit_continue_without_model_calls(pla
 
 def test_listening_confirmations_reset_when_the_bound_audio_changes(plan,tmp_path):
     from textual.widgets import Checkbox
-    from manimind.production_control import load_control,state_path,LISTENING_CHECKS
+    from manimind.production_control import load_control,state_path
     from manimind.runtime_store import _write_json
     state=load_control(plan)
     state.update(status='waiting_for_human',checkpoint='audio',action='audio',next_action='storyboard',binding='wave-one')
@@ -51,8 +51,8 @@ def test_listening_confirmations_reset_when_the_bound_audio_changes(plan,tmp_pat
     async def exercise():
         async with app.run_test(size=(160,70)) as pilot:
             await pilot.pause()
-            for key in LISTENING_CHECKS:app.query_one('#listen-'+key,Checkbox).value=True
+            app.query_one('#listen-whole_recording',Checkbox).value=True
             state['binding']='wave-two';_write_json(state_path(plan),state)
             app.refresh_state();await pilot.pause()
-            assert all(not app.query_one('#listen-'+key,Checkbox).value for key in LISTENING_CHECKS)
+            assert not app.query_one('#listen-whole_recording',Checkbox).value
     asyncio.run(exercise())

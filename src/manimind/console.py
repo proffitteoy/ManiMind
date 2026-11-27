@@ -14,7 +14,7 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Button, Checkbox, Footer, Header, Input, Select, Static, TextArea
 
 from .main import _build_plan_model_from_manifest
-from .production_control import status, decide, save_timeline, load_control, rework_preview, LISTENING_CHECKS
+from .production_control import status, load_control, rework_preview, command as submit_command
 
 
 class ProductionConsole(App):
@@ -51,14 +51,17 @@ class ProductionConsole(App):
                 yield Static('当前产物')
                 yield TextArea(read_only=True,id='artifacts')
         yield Select([(s.title,s.id) for s in self.plan.segments],value=self.plan.segments[0].id,id='segment')
-        yield Input(placeholder='HTML物理镜头ID（可选）',id='shot')
+        yield Input(placeholder='独立镜头ID（可选）',id='shot')
         yield Static('返工只影响所选镜头/段落、相邻切点和后续审核；事实/讲稿修改会使对应下游失效。',id='impact')
         yield TextArea(placeholder='描述必须修改的问题及需要保留的内容',id='feedback')
-        yield Static('音频检查点：编辑当前段句子/关键词时间JSON；保存后再试听确认。',id='timeline-label')
+        from .production_control import _read
+        rows=_read(self.plan,'narration.script').get('script_outline',[])
+        options=[(r.get('title',r['segment_id']),r['segment_id']) for r in rows] or [(s.title,s.id) for s in self.plan.segments]
+        yield Select(options,value=options[0][1],id='timing-segment')
+        yield Static('独立实测时间：可保存当前段，或导入 ranges / entries 集中补时间；录音批准保留。',id='timeline-label')
         yield TextArea(id='timeline')
         with Horizontal(id='listening-checks'):
-            for key,label in zip(LISTENING_CHECKS,('已核对发音','句间连贯','音色一致','语调自然')):
-                yield Checkbox(label,id='listen-'+key)
+            yield Checkbox('已完整试听并整体认可本次录音',id='listen-whole_recording')
         with Horizontal(id='actions'):
             yield Button('继续',id='continue',variant='primary')
             yield Button('返工',id='return')
@@ -66,7 +69,7 @@ class ProductionConsole(App):
             yield Button('打开',id='open')
             yield Button('整片试听',id='open-audio')
         with Horizontal(id='advanced-actions'):
-            yield Button('修正时间标记',id='return-timing')
+            yield Button('重新对齐',id='return-timing')
             yield Button('保存时间标记',id='save-timeline')
             yield Button('停止新增任务',id='stop')
         yield Static(id='error')
@@ -81,6 +84,10 @@ class ProductionConsole(App):
         value = self.query_one('#segment',Select).value
         return value if isinstance(value,str) else self.plan.segments[0].id
 
+    def selected_timing_segment(self) -> str:
+        value=self.query_one('#timing-segment',Select).value
+        return value if isinstance(value,str) else self.selected_segment()
+
     def refresh_state(self):
         try:
             current = status(self.plan)
@@ -88,12 +95,18 @@ class ProductionConsole(App):
             if signature == self.last_state:
                 return
             self.last_state = signature
+            self.shown_state=current
+            timing_available='update_timing' in current['available_actions']
             editing=current.get('checkpoint')=='audio' and current['status']=='waiting_for_human'
-            self.query_one('#timeline').display=editing
-            self.query_one('#timeline-label').display=editing
+            self.query_one('#timeline').display=timing_available
+            self.query_one('#timeline-label').display=timing_available
+            self.query_one('#timing-segment').display=timing_available
             self.query_one('#listening-checks').display=editing
+            for button,action in [('save-timeline','update_timing'),('return-timing','realign'),('return','return')]:
+                self.query_one('#'+button,Button).disabled=action not in current['available_actions']
+            self.query_one('#continue',Button).disabled=not any(a in current['available_actions'] for a in ('continue','approve'))
             if editing and getattr(self,'listening_binding',None)!=current['binding']:
-                for key in LISTENING_CHECKS:self.query_one('#listen-'+key,Checkbox).value=False
+                self.query_one('#listen-whole_recording',Checkbox).value=False
                 self.listening_binding=current['binding']
             self.query_one('#summary',Static).update(
                 f"阶段：{current.get('checkpoint',current['action'])}  状态：{current['status']}  "
@@ -121,7 +134,7 @@ class ProductionConsole(App):
         from .audio_timeline import timeline_path
         path = timeline_path(self.plan)
         if path.exists():
-            span = json.loads(path.read_text(encoding='utf-8'))['segments'].get(self.selected_segment(),{})
+            span = json.loads(path.read_text(encoding='utf-8'))['segments'].get(self.selected_timing_segment(),{})
             self.query_one('#timeline',TextArea).load_text(json.dumps(
                 {k:span.get(k,[] if k!='confirmed' else False) for k in ('sentences','bookmarks','confirmed')},
                 ensure_ascii=False,indent=2))
@@ -148,8 +161,8 @@ class ProductionConsole(App):
             impact=('该镜媒体、相邻切点、段落预览、变更镜头审核及最终审核' if checkpoint in {'batch','final'}
                     else ' → '.join(preview['affected']))
             self.query_one('#impact',Static).update(
-                f"返工目标：{target}；影响：{impact}。本轮生成发送上限 {totals['max_sends']}，"
-                f"最大输出 {totals['max_output_tokens']} token；后续审核另在清单中列出。")
+                f"返工目标：{target}；影响：{impact}。预计请求 {totals['estimated_sends']} 次（含修复），"
+                '实际请求与用量记入账本；后续审核另在清单中列出。')
         except (ValueError,KeyError,OSError) as exc:
             self.query_one('#impact',Static).update('返工目标需修正：'+str(exc))
 
@@ -192,7 +205,7 @@ class ProductionConsole(App):
                     path=current.get('audio_master')
                 from .audio_timeline import timeline_path
                 if button=='open' and current.get('checkpoint')=='audio' and timeline_path(self.plan).exists():
-                    path = json.loads(timeline_path(self.plan).read_text(encoding='utf-8'))['segments'][self.selected_segment()]['audio_path']
+                    path = json.loads(timeline_path(self.plan).read_text(encoding='utf-8'))['segments'][self.selected_timing_segment()]['audio_path']
                 if not path or not Path(path).is_file():
                     raise ValueError('没有当前可播放产物')
                 if os.name=='nt':
@@ -204,18 +217,21 @@ class ProductionConsole(App):
                 raise RuntimeError('当前任务执行中；可请求停止新增任务')
             if button=='save-timeline':
                 payload = json.loads(self.query_one('#timeline',TextArea).text)
-                save_timeline(self.plan,self.selected_segment(),payload['sentences'],payload.get('bookmarks',[]),payload.get('confirmed',False))
+                current=self.shown_state
+                if 'entries' not in payload and 'ranges' not in payload:
+                    payload={'entries':[{'segment_id':self.selected_timing_segment(),**payload}]}
+                submit_command(self.plan,action='update_timing',checkpoint_id=current['checkpoint_id'],
+                    target_version=current['target_version'],session_id=self.session_id,**payload)
             elif button=='samples':
                 self.execute_child('samples')
             elif button=='return-timing':
-                decide(self.plan,self.session_id,decision='return',checkpoint='audio',timing_only=True,
-                    reason=self.query_one('#feedback',TextArea).text or '人工修正句子/关键词时间标记')
-                self.execute_child('run-to-review')
+                self.execute_child('production-realign')
             elif button=='return':
                 checkpoint = current.get('checkpoint') if current['status']=='waiting_for_human' else current['action']
                 checkpoint={'repair':'batch','samples':'storyboard','delivery':'final'}.get(checkpoint,checkpoint)
                 visual = checkpoint in {'batch','final'}
-                decide(self.plan,self.session_id,decision='return',checkpoint=checkpoint,
+                shown=self.shown_state
+                submit_command(self.plan,action='return',checkpoint_id=shown['checkpoint_id'],target_version=shown['target_version'],session_id=self.session_id,checkpoint=checkpoint,
                     reason=self.query_one('#feedback',TextArea).text,
                     segment_id=self.selected_segment() if visual or checkpoint=='audio' else None,
                     shot_id=self.query_one('#shot',Input).value.strip() or None)
@@ -225,8 +241,9 @@ class ProductionConsole(App):
                     self.execute_child('samples')
                     return
                 if current['status']=='waiting_for_human':
-                    decide(self.plan,self.session_id,decision='approve',listening_checks={
-                        key:self.query_one('#listen-'+key,Checkbox).value for key in LISTENING_CHECKS})
+                    shown=self.shown_state
+                    submit_command(self.plan,action='approve',checkpoint_id=shown['checkpoint_id'],target_version=shown['target_version'],session_id=self.session_id,listening_checks={
+                        'whole_recording':self.query_one('#listen-whole_recording',Checkbox).value})
                 self.execute_child('finalize' if load_control(self.plan)['status']=='complete' else 'run-to-review')
             self.refresh_state()
         except (OSError,ValueError,RuntimeError) as exc:

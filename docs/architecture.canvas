@@ -100,7 +100,7 @@
       "y": 160,
       "width": 300,
       "height": 180,
-      "text": "# backend API\n\n- `projects` 路由\n- `tasks` 路由\n- `contexts` 路由\n- 复用编排内核",
+      "text": "# backend API\n\nGET /projects/{id}/production\nPOST /projects/{id}/production/commands\ncheckpoint + 目标版本 / 过期409\n手动任务推进409",
       "color": "4"
     },
     {
@@ -110,7 +110,7 @@
       "y": 390,
       "width": 300,
       "height": 200,
-      "text": "# frontend/manimind-console\n\n- Next.js live console\n- overview / tasks / review / artifacts\n- real backend API data\n- /mock only for static demo",
+      "text": "# frontend/manimind-console\n\n读取 Graph phase / 版本 / available_actions\n完整试听整体确认\n独立镜头返工 / 集中补实测时间",
       "color": "4"
     },
     {
@@ -120,7 +120,7 @@
       "y": -320,
       "width": 320,
       "height": 210,
-      "text": "# models.py\n\n- `PipelineStage`\n- `AgentMode`\n- `ContextRecord`\n- `ExecutionTask`\n- `ProjectPlan`"
+      "text": "# models.py + production_assets.py\n\n正文 Unicode 区间 / 来源公式\n完整 WAV 身份 / 独立时间映射\n稳定 shot_id 与采样范围\n不可变版本、媒体归档、明确范围批准"
     },
     {
       "id": "node-roles",
@@ -139,7 +139,7 @@
       "y": -340,
       "width": 340,
       "height": 210,
-      "text": "# workflow.py + stage_orchestrator.py\n\n- `context blueprint`\n- `agent profiles`\n- `execution DAG`\n- `stage runners / rerun`\n- `media routing`\n- `review checkpoints`",
+      "text": "# workflow.py + executor.py\n\n角色与渲染输入视图\n研究 → 讲稿双审 → 人工审稿\n口播双审 → 整稿录音 → 完整试听\n独立镜头与样片 → 分批制作\n最终独立审核 → 人工观看 → 交付",
       "color": "4"
     },
     {
@@ -149,7 +149,7 @@
       "y": -60,
       "width": 340,
       "height": 190,
-      "text": "# context_assembly.py + prompt_system.py\n\n- 稳定规则在前，动态反馈在后\n- 原文按哈希缓存、分块覆盖\n- 数学复核按偏移取相关窗口\n- worker只取目标代码/事实/音频区间\n- 实际图片按容量合并审核\n- 长短期上下文分离\n- source-findings按覆盖/配方身份恢复未审候选；汇总按实际输入容量合并",
+      "text": "# context_assembly.py + prompt_system.py\n\n- RECIPE_SKILLS按具体任务加载完整操作说明\n- 主分镜audio-visual-plan与实际图片visual-unit-review均接入\n- 相关skill绑定请求/逐镜缓存；音轨复用核对口播instruction_sha256\n- 口播转换/审核加载声音skill与专用提示词\n- skill规则进入现有版本指纹，不新增模型任务\n- 稳定规则在前，动态反馈在后\n- 原文按哈希缓存、分块覆盖\n- 数学复核按偏移取相关窗口\n- worker只取目标代码/事实/音频区间\n- 实际图片按容量合并审核\n- 长短期上下文分离\n- source-findings按覆盖/配方身份恢复未审候选；汇总按实际输入容量合并",
       "color": "5"
     },
     {
@@ -159,7 +159,7 @@
       "y": 200,
       "width": 340,
       "height": 190,
-      "text": "# task_board.py + review_workflow.py\n\n- owner / blocker check\n- AI draft -> human approval\n- artifact_store SHA256 bindings\n- recheck current inputs before finalize",
+      "text": "# task_board.py + review_workflow.py\n\n任务结果为 Graph 的兼容视图\n人工批准绑定明确版本与范围\n手工状态不能越过 Graph\n禁止跳过独立审核",
       "color": "3"
     },
     {
@@ -169,7 +169,7 @@
       "y": 460,
       "width": 340,
       "height": 180,
-      "text": "# runtime_store.py\n\n- 静态快照写入\n- 动态 `context packet`\n- 动态 `task update`\n- `events.jsonl`\n- trace summary 聚合",
+      "text": "# runtime_store.py\n\n会话事件 / 长短期上下文\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results",
       "color": "1"
     },
     {
@@ -179,7 +179,7 @@
       "y": 360,
       "width": 320,
       "height": 180,
-      "text": "# runtime.py\n\n- `ProjectRuntime`\n- `load_project_runtime`\n- `apply_runtime_snapshot`\n- `derive_current_stage`",
+      "text": "# runtime.py\n\n历史快照读取与兼容阶段显示\n不拥有制作状态决策权",
       "color": "3"
     },
     {
@@ -189,7 +189,7 @@
       "y": -320,
       "width": 360,
       "height": 230,
-      "text": "# Project Runtime\n\n`runtime/projects/<project_id>/`\n\n- 静态事实：`context-records.json`\n- 运行状态：`state.json` / `execution-tasks.json`\n- 计划快照：`project-plan.json`\n- 审计：`events.jsonl`"
+      "text": "# Project Runtime\n\nruntime/projects/<project_id>/\nproduction-state.sqlite3 · 版本引用\n原请求账本与批准 / 确认时间索引\n旧文件原字节备份 legacy-v2/"
     },
     {
       "id": "node-session-runtime",
@@ -198,7 +198,7 @@
       "y": -320,
       "width": 360,
       "height": 220,
-      "text": "# Session Runtime\n\n`runtime/sessions/<session_id>/`\n\n- 协作链路：`context-packets/*.json`\n- 状态推进：`task-updates/*.json`\n- LLM traces：`traces/*.json`\n- 最近快照：`*-latest.json`\n- 审计：`events.jsonl`"
+      "text": "# Session Runtime\n\nruntime/sessions/<session_id>/\n完整 ASR / 当前候选 / 工具诊断\n修复反馈 / 独立审核证据\n项目仅保存摘要与可校验引用"
     },
     {
       "id": "node-outputs",
@@ -238,7 +238,7 @@
       "width": 800,
       "height": 240,
       "color": "3",
-      "text": "# 制作质量v2\n\nexecutor: 事实 → 通稿/数学范围预审 → 语言编辑 → 完整数学与语体复审 → 人批准 → API口播转换/独立复核 → 整稿配音/实际ASR检查 → 配音试听 → 锁定音轨与句子/关键词时间轴 → 分镜/样片 → 分批制作 → 最终审核\nproduction_quality.py: 文本/来源/规则SHA门禁；纯TeX间距恢复已审原字节，其他公式修改阻断\ntts.py: 整稿一次提交 → 完整WAV；Pocket/F5短块实现不支持正式整稿，明确阻断\naudio_timeline.py: 完整WAV之后校验真实字符时间戳或唯一精确ASR词边界并无损取样，供视觉定位；不插值\nexecutor._prepare_spoken_narration: API数学读法/英文音译 → 独立reviewer → spoken-narration.json\naudio_quality.py: 实际ASR重复/遗漏疑点、局部语速/公式停顿、局部LUFS/真峰值/平顶；失败保留整条，不抽换句子\nvisual_quality.py + frame-ocr.ps1: 真实帧OCR/色板；人工完整视听\nscript-only停在配音前，plan.storyboard未完成；失败不得批准与finalize\n预审退回 → coordinator定向返修一次 → 重新数学审查；仍不通过就阻断\n显式script-draft只作为未审输入；不继承旧回执，当前来源下重审/编辑/复核\n已认可稿：锁定旁白/公式 → 卡片墙视觉重排与复审 → 配音续跑；规则变化只复审、不改稿\n发声速度与停顿分测；发音字典绑定声音回执；真实帧失败进入限定修复\nREVIEW按容量发送真实关键帧图片与SHA、必要源码最多24000字符；未变逐镜审核复用，最终短摘要汇总\n显式配置渲染器优先于全局PATH；视频末尾按WAV对齐，差异超1秒阻断\nAI门禁通过 → review-cut MP4，不伪造人工批准；正式finalize仍须人工审核\nwriting_version=3：full_narration为正文，编辑后按Unicode范围无损分段；配音以整篇为一次任务，失败不拼接候选\n讲稿审核audit_scope=narration：只审正文，分镜留在锁定音轨后；历史审核折叠显示，正文回执不批准画面\n整稿配音：audio.complete_narration；原始完整WAV直接试听与交付；旧逐段WAV不能复用成整稿；时间戳缺失不得按字数切分"
+      "text": "# production_quality / audio_timeline / review_evidence\n\n完整录音先保存，ASR与声学疑点为提示\n缺时间保留WAV，独立重新对齐\n可信范围继续预览，完整句级字幕后交付\n真实关键帧与独立图片审核不可跳过"
     },
     {
       "id": "node-shared-design",
@@ -268,7 +268,7 @@
       "width": 800,
       "height": 240,
       "color": "4",
-      "text": "# production_control.py\n\n- 五类持久化人工停点；研究内部完成后直达通稿；批次默认两个段落\n- 分镜批准前必须有代表样片\n- 项目OS写锁；退出/换会话不重置批准\n- 冻结目标、配方、直接依赖和累计资源上限；相同失败清单不原样重试\n- 文本 / 音轨 / 镜头 / 批次分开失效；音频四项听审与时间标记分别确认\n- 项目只保存反馈指纹引用，正文在会话目录\n- audio_timeline：实测采样 + 人工句子/关键词 → 节拍/切点/字幕\n- review_evidence：真实图片、容量合并、未变镜头审核复用"
+      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / 项目写锁\nSQLite checkpoint · thread_id=project_id\nprepare → 制作节点 → 独立 human interrupt\n当前 checkpoint + 目标版本命令 / 局部返工"
     },
     {
       "id": "node-request-control",
@@ -278,7 +278,7 @@
       "width": 800,
       "height": 240,
       "color": "1",
-      "text": "# execution_control.py\n\n- 所有模型与付费TTS统一准入\n- SQLite事务先预留，后发送，再结算\n- 每任务两次实际发送；HTTP/JSON/代码修复共用\n- 跨进程防重复；未知结果不自动重发、不释放预留\n- 原始usage与请求ID；缓存/推理子集不重复计价\n- 输出上界含推理+正文；truncated结算保留，原样恢复零发送阻断\n- 项目金额预算可选，价格必须属于实际渠道\n- 项目账本只存依赖哈希/统计/响应指针；旧追踪快照单列\n- Pocket本地生成/缓存/耗时单记local-compute，不计API费\n- runtime/cache：响应与原文技术缓存；会话：请求诊断\n- 已知无效JSON在原任务内仅修复一次，共用两次发送总额\n- 通用输出先验契约 → 原角色协议修复；共享两次发送\n- wire计量 / JSON无损压缩与重复值引用；role-repairs冻结输入\n- 中断按OS锁恢复；failure短摘要，完整traceback在会话\n- 有界诊断内存 / 持续日志 / 停止清理子进程树"
+      "text": "# execution_control.py\n\nGraph 当前工作清单准入\n原请求身份与账本 / 未知结果保护\n模型响应复用和工具复用分别记录\n源码、媒体、质量证据复验"
     }
   ],
   "edges": [
@@ -356,7 +356,7 @@
     {
       "id": "edge-main-workflow",
       "fromNode": "node-main",
-      "toNode": "node-workflow",
+      "toNode": "node-production-control",
       "fromSide": "right",
       "toSide": "left",
       "label": "plan"
@@ -372,7 +372,7 @@
     {
       "id": "edge-main-taskboard",
       "fromNode": "node-main",
-      "toNode": "node-taskboard",
+      "toNode": "node-production-control",
       "fromSide": "right",
       "toSide": "left",
       "label": "task-update"
@@ -403,7 +403,7 @@
     {
       "id": "edge-backend-workflow",
       "fromNode": "node-backend-api",
-      "toNode": "node-workflow",
+      "toNode": "node-production-control",
       "fromSide": "right",
       "toSide": "left"
     },
@@ -417,7 +417,7 @@
     {
       "id": "edge-backend-taskboard",
       "fromNode": "node-backend-api",
-      "toNode": "node-taskboard",
+      "toNode": "node-production-control",
       "fromSide": "right",
       "toSide": "left"
     },
@@ -548,6 +548,38 @@
       "toNode": "node-project-runtime",
       "toSide": "bottom",
       "label": "正式稿/来源/规则指纹"
+    },
+    {
+      "id": "graph-node-production-control-node-models",
+      "fromNode": "node-production-control",
+      "fromSide": "right",
+      "toNode": "node-models",
+      "toSide": "left",
+      "label": "版本引用"
+    },
+    {
+      "id": "graph-node-production-control-node-project-runtime",
+      "fromNode": "node-production-control",
+      "fromSide": "right",
+      "toNode": "node-project-runtime",
+      "toSide": "left",
+      "label": "SQLite checkpoint"
+    },
+    {
+      "id": "graph-node-production-control-node-workflow",
+      "fromNode": "node-production-control",
+      "fromSide": "right",
+      "toNode": "node-workflow",
+      "toSide": "left",
+      "label": "当前节点执行"
+    },
+    {
+      "id": "graph-node-production-control-node-taskboard",
+      "fromNode": "node-production-control",
+      "fromSide": "right",
+      "toNode": "node-taskboard",
+      "toSide": "left",
+      "label": "批准与任务投影"
     }
   ]
 }

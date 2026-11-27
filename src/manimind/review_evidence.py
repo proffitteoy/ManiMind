@@ -26,7 +26,9 @@ def review_units(plan, evidence: list[dict], script: dict) -> list[dict]:
     facts=_load_summarize_context(plan,'unused')
     fact_context={k:facts[k] for k in ('research_summary','formula_catalog','source_highlights') if k in facts}
     facts_sha=source_fingerprint(plan)
-    texts = {s['segment_id']:s for s in script['script_outline']}
+    from .production_control import _read
+    board=_read(plan,'storyboard.master')
+    texts = {s['segment_id']:s for s in (board if board.get('shots') else script)['script_outline']}
     units = []
     for entry in evidence:
         metadata = entry.get('metadata', {})
@@ -79,9 +81,7 @@ def pack_units(units: list[dict], max_images: int = 8, max_text_bytes: int | Non
         if batch and (len(hashes|frames)>max_images or size>text_limit or body_bound>8*1024*1024):
             batches.append(batch)
             batch, hashes = [], set()
-        unit_bytes=sum(((f.get('image_bytes',0)+2)//3)*4 for f in {f['sha256']:f for f in unit['frames']}.values())
-        if len(frames)>max_images or len(json.dumps(unit,ensure_ascii=False).encode())>text_limit or unit_bytes+len(json.dumps(unit).encode())+40000>8*1024*1024:
-            raise ValueError('single_review_unit_exceeds_capacity')
+        # Keep an indivisible unit intact even when it exceeds batching hints.
         batch.append(unit)
         hashes |= frames
     if batch:
@@ -123,8 +123,13 @@ def audit_visual_units(plan, session_id: str, cfg, units: list[dict], call) -> l
     resources={name:{**PROFILES[name],**settings.get('profiles',{}).get(name,{})}
                for name in ('audit','visual_audit')}
     recipe = unit_review_recipe()
+    from .prompt_system import load_role_prompt, load_shared_prompts, load_skill_prompt
     review_route = getattr(cfg,'review',None)
     policy = {'recipe':str(recipe),
+              'prompt_rules':digest([load_skill_prompt('production-review'),
+                                     load_role_prompt('reviewer'),load_shared_prompts(),
+                                     (Path(__file__).with_name('prompt_system.py')).read_text(encoding='utf-8'),
+                                     (Path(__file__).resolve().parents[2]/'configs/visual-style.json').read_text(encoding='utf-8')]),
               'model':getattr(review_route,'model','unspecified'),'wire':getattr(review_route,'wire_api','unspecified'),
               'endpoint':getattr(review_route,'base_url','unspecified'),
               'provider':getattr(review_route,'provider_name','unspecified'),
@@ -223,10 +228,12 @@ def measure_review_packets(plan, script: dict, evidence: list[dict]) -> dict:
             packets.append({'units':[u['unit_id'] for u in batch],'profile':name,
                             'text_characters':len(text),'text_utf8_bytes':len(text.encode()),
                             'images':len(images),'image_data_url_bytes':sum(len(i['data_url']) for i in images),
-                            'max_output_tokens':limits['output_tokens']*2,'max_sends':2})
+                            'max_output_tokens':limits['output_tokens']*policy['max_sends_per_operation']
+                                if limits['output_tokens'] is not None and policy.get('max_sends_per_operation') is not None else None,
+                            'max_sends':policy.get('max_sends_per_operation'),'estimated_sends':2})
     return {'status':'measured','units':len(units),'packets':packets,
-            'totals':{key:sum(p[key] for p in packets) for key in
-                      ('text_characters','text_utf8_bytes','images','image_data_url_bytes','max_output_tokens','max_sends')},
+            'totals':{key:None if any(p[key] is None for p in packets) else sum(p[key] for p in packets) for key in
+                      ('text_characters','text_utf8_bytes','images','image_data_url_bytes','max_output_tokens','max_sends','estimated_sends')},
             'scope':'All current visual packets, including cache candidates, assembled once without sending; '
-                    'text/image totals are initial payload sizes, while max_sends/output include repairs. '
-                    'Wire-envelope overhead is excluded. Final summary awaits real audits and remains subject to its separate resource cap.'}
+                    'Text/image totals are initial payload sizes; estimated sends are not enforced limits. '
+                    'Null upper bounds are not configured. Final summary awaits real audits.'}

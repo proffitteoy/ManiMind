@@ -53,6 +53,9 @@ def update_execution_task_status(
     output_checker: Callable[[str], bool] | None = None,
 ) -> TaskMutationResult:
     """按依赖规则更新任务状态。"""
+    from .production_graph import database_path
+    if database_path(plan).exists() and plan.production_context is None:
+        return TaskMutationResult(False,task_id,None,new_status.value,'production_commands_required')
     index = _task_index(plan)
     task = index.get(task_id)
     if task is None:

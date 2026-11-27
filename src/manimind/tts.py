@@ -254,7 +254,7 @@ class VibeVoiceTTSAdapter:
         inputs = {'provider':'vibevoice','text':job.script_text,'model':model_identity(model),
             'reference_sha256':hashlib.sha256(reference.read_bytes()).hexdigest(),
             'versions':json.loads(versions.stdout),'generation_revision':job.generation_revision,
-            'device':'cpu','dtype':'float32','max_new_tokens':16384,
+            'device':'cpu','dtype':'float32','generation_limit':'model_context',
             'adapter_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             'worker_sha256':hashlib.sha256(Path(__file__).with_name('local_speech.py').read_bytes()).hexdigest()}
         request_sha = digest(inputs)
@@ -284,7 +284,9 @@ class VibeVoiceTTSAdapter:
                 timeout=int(os.environ.get('MANIMIND_LOCAL_SPEECH_TIMEOUT','14400')),
                 stop_path=scope['root']/'stop-requested' if scope else None)
             if result.returncode or not pending.is_file():
-                raise RuntimeError('local_speech_generation_failed:'+str(log))
+                from .execution_control import redact_log
+                raise RuntimeError('local_speech_generation_failed:'+str(log)+'\n'
+                    +redact_log(getattr(result,'stdout','') or 'worker returned no diagnostics'))
             with wave.open(str(pending),'rb') as audio:
                 if audio.getnchannels()!=1 or audio.getsampwidth()!=2 or not audio.getnframes():
                     raise ValueError('local_speech_invalid_wave')
@@ -297,7 +299,9 @@ class VibeVoiceTTSAdapter:
                 'invalidation':'any input, dependency, model, waveform or worker change'})
         except Exception as exc:
             saved = target if target.is_file() else pending
+            from .failure import failure_feedback
             exc.audio_diagnostic = {'detail':str(exc),'scope':'complete_narration','log_path':str(log),
+                'tool_failure':failure_feedback(exc),
                 **({'audio_path':str(saved)} if saved.is_file() else {})}
             _local_compute_event(job,{'provider':'vibevoice','phase':'failed','event_id':event,'counts_known':False,
                                      'worker_runs':1,'elapsed_seconds':time.perf_counter()-started})

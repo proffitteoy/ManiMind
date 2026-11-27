@@ -44,5 +44,6 @@ def test_api_rework_preview_is_read_only_and_scoped_to_physical_shot(plan,monkey
     write(plan,'storyboard.master',{'swiss_shots':[{'segment_id':'s1','shot_id':'target-shot'}]})
     preview=reviews.preview_rework(reviews.ReviewDecisionRequest(manifest={},decision='return',
         checkpoint='final',segment_id='s1',shot_id='target-shot'))
-    assert preview['work_list']['totals']['max_sends']==2 and preview['physical_shot']=='target-shot'
+    assert preview['work_list']['totals']['estimated_sends']==4 and preview['physical_shot']=='target-shot'
+    assert preview['work_list']['totals']['max_sends'] is None
     assert not state_path(plan).exists()

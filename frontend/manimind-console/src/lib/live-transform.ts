@@ -89,6 +89,7 @@ export type ApiEvent = {
 };
 
 export type RuntimeResponse = {
+  production?: {phase: string; status: string; updated_at: string; checkpoint_id: string};
   project_id: string;
   state: RuntimeState | null;
   execution_tasks: { execution_tasks: ApiExecutionTask[]; updated_at: string } | null;
@@ -110,6 +111,7 @@ const STAGE_ORDER = [
 ];
 
 const STAGE_LABELS: Record<string, string> = {
+  research:'资料研究', script:'讲稿审核', audio:'完整试听', storyboard:'分镜与样片', render:'分批渲染', final:'最终审核', delivery:'交付',
   ingest: '素材导入',
   summarize: '内容摘要',
   plan: '计划生成',

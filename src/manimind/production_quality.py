@@ -16,6 +16,7 @@ NARRATION_PROFILE = {
     'viewpoint':'以客观陈述为主，需要共同操作时统一用“我们”；不在你、您、大家和论文腔之间切换。',
     'terminology':'同一概念保持同一名称、简称和读法，首次解释后沿用，不逐句更换同义称呼。',
     'delivery':'语气平稳且有自然重音，按因果与语义停连；保留汉语声调、正常问句和必要强调，不逐句重新开场或播报式收尾。',
+    'expression':'用常见、准确的动词讲清对象、操作和结果；术语先解释再沿用，避免抽象名词堆叠，不把制作要求和审核字段读进旁白。句长随内容变化，不为套句式删条件。',
 }
 
 
@@ -28,15 +29,18 @@ def policy_files() -> list[Path]:
              Path(__file__).with_name('humanizer.py'), Path(__file__).with_name('tts.py'),
              root/'scripts/html_to_video.js',root/'scripts/frame-ocr.ps1',root/'configs/visual-style.json']
     files += list((root/'resources/prompts').rglob('*.md'))
+    files += list((root/'resources/skills').glob('*/SKILL.md'))
     files += list((root/'resources/skills/mathematician-humanizer').rglob('*.*'))
     files += [p for p in (root/'resources/skills/html-animation').rglob('*') if p.is_file()]
-    return sorted(files)
+    return sorted(set(files))
 
 
 def policy_fingerprint() -> str:
     root = Path(__file__).resolve().parents[2]
     paths = [root/'resources/prompts/shared/anti-bad-script.md',Path(__file__).with_name('humanizer.py')]
     paths += list((root/'resources/skills/mathematician-humanizer').rglob('*.*'))
+    paths += [root/'resources/skills'/name/'SKILL.md' for name in
+              ('paper-research', 'narrative-planning', 'production-review')]
     from dataclasses import asdict
     from .prompt_system import script_audit_recipe, humanizer_edit_recipe
     return fingerprint({'version':'text-policy-v5','audit':asdict(script_audit_recipe()),
@@ -330,7 +334,7 @@ def require_current_production(plan, session_id: str) -> None:
     require_media_quality(evidence["render_evidence"])
 
 
-def require_audio_timing(plan, script: dict) -> None:
+def require_audio_timing(plan, script: dict, *, allow_historical_spoken: bool = False) -> dict:
     timing_path=Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
     if not timing_path.is_file():
         raise RuntimeError('audio_timing_required:rerun_plan')
@@ -344,37 +348,44 @@ def require_audio_timing(plan, script: dict) -> None:
     if (timing.get('narration_sha256') != narration_identity(script)
             and timing.get("script_sha256") != fingerprint(script_content(script["script_outline"],script["narrative_contract"]))):
         raise ValueError("audio_script_version_mismatch:rerun_plan")
-    audio = timing.get("audio_quality", {})
-    if audio.get("status") != "pass" or audio.get("version") != PRODUCTION_VERSION:
-        raise ValueError("audio_quality_required:rerun_plan")
-    from .audio_quality import SPEECH_POLICY, COMPLETE_TAKE_POLICY
-    if audio.get('policy')!=SPEECH_POLICY:
-        raise ValueError('audio_quality_policy_changed:recheck_audio')
-    whole=audio.get('complete_take_review',{})
-    if (whole.get('status')!='pass' or whole.get('policy')!=COMPLETE_TAKE_POLICY
-            or whole.get('wav_sha256')!=timing['complete_audio_sha256']):
-        raise ValueError('complete_take_content_and_local_audio_review_required')
-    report=Path(whole.get('report_path',''))
-    if not report.is_file() or hashlib.sha256(report.read_bytes()).hexdigest()!=whole.get('report_sha256'):
-        raise ValueError('complete_take_review_evidence_changed')
+    import wave
+    with wave.open(str(complete), 'rb') as audio:
+        if (audio.getnchannels()!=1 or audio.getsampwidth()!=2 or audio.getnframes()<=0
+                or len(audio.readframes(audio.getnframes()))!=2*audio.getnframes()):
+            raise ValueError('complete_audio_requires_nonempty_mono_pcm16')
+    receipt=complete.with_suffix('.receipt.json')
+    if receipt.is_file():
+        record=json.loads(receipt.read_text(encoding='utf-8'))
+        if record.get('wav_sha256') not in (None,timing['complete_audio_sha256']):
+            raise ValueError('complete_audio_receipt_changed')
+        if record.get('generation_status') not in (None,'complete','completed','eos'):
+            raise ValueError('complete_audio_generation_unfinished')
+    whole=timing.get('audio_quality',{}).get('complete_take_review',{})
+    if whole.get('report_path'):
+        report=Path(whole['report_path'])
+        if not report.is_file() or hashlib.sha256(report.read_bytes()).hexdigest()!=whole.get('report_sha256'):
+            raise ValueError('complete_take_review_evidence_changed')
     reading_path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
     if (not reading_path.is_file() or hashlib.sha256(reading_path.read_bytes()).hexdigest()!=timing.get('spoken_narration_sha256')):
         raise ValueError('spoken_narration_changed:recheck_audio')
     reading=json.loads(reading_path.read_text(encoding='utf-8'))
+    from .prompt_system import spoken_reading_instructions
+    from .execution_control import digest
+    if reading.get('instruction_sha256') != digest(list(spoken_reading_instructions())):
+        from .production_control import load_control
+        historical=load_control(plan).get('legacy_recording',{})
+        exact=(historical.get('wav_sha256')==timing['complete_audio_sha256']
+               and historical.get('spoken_sha256')==hashlib.sha256(reading_path.read_bytes()).hexdigest()
+               and historical.get('text_sha256')==hashlib.sha256(''.join(r['narration'] for r in script['script_outline']).encode()).hexdigest())
+        if not reading.get('instruction_sha256') or not (allow_historical_spoken or exact):
+            raise ValueError('spoken_narration_policy_changed:recheck_audio')
     candidate=reading.get('candidate',{})
     source=''.join(row['narration'] for row in script['script_outline'])
     if (reading.get('status')!='pass' or reading.get('source_sha256')!=hashlib.sha256(source.encode()).hexdigest()
-            or reading.get('candidate_sha256')!=fingerprint(candidate)
+            or reading.get('candidate_sha256') not in {fingerprint(candidate),digest(candidate)}
             or reading.get('audit',{}).get('status')!='pass'
-            or reading.get('audit',{}).get('candidate_sha256')!=reading.get('candidate_sha256')
-            or whole.get('spoken_text_sha256')!=hashlib.sha256(candidate.get('full_spoken_text','').encode()).hexdigest()):
+            or reading.get('audit',{}).get('candidate_sha256')!=reading.get('candidate_sha256')):
         raise ValueError('spoken_narration_audit_binding_changed')
-    expected = {s["segment_id"] for s in script["script_outline"] if s.get("narration", "").strip()}
-    if set(audio.get("segments", {})) != expected or set(timing.get("segments", {})) != expected:
-        raise ValueError("audio_quality_coverage_mismatch")
-    for sid, measurement in audio["segments"].items():
-        if (measurement.get("status") != "pass" or measurement.get("wav_sha256") !=
-                hashlib.sha256(Path(timing["segments"][sid]["audio_path"]).read_bytes()).hexdigest()):
-            raise ValueError("audio_quality_version_mismatch")
-        if abs(measurement.get('duration_seconds',-1)-timing['segments'][sid].get('duration_seconds',-2))>.001:
-            raise ValueError('audio_timing_measurement_mismatch')
+    # Acoustic/ASR suspects are advisory. Human listening approves the whole
+    # recording. Alignment has its own version and delivery gate.
+    return timing

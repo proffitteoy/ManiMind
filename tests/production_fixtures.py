@@ -118,14 +118,19 @@ def wrap_role(call):
                 'narrative_contract':kwargs['payload']['candidate']['narrative_contract'],
                 'script_outline':[],'storyboard_master':{},'handoff_notes':{}},{'model':'fixture-editor'}
         if kwargs['recipe'].name=='audio-visual-plan':
-            import copy
-            script=copy.deepcopy(kwargs['payload']['candidate'])
-            coordinator_reply({'script_outline':script['script_outline']},script)
-            return {'script_outline':script['script_outline'],'storyboard_master':{'theme':'fixture'},
-                    'handoff_notes':{'review_focus':['fixture']},'media_choices':[
-                        {'segment_id':s['segment_id'],'renderer':'manim' if s.get('formulas') else 'html',
-                         'reason':'continuous construction' if s.get('formulas') else 'simple flow',
-                         'object_continuity':'same object'} for s in script['script_outline']]}, {'model':'fixture-visual-plan'}
+            payload=kwargs['payload'];cursor=0;shots=[]
+            for row in payload['blocks']:
+                span=payload['audio_timeline']['segments'][row['segment_id']]
+                refs=[f['id'] for f in payload['formula_catalog'] if f['formula'] in row.get('formulas',[])]
+                end=cursor+len(row['narration'])
+                shots.append({'shot_id':row['segment_id'],'text_spans':[{'start_char':cursor,'end_char':end}],
+                    'start_sample':span['source_start_sample'],'end_sample':span['source_end_sample'],
+                    'renderer':'manim' if refs else 'html','title':row.get('title','fixture'),
+                    'reason':'fixture measured shot','formula_refs':refs,
+                    'visual_beats':[{'action':'fixture','start_fraction':0,'end_fraction':1}]})
+                cursor=end
+            return {'shots':shots,'storyboard_master':{'theme':'fixture'},
+                    'handoff_notes':{'review_focus':['fixture']}},{'model':'fixture-visual-plan'}
         if kwargs['recipe'].name=='visual-unit-review':
             return unit_review_reply(kwargs['payload']),{'model':'fixture-image-reviewer'}
         if kwargs['recipe'].name == 'swiss-shot-plan':
@@ -190,7 +195,7 @@ def unit_review_reply(payload):
 
 def run_stages_to_review(plan,session_id,source_manifest):
     """Stage-level regression harness; public human checkpoint tests are separate."""
-    from manimind.stage_orchestrator import _run_unattended
+    from legacy_stage_harness import _run_unattended
     result=_run_unattended(plan=plan,session_id=session_id,source_manifest=source_manifest)
     return {'project_id':plan.project_id,'session_id':session_id,'current_stage':plan.current_stage.value,
             'rendered_tasks':result.get('runner_results',{}).get('dispatch',{}).get('data',{}).get('rendered_tasks',[]),
@@ -213,12 +218,15 @@ def install_voice(monkeypatch):
     monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["offline-fixture", "{audio}", "{output}"]')
     def prepare(plan,session_id,outline,cfg=None):
         from manimind.tts import pocket_spoken_text
+        from manimind.prompt_system import spoken_reading_instructions
+        from manimind.execution_control import digest
         readings=json.loads((Path(__file__).resolve().parents[1]/'configs/speech-pronunciation.json').read_text(encoding='utf-8'))
         result=[{**row,'spoken_text':pocket_spoken_text(row['narration'],readings)} for row in outline]
         candidate={'full_spoken_text':''.join(row['spoken_text'] for row in result)}
         path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
         path.parent.mkdir(parents=True,exist_ok=True)
         path.write_text(json.dumps({'status':'pass','source_sha256':hashlib.sha256(''.join(r['narration'] for r in outline).encode()).hexdigest(),
+            'instruction_sha256':digest(list(spoken_reading_instructions())),
             'candidate':candidate,'candidate_sha256':fingerprint(candidate),
             'audit':{'status':'pass','candidate_sha256':fingerprint(candidate)}}),encoding='utf-8')
         return result
@@ -296,3 +304,28 @@ def wrap_render(call):
                 'plan_path':str(plan_path),'plan_sha256':sha(plan_path),'shots':records}
         return result
     return wrapped
+
+
+def freeze_control(plan,state):
+    """Admission-unit fixture: seed actual SQLite, never production JSON."""
+    from manimind.production_graph import update
+    from manimind.production_control import project_lock
+    with project_lock(plan):update(plan,state)
+    plan.production_context=state
+
+
+def adapter_review(plan,session_id,**kwargs):
+    """Exercise the independent final-review adapter without scheduling a run."""
+    from manimind.review_workflow import apply_human_review_decision
+    return apply_human_review_decision(plan,session_id,_checkpoint_internal=True,**kwargs)
+
+
+def install_media_tools(monkeypatch):
+    """Only external video encoding/probing is replaced, graph/gates stay real."""
+    def build(**kwargs):
+        output=Path(kwargs['output_dir'])/'fixture-cut.mp4'
+        output.parent.mkdir(parents=True,exist_ok=True)
+        output.write_bytes(b'offline encoded video fixture')
+        return str(output),None
+    monkeypatch.setattr('manimind.post_produce._build_final_video',build)
+    monkeypatch.setattr('manimind.post_produce._probe_video_duration',lambda _:1.0)

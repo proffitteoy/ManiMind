@@ -57,6 +57,8 @@ def review_input_bindings(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     script_path = output_path_for_key(plan, session_id, f"{plan.project_id}.narration.script")
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     script = json.loads(script_path.read_text(encoding="utf-8"))
+    board_path=output_path_for_key(plan,session_id,f'{plan.project_id}.storyboard.master')
+    board=json.loads(board_path.read_text(encoding='utf-8')) if board_path.is_file() else {}
     entries = evidence.get("render_evidence", [])
     if not isinstance(entries, list) or any(not isinstance(item, dict) for item in entries):
         raise ValueError("review_evidence_invalid")
@@ -66,10 +68,11 @@ def review_input_bindings(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
         raise ValueError("review_evidence_coverage_mismatch")
     routes = {
         item["segment_id"]: item.get("primary_worker_path")
-        for item in script.get("planner_brief", {}).get("segment_priorities", [])
+        for item in (board if board.get('shots') else script).get("planner_brief", {}).get("segment_priorities", [])
         if isinstance(item, dict) and isinstance(item.get("segment_id"), str)
     }
     files = {evidence_path, script_path, *(Path(p) for p in plan.source_bundle.source_paths())}
+    if board_path.is_file():files.add(board_path)
     from .production_quality import policy_files
     files.update(policy_files())
     timing = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"

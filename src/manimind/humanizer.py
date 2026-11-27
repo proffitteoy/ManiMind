@@ -321,7 +321,7 @@ def text_outline(text: str, narrative: dict, formulas: list[str] | None = None, 
             'start_char':cursor,'end_char':cursor+len(part),
             'purpose':narrative.get('throughline',''), 'input_from':rows[-1]['segment_id'] if rows else '',
             'input_state':rows[-1]['output_state'] if rows else narrative.get('central_question',''),
-            'output_state':part.strip()[-120:], 'formulas':list(formulas or []) if index==0 else [],
+            'output_state':part.strip()[-120:], 'formulas':[],
             'modality':'hybrid', 'estimated_seconds':max(1,round(len(part)/4)),
             'visual_beats':[{'start_fraction':0,'end_fraction':1,'action':'承接已有对象继续展示本段推理', 'on_screen_text':[]}],
             'worker_instructions':{}})

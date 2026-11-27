@@ -99,8 +99,10 @@ def _load_script_outline(plan: ProjectPlan, session_id: str) -> list[dict[str, A
 
 
 def _load_planner_routes(plan: ProjectPlan, session_id: str) -> dict[str, str]:
-    script_key = f"{plan.project_id}.narration.script"
+    script_key = f"{plan.project_id}.storyboard.master"
     script_path = output_path_for_key(plan, session_id, script_key)
+    if not script_path.is_file():
+        script_path=output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script')
     if not script_path.exists():
         return {}
     try:
@@ -771,8 +773,29 @@ def _build_final_video(
 def _join_locked_audio(plan, targets: list[str], output: Path) -> str:
     import wave
     timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
+    from .production_control import _read
+    board=_read(plan,'storyboard.master')
+    master=Path(timing.get('complete_audio_path',''))
+    if board.get('shots'):
+        chosen=[r for r in board['shots'] if r['shot_id'] in targets]
+        if len(chosen)!=len(set(targets)):
+            raise ValueError('unknown_shot_audio_target')
+        if hashlib.sha256(master.read_bytes()).hexdigest()!=timing['complete_audio_sha256']:
+            raise ValueError('complete_narration_waveform_changed')
+        with wave.open(str(master),'rb') as source:
+            params=source.getparams()
+            if (chosen[0]['start_sample']==0 and chosen[-1]['end_sample']==params.nframes
+                    and all(a['end_sample']==b['start_sample'] for a,b in zip(chosen,chosen[1:]))):
+                return str(master)
+            if output.resolve()==master.resolve():raise ValueError('audio_would_overwrite_master')
+            output.parent.mkdir(parents=True,exist_ok=True)
+            with wave.open(str(output),'wb') as joined:
+                joined.setparams(params)
+                for row in chosen:
+                    source.setpos(row['start_sample'])
+                    joined.writeframes(source.readframes(row['end_sample']-row['start_sample']))
+        return str(output)
     if timing.get('synthesis_scope') == 'complete_narration' and set(targets)==set(timing['segments']):
-        master = Path(timing['complete_audio_path'])
         if hashlib.sha256(master.read_bytes()).hexdigest()!=timing.get('complete_audio_sha256'):
             raise ValueError('complete_narration_waveform_changed')
         return str(master)
@@ -803,7 +826,7 @@ def export_batch_preview(plan, session_id: str, targets: list[str]) -> dict:
     from .audio_timeline import validate_timeline
     from .production_quality import require_media_quality
     script = json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
-    timeline = validate_timeline(plan,script)
+    timeline = validate_timeline(plan,script,require_confirmed=False,allow_partial=True)
     evidence = json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.review.evidence').read_text(encoding='utf-8'))
     require_media_quality([e for e in evidence['render_evidence'] if e['segment_id'] in targets])
     output = Path(plan.runtime_layout.output_dir)/'rough-cuts'/digest(targets)[:16]
@@ -813,8 +836,19 @@ def export_batch_preview(plan, session_id: str, targets: list[str]) -> dict:
         approved_records=_collect_approved_records(plan),tts_output=audio)
     if error or video is None:
         raise RuntimeError(error or 'batch_preview_missing')
-    subtitles = _write_subtitle_file(output_dir=output,outline=[s for s in script['script_outline'] if s['segment_id'] in targets],
-        segment_durations={sid:timeline['segments'][sid]['duration_seconds'] for sid in targets},timeline=timeline)
+    # A preview does not invent subtitle times when written sentence mapping
+    # is incomplete. The full recording is still available for listening.
+    subtitles=None
+    from .production_control import _read
+    if not _read(plan,'storyboard.master').get('shots'):
+        try:
+            validate_timeline(plan,script)
+        except (ValueError,OSError):
+            pass
+        else:
+            subtitles=_write_subtitle_file(output_dir=output,
+                outline=[r for r in script['script_outline'] if r['segment_id'] in targets],
+                segment_durations={sid:timeline['segments'][sid]['duration_seconds'] for sid in targets},timeline=timeline)
     return {'video':video,'subtitles':subtitles,'segments':targets,'human_review':'pending'}
 
 
@@ -826,46 +860,52 @@ def export_review_video(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     output = Path(plan.runtime_layout.output_dir)/'review-cut'/sanitize_identifier(session_id)
     output.mkdir(parents=True, exist_ok=True)
     timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
-    audios = [timing['segments'][s.id]['audio_path'] for s in plan.segments if s.id in timing['segments']]
-    ffmpeg = _resolve_ffmpeg_path()
-    if not ffmpeg or not audios:
-        raise RuntimeError('review_video_requires_ffmpeg_and_audio')
-    listing = output/'audio-concat.txt'
-    listing.write_text('\n'.join("file '"+p.replace('\\','/')+"'" for p in audios),encoding='utf-8')
-    narration = output/'narration.wav'
-    process = subprocess.run([ffmpeg,'-y','-f','concat','-safe','0','-i',str(listing),
-                              '-c:a','pcm_s16le',str(narration)],capture_output=True,text=True,timeout=600)
-    if process.returncode != 0:
-        raise RuntimeError('review_audio_concat_failed:'+process.stderr[-800:])
+    narration=_join_locked_audio(plan,[s.id for s in plan.segments],output/'narration.wav')
     records = _collect_approved_records(plan)
     video, error = _build_final_video(plan=plan,session_id=session_id,output_dir=output,
                                       approved_records=records,tts_output=str(narration))
     if error or video is None:
         raise RuntimeError(error or 'review_video_missing')
-    from .audio_timeline import timeline_path, validate_timeline
-    timeline = validate_timeline(plan,json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))) if timeline_path(plan).exists() else None
-    subtitles = _write_subtitle_file(output_dir=output,outline=_load_script_outline(plan,session_id),
-        segment_durations={sid:row['duration_seconds'] for sid,row in timing['segments'].items()},timeline=timeline)
+    from .audio_timeline import validate_timeline
+    script=json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
+    subtitles=None
+    try:
+        timeline=validate_timeline(plan,script)
+    except (ValueError,OSError):
+        pass
+    else:
+        subtitles=_write_subtitle_file(output_dir=output,outline=script['script_outline'],
+            segment_durations={sid:r['duration_seconds'] for sid,r in timeline['segments'].items()},timeline=timeline)
     result = {'status':'review_video','human_review':'pending','video':video,'subtitles':subtitles,
               'input_bindings':draft['input_bindings'],'task_advancement':False}
     (output/'review-video.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
     return result
 
 
-from .production_control import locked_delivery
-
-
-@locked_delivery
-def finalize_delivery(
+def _finalize_delivery(
     plan: ProjectPlan,
     session_id: str,
     *,
     tts_provider: str = "powershell_sapi",
 ) -> dict[str, Any]:
     """在审核通过后执行 post_produce 与 package。"""
-    from .production_control import state_path, require_delivery_approval
-    if state_path(plan).exists():
+    from .production_control import require_delivery_approval
+    from .production_graph import database_path
+    managed=database_path(plan).exists()
+    if managed:
         require_delivery_approval(plan)
+        from .audio_timeline import validate_timeline
+        script=json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
+        validate_timeline(plan,script)
+        from .production_control import _read
+        shots=_read(plan,'storyboard.master').get('shots',[])
+        if shots:
+            import wave
+            timing=json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
+            with wave.open(timing['complete_audio_path'],'rb') as audio:count=audio.getnframes()
+            if (shots[0]['start_sample']!=0 or shots[-1]['end_sample']!=count
+                    or any(a['end_sample']!=b['start_sample'] for a,b in zip(shots,shots[1:]))):
+                raise ValueError('delivery_shot_audio_coverage_incomplete')
     _log_finalize(
         session_id,
         "start",
@@ -921,7 +961,7 @@ def finalize_delivery(
 
     # 优先从 timing_manifest 读取已有的 TTS 音频（TTS 已前移到 run_to_review）
     timing_manifest_path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
-    managed = state_path(plan).exists()
+    managed = database_path(plan).exists()
     if managed:
         tts_output = _join_locked_audio(plan,[s.id for s in plan.segments],Path(plan.runtime_layout.output_dir)/'audio/locked-master/narration.wav')
     elif timing_manifest_path.exists():
@@ -1013,7 +1053,7 @@ def finalize_delivery(
         subtitle_path = _write_subtitle_file(
             output_dir=Path(plan.runtime_layout.output_dir),
             outline=script_outline,
-            segment_durations=segment_durations,
+            segment_durations=({sid:r['duration_seconds'] for sid,r in subtitle_timing.items()} if managed else segment_durations),
             timeline=(__import__('manimind.audio_timeline',fromlist=['validate_timeline']).validate_timeline(
                 plan,json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))) if managed else None),
         )
@@ -1108,3 +1148,14 @@ def finalize_delivery(
         "final_video_error": final_video_error,
         "current_stage": plan.current_stage.value,
     }
+
+
+def finalize_delivery(plan, session_id, *, tts_provider='powershell_sapi'):
+    """Legacy public entry forwards to the same current graph command."""
+    from .production_control import load_control,advance,ensure_control,require_delivery_approval
+    ensure_control(plan)
+    state=load_control(plan)
+    if state['status']=='complete':return state['delivery']
+    require_delivery_approval(plan)
+    result=advance(plan,session_id,'finalize')
+    return result['delivery']

@@ -1,3 +1,4 @@
+from production_fixtures import freeze_control
 import hashlib
 import json
 from pathlib import Path
@@ -41,13 +42,15 @@ def test_adapter_runs_one_whole_take_and_never_retries_or_replaces_failed_audio(
         assert kwargs['env']['HF_HUB_OFFLINE']=='1'
         assert kwargs['env']['PYTHONPATH']==str(Path(local_speech.__file__).resolve().parents[1])
         write_voice(command[command.index('--output')+1],text,duration=3)
-        return SimpleNamespace(returncode=1 if failure else 0)
+        return SimpleNamespace(returncode=1 if failure else 0,
+            stdout='ValueError: VibeVoiceAcousticTokenizerModel requires attn_implementation=eager')
     monkeypatch.setattr('manimind.execution_control.run_logged_process',run)
     adapter=build_tts_adapter('vibevoice')
     job=TTSJob('demo',text,str(tmp_path/'whole.wav'),complete_narration=True)
     if failure:
         with pytest.raises(RuntimeError,match='generation_failed') as error:
             adapter.synthesize(job)
+        assert 'VibeVoiceAcousticTokenizerModel' in error.value.audio_diagnostic['tool_failure']['message']
         candidate=Path(error.value.audio_diagnostic['audio_path'])
         before=candidate.read_bytes()
         with pytest.raises(RuntimeError,match='explicit_return'):
@@ -95,6 +98,48 @@ def test_local_work_list_binds_asr_settings_without_paid_speech(plan,local_runti
     assert work_list(plan,'audio')['work_id']!=before['work_id']
 
 
+@pytest.mark.parametrize('change',[None,'configuration','reference','model_receipt','source'])
+@pytest.mark.parametrize('when',['before','during'])
+def test_frozen_local_audio_work_checks_configuration_and_files(plan,local_runtime,monkeypatch,change,when):
+    from manimind.execution_control import RequestBlocked, execute_request, ledger_summary, request_task
+    from manimind.production_control import load_control, state_path, work_list
+    monkeypatch.setenv('MANIMIND_TTS_PROVIDER','vibevoice')
+    monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["offline-asr", "{audio}", "{output}"]')
+    work=work_list(plan,'audio')
+    task=next(row for row in work['allowed'] if row['task_id']=='audio.spoken-reading')
+    task['route']={'name':'worker','model':'test','endpoint':'https://channel.test/v1/chat/completions'}
+    state=load_control(plan);state.update(status='running',active_work=work)
+    freeze_control(plan,state)
+    calls=[]
+    def mutate():
+        if change=='configuration':
+            monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["changed-asr", "{audio}", "{output}"]')
+        elif change:
+            path={'reference':local_runtime.parent/'reference.wav',
+                  'model_receipt':local_runtime/'manimind-model.json',
+                  'source':Path(plan.source_bundle.paper_path)}[change]
+            path.write_bytes(path.read_bytes()+b'changed')
+    def send():
+        calls.append(1)
+        if when=='during':mutate()
+        return {'value':'offline response'}
+    if when=='before':mutate()
+    def run():
+        with request_task(plan,'offline',task_id='audio.spoken-reading',stage='plan',profile='script',
+                          target='audio',dependencies='approved full script',recipe='spoken-reading'):
+            return execute_request(payload={'model':'test','prompt':'approved full script'},route='worker',
+                endpoint='https://channel.test/v1/chat/completions',send=send)
+    if change:
+        error='work_inputs_changed' if when=='before' else 'inputs_changed_during_request'
+        with pytest.raises(RequestBlocked,match=error):run()
+    else:
+        assert run()['value']=='offline response'
+        assert run()['_control']['cache_hit']
+    expected_sends=0 if change and when=='before' else 1
+    assert len(calls)==expected_sends
+    assert ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends']==expected_sends
+
+
 def test_local_compute_can_read_new_voice_jobs_alongside_old_pocket_repair_logs(plan):
     from manimind.execution_control import ledger_summary
     from manimind.runtime_store import _append_jsonl
@@ -109,7 +154,8 @@ def test_local_compute_can_read_new_voice_jobs_alongside_old_pocket_repair_logs(
 
 
 @pytest.mark.parametrize('eos',[True,False])
-def test_worker_calls_generate_once_with_whole_script_and_preserves_truncated_candidate(tmp_path,monkeypatch,eos):
+@pytest.mark.parametrize('input_tokens',[25,60000])
+def test_worker_uses_actual_context_and_preserves_truncated_candidate(tmp_path,monkeypatch,eos,input_tokens):
     from contextlib import nullcontext
     text=tmp_path/'whole.txt'; text.write_text('完整稿件第一句。\n接着完整稿件第二句。',encoding='utf-8')
     calls=[]; conversations=[]
@@ -126,7 +172,7 @@ def test_worker_calls_generate_once_with_whole_script_and_preserves_truncated_ca
         generation_config=SimpleNamespace(eos_token_id=9)))
     processor=SimpleNamespace(feature_extractor=SimpleNamespace(sampling_rate=16000),
         apply_chat_template=lambda conversation,**kwargs:(conversations.append(conversation) or Batch(
-            input_ids=SimpleNamespace(shape=(1,25)))))
+            input_ids=SimpleNamespace(shape=(1,input_tokens)))))
     def save(path,values,rate,**kwargs):
         assert kwargs['subtype']=='PCM_16'
         with wave.open(str(path),'wb') as current:
@@ -137,14 +183,15 @@ def test_worker_calls_generate_once_with_whole_script_and_preserves_truncated_ca
     monkeypatch.setitem(sys.modules,'soundfile',SimpleNamespace(write=save))
     monkeypatch.setitem(sys.modules,'transformers',SimpleNamespace(set_seed=lambda _:None,
         AutoProcessor=SimpleNamespace(from_pretrained=lambda *a,**kw:processor),
-        AutoModelForTextToWaveform=SimpleNamespace(from_pretrained=lambda *a,**kw:model)))
+        AutoModelForTextToWaveform=SimpleNamespace(from_pretrained=lambda *a,**kw:(
+            pytest.fail('VibeVoice audio tokenizer requires eager attention') if kw.get('attn_implementation')!='eager' else model))))
     output=tmp_path/'complete.wav'
     if eos:
         local_speech.synthesize(tmp_path,tmp_path/'ref.wav',text,output,23)
     else:
         with pytest.raises(RuntimeError,match='generation_truncated'):
             local_speech.synthesize(tmp_path,tmp_path/'ref.wav',text,output,23)
-    assert len(calls)==1 and calls[0]['max_new_tokens']==16384
+    assert len(calls)==1 and calls[0]['max_new_tokens']==65536-input_tokens
     assert conversations[0][0]['content'][0]['text']==text.read_text(encoding='utf-8')
     assert output.is_file()  # truncated complete candidate is kept for diagnosis
 

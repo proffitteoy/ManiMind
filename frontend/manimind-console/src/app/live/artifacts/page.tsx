@@ -7,7 +7,7 @@ const API_BASE =
   process.env.MANIMIND_API_BASE_URL ??
   'http://127.0.0.1:8000';
 
-const PROJECT_ID = 'cauchy-backward-induction-real';
+const PROJECT_ID = process.env.NEXT_PUBLIC_MANIMIND_PROJECT_ID || 'max-function-review-demo';
 
 type EvidenceItem = {
   task_id: string;
