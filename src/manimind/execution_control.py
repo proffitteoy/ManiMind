@@ -622,23 +622,33 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
 
 def _local_compute_summary(root: Path) -> dict:
     path=root/'local-compute.jsonl'
-    jobs,cache_hits,cache_seconds,invalid={},0,0.0,0
+    jobs,cache_hits,cache_seconds,invalid,unattributed={},0,0.0,0,0
+    providers=set()
     if path.exists():
         for line in path.read_text(encoding='utf-8').splitlines():
             try:record=json.loads(line)
             except json.JSONDecodeError:
                 invalid+=1
                 continue
-            if record['phase']=='cache_hit':
+            if not isinstance(record,dict):
+                invalid+=1;continue
+            providers.add(record.get('provider','pocket_tts'))
+            if record.get('phase')=='repair':
+                continue
+            if record.get('phase')=='cache_hit':
                 cache_hits+=1;cache_seconds+=record['elapsed_seconds']
             else:
+                if not record.get('event_id') or record.get('phase') not in {'started','completed','failed'}:
+                    unattributed+=1;continue
                 jobs[record['event_id']]=record
     settled=[r for r in jobs.values() if r['phase']!='started']
-    return {'provider':'pocket_tts','jobs_started':len(jobs),'full_cache_hits':cache_hits,
+    return {'provider':next(iter(providers)) if len(providers)==1 else ('mixed' if providers else 'pocket_tts'),
+            'providers':sorted(providers),'jobs_started':len(jobs),'full_cache_hits':cache_hits,
             'worker_runs_recorded':sum(r.get('worker_runs',0) for r in settled),
             'model_generations_recorded':sum(r.get('model_generations',0) for r in settled),
             'chunk_cache_hits':sum(r.get('chunk_cache_hits',0) for r in settled),
-            'unknown_generation_jobs':sum(r['phase']=='started' or not r.get('counts_known',False) for r in jobs.values()),
+            'unknown_generation_jobs':unattributed+sum(r['phase']=='started' or not r.get('counts_known',False) for r in jobs.values()),
+            'unattributed_records':unattributed,
             'elapsed_seconds_recorded':cache_seconds+sum(r['elapsed_seconds'] for r in settled),
             'invalid_log_lines':invalid,'api_cost_applicable':False}
 

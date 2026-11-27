@@ -133,6 +133,12 @@ def _work_bindings(plan,action: str) -> dict:
     if action == 'audio':
         paths += [root/'src/manimind/executor.py',root/'src/manimind/tts.py',root/'src/manimind/audio_timeline.py',
                   root/'src/manimind/audio_quality.py',root/'configs/speech-pronunciation.json']
+        if os.environ.get('MANIMIND_TTS_PROVIDER')=='vibevoice':
+            paths.append(root/'src/manimind/local_speech.py')
+            for name in ('MANIMIND_LOCAL_TTS_MODEL_DIR','MANIMIND_LOCAL_ASR_MODEL_DIR'):
+                if os.environ.get(name): paths.append(Path(os.environ[name])/'manimind-model.json')
+            if os.environ.get('MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO'):
+                paths.append(Path(os.environ['MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO']))
     if action in {'storyboard','batch','samples','repair','final'}:
         paths += [project/'audio-timeline.json',project/'timing_manifest.json']
     if action in {'batch','samples','repair','final'}:
@@ -140,6 +146,10 @@ def _work_bindings(plan,action: str) -> dict:
     if action=='final':
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.review.evidence'))
     bindings={**_sources(plan),**{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}}
+    if action=='audio' and os.environ.get('MANIMIND_TTS_PROVIDER')=='vibevoice':
+        bindings['local_speech_configuration']=digest({name:os.environ.get(name) for name in (
+            'MANIMIND_LOCAL_SPEECH_PYTHON','MANIMIND_LOCAL_TTS_MODEL_DIR','MANIMIND_LOCAL_ASR_MODEL_DIR',
+            'MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO','MANIMIND_AUDIO_TRANSCRIPT_COMMAND','MANIMIND_LOCAL_SPEECH_TIMEOUT')})
     if action in {'storyboard','batch','samples','repair','final'}:
         bindings.update(_visual_bindings())
     return bindings
@@ -696,7 +706,7 @@ def advance(plan, session_id: str, source_manifest: str) -> dict:
                 provider=timing.get('tts_provider','unknown')
                 state['preview']={'audio':state['audio_master'],'narration_profile':dict(NARRATION_PROFILE),
                     'voice_control':{'provider':provider,'text_direction_supported':provider=='remote_speech',
-                        'note':'Pocket通过固定参考音频和声学筛选控制声音；文字反馈不是该模型的语调指令。自然语调仍须完整试听。'}}
+                        'note':'本地模型以参考音频控制声音，不声称支持文字语调指令。完整录音仍须实际转写、声学检查与人工试听。'}}
                 state['redo_audio'] = False
                 task = next(t for t in plan.execution_tasks if t.id=='plan.storyboard')
                 if task.status != TaskStatus.COMPLETED:

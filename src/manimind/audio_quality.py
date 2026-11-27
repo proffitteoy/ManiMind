@@ -356,8 +356,13 @@ def check_complete_take(path: Path, spoken: str, *, transcript: dict | None = No
         # The command analyses the completed waveform; TTS alignment is not ASR.
         with tempfile.TemporaryDirectory(prefix='asr-',dir=path.parent) as folder:
             output=Path(folder)/'transcript.json'
+            env=os.environ.copy()
+            if 'manimind.local_speech' in command:
+                # Do not leak the main console's vendored dependencies into the
+                # pinned speech interpreter. Only the orchestration source is shared.
+                env['PYTHONPATH']=str(Path(__file__).resolve().parents[1])
             result=run_logged_process([a.replace('{audio}',str(path.resolve())).replace('{output}',str(output)) for a in command],
-                log_path=log_path,timeout=3600)
+                log_path=log_path,timeout=3600,env=env)
             if result.returncode or not output.is_file():raise RuntimeError('complete_audio_transcription_failed')
             transcript=json.loads(output.read_text(encoding='utf-8'))
     words=transcript.get('words',[])

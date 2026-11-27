@@ -1112,6 +1112,9 @@ def _synthesize_and_build_timing(
             rows.append({**entry, 'narration': text})
     if provider in {'pocket_tts','f5_tts'}:
         raise RuntimeError(f'{provider}_failed:tts_complete_narration_unsupported:{provider}')
+    if provider=='vibevoice':
+        from .tts import validate_local_speech
+        validate_local_speech()
     if not os.environ.get('MANIMIND_AUDIO_TRANSCRIPT_COMMAND'):
         raise RuntimeError('complete_audio_actual_transcript_required:请配置完整音轨的实际ASR命令；不以TTS时间戳冒充转写')
     rows = _prepare_spoken_narration(plan,session_id,rows,cfg)
@@ -1140,12 +1143,7 @@ def _synthesize_and_build_timing(
         failure.audio_diagnostic = {'detail': str(exc), 'provider':provider,
             'scope':'complete_narration', **getattr(exc,'audio_diagnostic',{})}
         raise failure from exc
-    # These are sample slices of one already completed take, never new TTS jobs.
-    segments = split_complete_audio(result, rows)
-    reference_value = (os.environ.get('MANIMIND_POCKET_CALIBRATION_AUDIO') or
-                       os.environ.get('MANIMIND_POCKET_REFERENCE_AUDIO', '')) if provider=='pocket_tts' else ''
-    quality = check_production_audio(segments, rows,
-        reference=Path(reference_value) if reference_value else None)
+    quality = {'status':'pass','issues':[]}
     spoken_path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
     reading=json.loads(spoken_path.read_text(encoding='utf-8')) if spoken_path.is_file() else {}
     try:
@@ -1155,11 +1153,24 @@ def _synthesize_and_build_timing(
     except Exception as exc:
         exc.audio_diagnostic={'detail':str(exc),'audio_path':str(result),'scope':'complete_narration'}
         raise
+    quality_path = (Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/
+                    'artifacts/audio-quality.json')
     if quality['complete_take_review']['status']!='pass':
         quality['status']='block'
         quality.setdefault('issues',[]).extend(quality['complete_take_review']['issues'])
-    quality_path = (Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/
-                    'artifacts/audio-quality.json')
+    else:
+        try:
+            # Local ASR was run independently, after the complete TTS worker
+            # exited. It supplies only exact word boundaries, never fake chars.
+            segments = split_complete_audio(result, rows,
+                transcript=quality['complete_take_review'].get('transcript') if provider=='vibevoice' else None)
+            quality = {**check_production_audio(segments, rows),
+                       'complete_take_review':quality['complete_take_review']}
+        except Exception as exc:
+            _write_json(quality_path,quality)
+            exc.audio_diagnostic={'detail':str(exc),'audio_path':str(result),'quality_path':str(quality_path),
+                                  'scope':'complete_narration'}
+            raise
     _write_json(quality_path, {'writer':'audio analysis','consumer_roles':['lead','reviewer'],
         'scope':'short_term','lifecycle':'current complete take and speech policy',
         'invalidation':'manuscript, voice, model, waveform, alignment or policy changes', **quality})
