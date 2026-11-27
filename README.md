@@ -1,15 +1,26 @@
 # ManiMind
 
+制作现在由本地 SQLite LangGraph 统一管理。`production-status` 与 Web 读取同一进度；旧控制和任务 JSON 仅保留兼容投影。先完整试听整体确认录音，再制作独立镜头；缺失字幕时间可单独补齐，不重新配音。
+
+- [当前架构、版本与状态归属](docs/通用项目架构模板.md)
+- 只读迁移预览：`python -m manimind.main migration-preview configs/your-project.json`
+- 统一命令：`python -m manimind.main production-command configs/your-project.json continue`
+- API：`GET /api/projects/{project_id}/production`、`POST /api/projects/{project_id}/production/commands`；修改命令携带当前 checkpoint 与目标版本，过期返回 409。
+- Graph 依赖固定为 LangGraph 1.2.24、SQLite checkpointer 3.1.3，不启用 LangSmith 服务。正式模型、配音和渲染仍由用户运行。
+
+
 ManiMind 是一个面向数学科普动画生产的多 Agent 编排项目。输入论文和笔记，输出可审核的讲解脚本、分镜、Manim 数学动画、HTML 科普片段，以及后续配音、字幕、剪辑拼接所需的结构化产物。
 
 仓库定位是“编排层”，不重写外部渲染引擎内部实现。
 `ClaudeCode/` 仅作为可选参考源码包，其可复用编排能力已抽取到 `src/manimind/`。
 
+全流程 skill 的职责、实际加载入口和第三方改编说明见 [resources/README.md](resources/README.md)。研究、规划、讲稿、声音、分镜、三类动画、分阶段审核和交付分别有操作说明，模型任务只加载当前配方需要的 skill；配音、渲染和人工批准仍由既有执行流程控制。
+
 ## 当前架构要点
 
 1. 预启动阶段加载文档与配置，检测工具链，注册能力路径。
 2. 主 Agent 解析论文与笔记，产出研究总结、公式目录与项目状态。
-3. 通稿经数学与语言复核后停等人工确认；配音试听并锁定句级时间轴后，再正式安排分镜和媒介。
+3. 通稿经数学与语言复核后停等人工确认；完整录音整体试听后安排独立镜头，缺失句级时间可单独补齐，正式交付前必须完整。
 4. 子 Agent 分别回写长期上下文和短期协作上下文。
 5. 实际音频与逐秒画面检查通过后生成 AI 草案；人工审核确认后进入字幕、剪辑拼接。
 6. 唯一风格固定为用户指定的 AI_Animation `shot-4-5_卡片墙越攒越好用.html`：暖纸、金边集换卡、彩色属性槽与贴纸。HTML、SVG、Manim 共用 `configs/visual-style.json` 和项目本地字体；数学仍由 Manim 精确渲染。
@@ -94,23 +105,23 @@ powershell -ExecutionPolicy Bypass -File .\scripts\check-prerequisites.ps1
 
 视频长度以最终自然配音的实测采样数为准。语速及其与参考声音的差异只作诊断，不强制匀速或为凑时长重抽声音；保留句内停顿，标点边界停顿不足时仅补静音，不拉伸发声波形。
 
-费用控制由所有模型及付费TTS共用的持久化账本执行：逻辑任务最多两次实际发送，HTTP重试和内容修复共同消耗；重复执行复用响应；超时/断流等未知结果不自动重发。并发任务先原子预留再发送，未知费用不记为零。项目总预算可选，配置方法和状态生命周期见[制作质量流程](docs/制作质量流程.md)。
+所有模型及付费TTS共用持久化账本。默认不传输出token上限，不设累计发送次数、输入字节或图片数的本地硬门槛；只有项目显式配置的限制才执行。完整成功响应可复用；模型输出或渲染校验失败时，把当前候选、具体错误及完整异常链返回原角色，默认自动修正最多三轮，每轮重新验证。项目可用`execution-policy.json`的`max_repair_rounds`调整；恢复时先重验最新候选，再从最新反馈继续，无须清缓存或清账本。超时/断流等未知结果仍防止重复发送。项目总预算可选，未知费用不记为零，配置方法和状态生命周期见[制作质量流程](docs/制作质量流程.md)。
 
-Humanizer引文位置由本地精确计算；汇总证据不合格时，流程复用已读材料和候选，在同一请求额度内补读完整主论文并修复。阅读覆盖和数学判断仍须实际核查，不由缓存自动批准。
+Humanizer引文位置由本地精确计算；汇总证据不合格时，流程复用已读材料和候选，补读完整主论文并修复。阅读覆盖和数学判断仍须实际核查，不由缓存自动批准。
 
-所有结构化角色共用数据契约与自动修复，协议错误返回原角色，内容退回交写作者返修后重审。输入超量先无损压缩并共享重复内容，保持原预算；中断后按项目锁和原账本恢复。终端/API显示短故障说明，完整诊断留在会话日志，生命周期见[通用harness说明](docs/制作质量流程.md#通用-harness-收口2026-11-26)。
+所有结构化角色共用数据契约与自动修复，协议错误返回原角色，内容退回交写作者返修后重审。大输入可无损压缩和共享重复内容，分批目标只作装配建议；中断后按项目锁和原账本恢复。每次发送独立保存响应，返工不会覆盖旧响应。终端/API显示短故障说明，完整诊断留在会话日志，规则见[请求harness更新](docs/制作质量流程.md#请求harness简化2026-11-27)。
 
 讲稿审核只检查正文，不要求尚未制作的分镜。讲稿页先显示本次停止原因和完整草稿，历史审核与内部诊断收在详情中；旧分镜退回意见不作为当前失败原因或通过回执。
 
 语言编辑请求保留当前完整正文、原文窗口、数学审核和Humanizer任务；不重复携带写稿阶段的旧分镜与规划，使用紧凑JSON以遵守现有输入上限。
 
-- `work-plan <manifest> --all [--output <json>]`：离线汇总全部阶段的发送次数、累计输入/最大输出和图片上限，不调用模型。
+- `work-plan <manifest> --all [--output <json>]`：离线列出任务、预计请求次数及显式限制；未设上限返回null，不调用模型。
 - `rework-plan <manifest> --checkpoint final --segment <id> [--shot <id>]`：只读预览具体返工目标、影响范围与生成额度；面板随选择即时展示。
 - `production-status <manifest>`：读取检查点、下一轮工作与账本。
 - `samples <manifest>`：在分镜检查点显式生成代表样片。
-- `human-review <manifest> approve|return --checkpoint facts|script|audio|storyboard|batch|final`：批准或退回当前产物；视觉退回须指定 `--segment`，HTML可再指定 `--shot`。
+- `human-review <manifest> approve|return --checkpoint script|audio|storyboard|batch|final`：批准或退回当前产物；`--shot` 指定独立镜头，旧 `--segment` 映射正文范围关联的镜头集合。研究是内部步骤，可退回事实层，不能伪造人工事实批准。
 - `timeline-update <manifest> <segment_id> <json>`：导入实测分块或人工句子/关键词标记；`human-review ... return --checkpoint audio --timing-only` 只退回时间标记，不重做声音。
-- 音频批准需完整试听，确认发音、句间连贯、音色与语调；CLI使用`human-review ... approve --checkpoint audio --listened`，终端分别勾选四项。确认时间轴不等于确认声音自然。
+- 音频批准需完整试听后整体确认；CLI使用`human-review ... approve --checkpoint audio --listened`，Web/终端使用一个整体确认。确认时间轴不等于确认声音自然。
 
 生产质量 v2 的完整顺序、状态失效规则和验证限制见 [制作质量流程](docs/制作质量流程.md)。历史试制的“文件存在/时长接近”不能满足新门禁。
 
@@ -119,7 +130,7 @@ Humanizer引文位置由本地精确计算；汇总证据不合格时，流程�
 - `plan <manifest.json>`：生成标准项目计划。
 - `context-pack <manifest.json> <role_id> <stage>`：生成角色上下文包。
 - `context-pack ... --render-prompt-sections`：额外输出提示词分段渲染结果。
-- `task-update <manifest.json> <task_id> <status> <actor_role>`：按状态机推进任务。
+- `task-update` 只保留兼容诊断，不能绕过 Graph 推进制作；请使用 production-command。
 - `agent-message <manifest.json> <event_type> <role_id> <stage> --payload '{...}'`：写入 `worker.progress / worker.blocker / worker.result / review.decision` 结构化消息。
 - `run-to-review <manifest.json>`：执行已获授权的有限工作，返回 `waiting_for_human`；不会穿透检查点自动跑完整片。
 - 计划阶段先按正式讲稿配音，再分发视觉任务；worker 上下文重载时读取实测音频时长，覆盖旧估时。配音失败不会把分镜任务标记完成，非法实测时长会阻断分发。
@@ -221,9 +232,9 @@ Windows先运行一次环境准备（只安装依赖、下载约7 GB权重并检
 .\scripts\start-local-speech.ps1 -Manifest configs/your-project.json -SessionId your-session -ReferenceAudio C:/path/to/reference.wav
 ```
 
-环境、权重及安装回执位于`runtime/cache/local-speech/`，与主编排环境隔离。启动脚本读取现有`.env`，显式选用`vibevoice`并装配本地ASR命令，保留原有模型API配置。默认CPU/float32适合有约32 GB内存的机器；实际耗时和听感须由用户正式执行后验收，尚未测得性能或自然度。生成上限16384 token，非EOS结束会保留候选并阻断；不抽换句子、不自动重抽。开关及状态生命周期见[制作质量流程](docs/制作质量流程.md#本地长稿声音路径2026-11-27)。
+环境、权重及安装回执位于`runtime/cache/local-speech/`，与主编排环境隔离。启动脚本读取现有`.env`，显式选用`vibevoice`并装配本地ASR命令，保留原有模型API配置。默认CPU/float32适合有约32 GB内存的机器；实际耗时和听感须由用户正式执行后验收，尚未测得性能或自然度。生成使用模型实际剩余上下文，不额外压到16384 token；非EOS结束保留候选，不抽换句子、不自动重抽。开关及状态生命周期见[制作质量流程](docs/制作质量流程.md#本地长稿声音路径2026-11-27)。
 
-ASR仅在整轨检查通过后为视觉分段提供可精确匹配的真实词边界；不在词内插值、不按字数分配时间。歧义或缺失边界会保留整条WAV及诊断并停止，不冒充后端字符时间戳。
+ASR仅在整轨检查通过后为视觉分段提供可精确匹配的真实词边界；不在词内插值、不按字数分配时间。歧义或缺失边界保留整条WAV及诊断，用户仍可完整试听；补齐实测映射后继续相应镜头，不冒充后端字符时间戳。
 
 旧Pocket短块方案已退役，不再提供安装依赖和启动入口；已有音轨、回执及参考/校准音频保留供复查。
 
@@ -327,4 +338,4 @@ npm run dev
 
 
 
-模型输出上界包括思考与正文，研究和高思考审核当前为65536 token。长度截断保留真实用量，原样继续会在发送前阻断；需修正任务或额度后由人再次继续，不自动扩大请求重试。费用上界按新额度预留，实际费用仍待供应商usage与渠道价格核算。
+模型输出长度默认由服务端决定，客户端不发送max_tokens/max_output_tokens。服务端截断保留实际用量并允许手动继续；预算与长度限制只有显式配置后才生效，未知费用不伪装成确定上界。
