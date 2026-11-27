@@ -1,46 +1,64 @@
 ---
 name: manimind-card-wall
-description: 固定使用用户指定的AI_Animation卡片墙样板，生成音频驱动的图解和数学视频。
+description: 为 ManiMind 规划或制作固定卡片墙样式的 HTML 镜头，用于关系图、流程、数据图和概念说明。读取已确认旁白、实测时长及镜头表；制作时返回 css、markup、cue_code 三个 JSON 字符串字段，由程序装配原模板。
 ---
 
-# 唯一卡片墙风格
+# 卡片墙 HTML 动画
 
-用户指定 video-shot-demos/assets/examples/doubao-paper-detective/shot-4-5_卡片墙越攒越好用.html。原件固定在assets/template.html，来源与SHA256见SOURCE.json。其他风格不再选型或轮换。UPSTREAM-SKILL.md仅供溯源，其风格轮换、角色强制出场和音效要求被本项目约定覆盖。
+使用用户指定的 AI_Animation `shot-4-5_卡片墙越攒越好用.html`。原件在 `assets/template.html`，来源和 SHA256 在 `SOURCE.json`，项目适配见 [ADAPTATION.md](ADAPTATION.md)。`UPSTREAM-SKILL.md` 供溯源，其中的主题轮换、人物出场和音效要求不适用于当前项目。
 
-## 视觉与组件
+## 先读当前任务
 
-- 暖纸桌面、轻纸纹、黑色标题缎带、金边集换卡、奶油色卡内页、圆角彩色属性槽、贴纸标签、卡片汇聚收纳。禁止退回Swiss、黑板或霓虹科技。
-- 统一读取configs/visual-style.json；项目内字体ZCOOL KuaiLe（标题）、Baloo 2（西文）、Long Cang（少量批注），正文Microsoft YaHei。
-- 母版保留所选样板的CSS组件和播放器/cue/tws；按程序复制，不把整份HTML喂给模型重写。
-- HTML markup必须有#head（eyebrow/h1）及#chart.cardFrame，卡内内容放.cardInner。复用.cardHead/.cardName/.attr/.cardTags/.ctag/.mini/.slot/.sc/.strip/.ln；类别槽aQ蓝、aM紫、aC绿、aW红。
-- 卡内可承载SVG图形、点云、数据图、流程；不要求每句都变成文字卡。图形区域≥55%，最多70阅读单位，不照搬旁白或缩字强塞。
-- SVG/Manim共用暖纸、深墨、金边圆角、标题缎带和类别色。连续几何、参数变化、数学推导交Manim；HTML负责关系、流程、整理和总结。
-- Manim设置config.background_color='#F0E5C8'；用RoundedRectangle制作奶油色内容区和金边，用深色Rectangle与浅色标题构成缎带。用with register_font(项目内字体路径)创建ZCOOL KuaiLe的Text，保持字形一致。
-- 原片的品牌、人物、论文、文字及计数不自动复制。数据有来源，教学图注明示意。
+读取仓库 `configs/visual-style.json`，以及当前镜头、已确认旁白、实测音轨时长和 `visual_references`。
 
-## 音频与镜头
+- 规划时按当前配方输出镜头表，连续覆盖实测时长。每镜 15–45 秒，整段不足 15 秒时用一镜。说明图形怎样表现原句，给真实来源或标明“示意”。
+- 制作时只实现分配的一镜。镜头时长为 `end_seconds - start_seconds`，动画从本镜零点开始。
+- 缺少可信时长或对象含义时指出具体缺项。已确认文字和声音只读，画面跟随音轨，不为动画改稿、拉伸音轨或另行配音。
 
-组件结构示例（文字与数据替换为当前项目，尺寸与字号按主画布放大）：
+## 先画清关系，再安排运动
 
-```html
-<div id="head"><div class="eyebrow">构造 · 示意</div><div class="h1">当前问题</div></div>
-<div id="chart" class="cardFrame"><div class="cardInner">
-  <div class="cardHead"><span class="no">当前对象</span></div>
-  <div class="cardName">短名称</div>
-  <div class="attr aQ fill"><div class="wash"></div><span class="lab">问题</span><div class="txt">短标注</div></div>
-  <svg viewBox="0 0 1600 500"><!-- 当前图形 --></svg>
-  <div class="cardTags"><span class="ctag t1 stick">类别</span></div>
-</div></div>
+1. 确定要看清的对象和关系。例如说明两组点的距离，就画点、连线与距离标注，不把整句旁白拆成文字卡。
+2. 先设计元素充分显示时的布局，检查图形和标签。图形区域至少占画面的 55%；面积测量不能代替内容检查。
+3. 沿用暖纸桌面、金边卡片、奶油色内页、彩色属性槽和贴纸。标题 ZCOOL KuaiLe，西文 Baloo 2，少量批注 Long Cang，正文 Microsoft YaHei；程序本地加载字体。
+4. 按对应旁白让对象出现、移动、比较或收拢。相邻镜头继承仍有用的对象，最后状态保持到本镜结束。
+
+原片商标、人物、论文截图、文案和计数不自动成为新片内容。连续几何与严格推导按已批准的媒介分工交给 Manim，不在 HTML 中重写数学结论。
+
+## 内容结构与文字
+
+`markup` 包含 `#head` 和 `#chart.cardFrame`；`#chart` 的第一个子元素为 `.cardInner`，其中放当前图形和少量短标签。
+
+| 组件 | 用途 |
+| --- | --- |
+| `.cardHead` / `.cardName` | 当前对象的编号和名称 |
+| `.attr` | 属性槽：`aQ` 蓝、`aM` 紫、`aC` 绿、`aW` 红 |
+| `.cardTags` / `.ctag` | 类别贴纸 |
+| `.mini` / `.strip` / `.ln` | 小卡、色条和摘要线 |
+| `.slot` / `.sc` | 收纳位置与收纳卡片 |
+
+有些组件默认隐藏或缩小。静止显示时使用相应的 `fill/stick/on` 状态；运动由 `tws` 写入样式，导出时 CSS transition 关闭。
+
+每帧最多 70 个阅读单位，包括标题、全部标签和程序追加的来源角注；单条短标签最多 26 单位。先给来源留空间，不缩小字号来塞满文字。长解释放在旁白。
+
+## 输出与时间控制
+
+制作镜头时只返回合法 JSON，字段为 `css`、`markup`、`cue_code`，值均为字符串。不加 Markdown，不输出整页 HTML。
+
+- 每个 CSS 选择器以 `#shot-content ` 开头，包括逗号后的选择器。只设置本镜内容，不改全局字体、模板或时钟。
+- 保留 ID 为 `stage/cam/hud/introZ/chap/src/shot-content`；自有 ID 加镜头前缀。
+- 不写 `:root`、`html`、`body`、`@` 规则、`url(...)`、外链或 `<script>`。直接嵌入 SVG，无需 `xmlns`。
+- DOM 查询只用 `$`、`$$`。不用 `window/globalThis/document/performance/eval/Function`、网络、计时器或 `requestAnimationFrame`。
+- 不读写 `tick/DUR/t0/paused/cues/__timelines`，局部变量也避开这些名字。
+- 用 `on(ms, callback)` 和 `tws.push({t,d,e:eo,f:p=>{...}})`。`t/d` 均为毫秒，缓动还可用 `ei/eio`；没有 `cnt/after`，不另建 GSAP 时间线。
+
+下面只演示合法结构。实际任务替换文字、图形和对应原句，动作应在当前镜头时长内完成：
+
+```json
+{
+  "css": "#shot-content #s1-point { fill: #D0453E; }",
+  "markup": "<div id='head'><div class='h1'>投影</div></div><div id='chart' class='cardFrame'><div class='cardInner'><svg viewBox='0 0 1600 600'><path d='M100 450H1400' stroke='#211F1C' stroke-width='8'/><circle id='s1-point' cx='500' cy='150' r='24'/></svg></div></div>",
+  "cue_code": "/* 口播：把这个点投影到直线上。 */ on(0,()=>tws.push({t:0,d:700,e:eo,f:p=>$('#s1-point').setAttribute('cy',150+300*p)}));"
+}
 ```
 
-`mini`是小卡，含彩色`strip`和摘要线`ln`；`slot`内的`sc`组成收纳墙。原组件默认可能隐藏或缩放，使用fill/stick/on等类表示落定状态；入场、贴入和聚拢的中间帧用tws写入style，不依赖已禁用的CSS transition。
-
-- 只读已认可旁白、实测WAV和当前镜头，禁止改脚本、拉伸配音。
-- 连续覆盖实测时长；每镜15–45秒，整段不足15秒可单镜，跨镜继承对象和符号。
-- 只返回JSON字符串字段css、markup、cue_code。CSS选择器以#shot-content 开头，不改全局、底盘、字体或时间线。
-- cue用on(ms,callback)、tws.push({t,d,e:eo,f:p=>{...}})，也可ei/eio。原样板没有cnt/after，不假定存在。相对本镜零点，注释引用口播原句。
-- 用$、$$查询本镜节点；禁document/window、网络、计时器、eval和CSS自播放。弹出、旋转、贴入、聚拢由tws逐帧驱动。
-
-## 审核
-
-浏览器零错误、实际MP4四关键帧/逐秒OCR/色板与模板/插槽/媒体/字体指纹进入既有审核链。逐镜四问检查风格组件、材质与可读性、层级、内容匹配；不得将旧Swiss的“禁渐变和阴影”用于本风格。AI草案不能代替人工批准。
+程序复制原模板，再装入三个字段，不把模板全文交给模型重写。审核使用浏览器错误报告、实际 MP4 四关键帧、逐秒 OCR、色板和当前文件指纹。只报告实际取得的结果，AI 草案不能代替人工观看。

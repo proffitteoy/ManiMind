@@ -1,350 +1,64 @@
 ---
 name: manim-animation
-description: "Create mathematical animations with synchronized voiceover narration and subtitles using Manim Community and manim-voiceover. Use when users want to create animated videos with narration, math animations with voice, educational videos with subtitles, or any request involving Manim scene generation with TTS voiceover. Trigger phrases include: manim animation, math animation, animated video with voice, manim voiceover, create animation video, or any request to generate narrated mathematical/educational animation videos."
-required_tools:
-  - name: manim
-    install: "pip install manim"
-  - name: ffmpeg
-    install: "brew install ffmpeg (macOS) / apt install ffmpeg (Linux)"
-    notes: "Must include libx264 encoder and libass (for subtitle burn-in)"
-  - name: python3
-    install: "Python 3.9+ required"
-required_packages:
-  - "manim"
-  - "manim-voiceover[gtts]"
-network_access:
-  - service: "Google TTS (gTTS)"
-    purpose: "Text-to-speech synthesis for voiceover narration"
-    required: false
-    notes: "Default TTS engine. Can be replaced with offline pyttsx3 if network is unavailable."
+description: 为 ManiMind 生成或修复 Manim 数学动画场景，用于公式推导、几何构造和连续参数变化。读取已确认旁白、分镜、实测时长和指定后端，输出单个 Python 场景；配音、字幕和交付由项目编排处理。
 ---
 
-# Manim Animation: Animation + Voiceover + Subtitle Generator
+# Manim 数学动画
 
-**Author:** ericksun（孙自翔）
+把当前分镜的数学关系画清楚，让动画配合已录好的讲解。原文作者为 ericksun（孙自翔），本文件的来源和项目裁剪见 [README.md](README.md)。
 
-## Overview
+## 输入与输出
 
-This skill uses Manim Community to generate mathematical/educational animations, with manim-voiceover plugin integration for TTS voice narration and synchronized subtitles. All processing runs locally — no paid API required.
+开始前读取当前任务的 `scene_class`、`render_backend`、`storyboard_entry`、已确认旁白、公式目录、`visual_beats` 和 `visual_references.font_paths`。画布和样式遵循仓库 `configs/visual-style.json`。`storyboard_entry.duration_seconds` 是实测配音秒数；`narration` 是当前旁白，`narration_text` 仅兼容旧输入。
 
-**Core Capabilities:**
-- 🎬 **Animation Generation**: Create animations of math formulas, geometric shapes, charts, and more with Manim
-- 🎙️ **Voice Narration**: Integrate TTS via manim-voiceover plugin with automatic animation-voice sync
-- 📝 **Subtitle System**: In-scene subtitles (Manim Text) + SRT external subtitles (ffmpeg burn-in)
-- 🔄 **One-Click Pipeline**: Describe requirements → Generate code → Render video → Burn subtitles
+只返回完整 Python 代码，不加 Markdown。定义一个场景类，类名与 `scene_class` 一致。
 
-**TTS Engines (gTTS preferred):**
-- **gTTS** (Recommended): Google free TTS, supports Chinese, no API Key needed
-- **pyttsx3** (Fallback): Offline TTS, no network required
-- **Azure/OpenAI/ElevenLabs** (High quality): Requires paid API Key
+| 后端 | 导入 | 公式与创建动画 |
+| --- | --- | --- |
+| `manimce` | `from manim import *` | `MathTex`、`Create` |
+| `manimgl` | `from manimlib import *` | `Tex`、`ShowCreation` |
 
-## Prerequisites
+使用指定后端的原生 API，不通过更换后端处理报错。缺少可信时长或公式含义不明时回报具体缺项，不自行估时或改写数学内容。
 
-### 🔍 One-Click Environment Check
+## 制作步骤
 
-**Before first use, run the environment check script to verify all dependencies are ready:**
+1. 核对公式、点、连边和区域的含义，示意图也要内部一致。
+2. 先设计元素充分显示时的布局，检查图形、公式和文字是否重叠。使用共享卡片墙的暖纸、金边奶油色内容区和深色标题条。
+3. 按 `visual_beats` 让对象出现、变换或高亮。保留下一镜仍需使用的对象，不在每段重新清屏和开场。
+4. 给动画和停留写明确时长，总和等于实测音轨时长。停留对应讲解需要，不给每个公式统一加停顿。
+5. 检查结尾状态和下一镜如何承接，再交给项目渲染和审核。
 
-```bash
-python3 {SKILL_DIR}/scripts/check_environment.py
-```
+### 时长示例
 
-This script checks:
-- ✅ Manim Community installation (`manim` command)
-- ✅ manim-voiceover + gTTS plugin
-- ✅ FFmpeg + libx264 encoder (hardcoded Manim dependency, **required**)
-- ✅ FFmpeg + libass (for SRT subtitle burn-in)
-- ✅ Python dependencies
-- ✅ Chinese font availability
-
-### Required System Tools
-
-- **Manim Community**: `pip install manim`
-- **FFmpeg (with libx264 + libass)**: Manim hardcodes the `libx264` encoder for video rendering; subtitle burn-in requires `libass`
-  - macOS (Homebrew): `brew install ffmpeg` (includes x264 and libass by default)
-  - macOS (Conda): `conda install x264 -c conda-forge` (**⚠️ conda's ffmpeg does not include libx264 by default**)
-  - Linux: `sudo apt install ffmpeg libx264-dev libass-dev`
-- **Python 3.9+** and pip
-
-### Required Python Packages
-
-```bash
-# Core
-pip install manim
-
-# Voiceover + TTS
-pip install "manim-voiceover[gtts]"
-```
-
-### Optional (Enhanced Features)
-
-- **pyttsx3**: Offline TTS (`pip install "manim-voiceover[pyttsx3]"`)
-
-### ⚡ Quick Install
-
-```bash
-pip install manim "manim-voiceover[gtts]"
-
-# macOS (Homebrew) — Recommended, includes libx264 + libass
-brew install ffmpeg
-
-# macOS (Conda) — Requires additional x264 install, otherwise Manim render will fail with UnknownCodecError: libx264
-conda install x264 -c conda-forge
-
-# Verify ffmpeg supports libx264 and libass
-ffmpeg -codecs 2>&1 | grep libx264     # Should show: encoders: libx264
-ffmpeg -filters 2>&1 | grep subtitles  # Should show: subtitles filter
-```
-
-## Workflow
-
-### Quick Start — One-Click Run
-
-After the user describes their requirements, use the pipeline script for one-click execution:
-
-```bash
-python3 {SKILL_DIR}/scripts/run_pipeline.py \
-    --scene_file <scene_file.py> \
-    --scene_name <SceneName> \
-    --quality high \
-    --burn_subtitles
-```
-
-**Common Options:**
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `--scene_file` | Required | Manim scene Python file |
-| `--scene_name` | Required | Scene class name |
-| `--quality` | `high` | Render quality: `low`/`medium`/`high`/`production` |
-| `--burn_subtitles` | False | Whether to burn SRT subtitles with ffmpeg |
-| `--speed` | `1.35` | Playback speed multiplier (e.g., 1.35 means 1.35x speed; set to 1.0 to disable) |
-| `--preview` | False | Auto-open preview after rendering |
-| `--output_dir` | `./output` | Output directory |
-
-### Complete Workflow (4 Steps)
-
-#### Step 1: Understand User Requirements and Generate Manim Scene Code
-
-Based on the user's description, generate a Manim scene Python file. Scene code should follow these patterns:
-
-**No-voiceover mode** (animation only):
+下面只演示 CE 时长分配；实际任务替换类名、内容和实测值，补齐共享样式。
 
 ```python
 from manim import *
 
-class MyScene(Scene):
+class ProjectionScene(Scene):
     def construct(self):
-        title = Text("Title", font_size=48, color=BLUE)
-        self.play(Write(title))
-        self.wait(1)
+        duration = 12.5  # 当前任务给出的实测值
+        equation = MathTex(r"P^2=P", color="#211F1C")
+        self.play(Write(equation), run_time=2.0)
+        self.wait(1.0)
+        self.play(Indicate(equation), run_time=1.5)
+        remaining = duration - 4.5
+        if remaining < 0:
+            raise ValueError("动画安排超过实测音轨时长")
+        if remaining > 0:
+            self.wait(remaining)
 ```
 
-**Voiceover mode** (animation + voice + subtitles):
+不足时只补剩余时间，超时就调整动作。`self.wait(max(remaining, 2))` 会在剩余不足两秒时造成超时；不采用这种写法，也不额外强加结尾两秒。
 
-```python
-from manim import *
-from manim_voiceover import VoiceoverScene
-from manim_voiceover.services.gtts import GTTSService
+## 数学与代码检查
 
-class MyScene(VoiceoverScene):
-    def _make_subtitle(self, text_str):
-        """Create subtitle with dark background at bottom of screen."""
-        sub = Text(text_str, font_size=22, color=WHITE, weight=BOLD)
-        # Prevent subtitle from overflowing left/right edges
-        max_width = config.frame_width - 1.0  # 0.5 margin each side
-        if sub.width > max_width:
-            sub.scale_to_fit_width(max_width)
-        sub.to_edge(DOWN, buff=0.4)
-        bg = BackgroundRectangle(sub, color=BLACK, fill_opacity=0.6, buff=0.15)
-        return VGroup(bg, sub)
+- 公式使用当前后端的数学排版对象，中文说明用 `Text`；不把整篇旁白放到画面上。
+- 分步显示要对应讲解，不规定每个公式都先左后右。
+- 初始化时创建公式；动态数值用 `DecimalNumber` 或更新已有对象。不要在 `always_redraw`、updater 或逐帧回调里创建 `Tex/MathTex`。
+- 字体按输入的本地路径注册，不安装系统字体或下载素材。代码长度由实际内容决定，不为凑行数压缩代码。
+- 配音、ASR、字幕与最终拼接由 ManiMind 处理；场景不调用 TTS、不装配音插件、不变速。
 
-    def construct(self):
-        self.set_speech_service(GTTSService(lang="en"))
+本目录只有说明文档，没有 `scripts/run_pipeline.py` 和 `scripts/check_environment.py`。检测与渲染使用项目现有的 `bootstrap.py`、`worker_adapters.py`，不调用缺失脚本。
 
-        sub_text = "Welcome to the demo"
-        with self.voiceover(text=sub_text) as tracker:
-            sub = self._make_subtitle(sub_text)
-            title = Text("Demo", font_size=48)
-            self.play(Write(title), FadeIn(sub), run_time=tracker.duration)
-
-        self.play(FadeOut(sub))
-        self.wait(0.3)
-```
-
-**Key Pattern — voiceover context manager:**
-
-```python
-with self.voiceover(text="Speech text") as tracker:
-    # tracker.duration = TTS speech duration (seconds)
-    # Animations within this block auto-sync with voice
-    self.play(SomeAnimation(), run_time=tracker.duration)
-```
-
-`with self.voiceover(text=...) as tracker` does three things:
-1. Calls the TTS engine to generate speech audio
-2. Automatically calculates speech duration
-3. Provides `tracker.duration` to sync animations with voice
-
-**Subtitle Best Practices:**
-- In-scene subtitles: Use the `_make_subtitle()` helper to display white bold text with dark background at the bottom of the screen
-- **Overflow prevention**: `_make_subtitle()` auto-detects subtitle width and scales proportionally (`scale_to_fit_width`) when exceeding frame bounds; uses `font_size=22` for long text
-- **Subtitle sync**: `FadeIn(sub)` in the **first** `self.play()` within the voiceover block ensures subtitles appear in sync with voice — do not delay
-- FadeIn subtitle at the start of each voiceover block, FadeOut after it ends
-- Subtitle text should match the voiceover text
-
-**⚠️ Avoid Double Subtitles:** If the scene code already uses `_make_subtitle()` to render in-scene subtitles, **do not** also use `--burn_subtitles` to burn SRT subtitles, otherwise two overlapping subtitle layers will appear. Choose only one approach:
-- Option A (Recommended): Render subtitles in code with `_make_subtitle()`, do not burn SRT
-- Option B: Do not render subtitles in code, burn SRT via `--burn_subtitles`
-
-#### Step 2: Configure Rendering Parameters
-
-Create `manim.cfg` in the same directory as the scene file:
-
-```ini
-[CLI]
-quality = high_quality
-preview = False
-
-[ffmpeg]
-video_codec = h264
-```
-
-**Quality Reference Table:**
-
-| Quality | Flag | Resolution | FPS | manim.cfg Value |
-|---------|------|------------|-----|-----------------|
-| Low | -ql | 480p | 15 | low_quality |
-| Medium | -qm | 720p | 30 | medium_quality |
-| High | -qh | 1080p | 60 | high_quality |
-| Production | -qp | 2160p | 60 | production_quality |
-
-#### Step 3: Render Video
-
-```bash
-manim render <scene_file.py> <SceneName>
-```
-
-Output path pattern: `media/videos/<file>/<resolution>/<SceneName>.mp4`
-
-#### Step 4: Burn SRT Subtitles (Optional)
-
-manim-voiceover automatically generates `.srt` subtitle files in the same directory as the video. Burn with ffmpeg:
-
-```bash
-ffmpeg -y -i <video.mp4> \
-    -vf "subtitles=<subtitle.srt>:force_style='FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,BackColour=&H80000000,BorderStyle=4,MarginV=30'" \
-    -c:a copy \
-    <output_subtitled.mp4>
-```
-
-**⚠️ Double Subtitle Pitfall**: If the scene Python code already renders in-scene subtitles with `_make_subtitle()`, **do not** also burn SRT subtitles, otherwise two overlapping subtitle layers will appear.
-
-**Note**: ffmpeg requires libass support. On macOS, `brew install ffmpeg` typically includes it. Conda environments may require `conda install x264 -c conda-forge`.
-
-#### Step 5: Speed Up Video (Optional)
-
-Use ffmpeg to speed up the video, default 1.35x:
-
-```bash
-SPEED=1.35
-ffmpeg -y -i <input.mp4> \
-    -filter_complex "[0:v]setpts=PTS/${SPEED}[v];[0:a]atempo=${SPEED}[a]" \
-    -map "[v]" -map "[a]" \
-    <output_fast.mp4>
-```
-
-**Note**: Speed-up should be the final output step. If the scene code has in-scene subtitles (`_make_subtitle`), the speed-up input should use the original video (not the SRT-burned version) to avoid double subtitles. The `run_pipeline.py` `--speed` parameter handles this logic automatically.
-
-## Manim Common Animation Reference
-
-### Create/Display Animations
-- `Write(text)` — Write text
-- `Create(mobject)` — Draw shapes
-- `FadeIn(mobject)` / `FadeOut(mobject)` — Fade in/out
-- `DrawBorderThenFill(mobject)` — Draw border then fill
-
-### Transform Animations
-- `Transform(source, target)` — Morph
-- `ReplacementTransform(source, target)` — Replacement morph
-- `TransformMatchingShapes(source, target)` — Shape-matching morph
-
-### Move/Scale
-- `mobject.animate.to_edge(UP)` — Move to edge
-- `mobject.animate.shift(RIGHT * 2)` — Translate
-- `mobject.animate.scale(2)` — Scale
-- `Rotate(mobject, angle=PI)` — Rotate
-
-### Common Objects
-- `Text("Text", font_size=48, color=BLUE)` — Text
-- `MathTex(r"e^{i\pi}+1=0")` — LaTeX formula
-- `Circle(radius=1, color=RED)` — Circle
-- `Square(side_length=2, color=GREEN)` — Square
-- `Arrow(start, end)` — Arrow
-- `NumberPlane()` — Coordinate plane
-- `Axes(x_range, y_range)` — Axes
-
-### Grouping and Layout
-- `VGroup(obj1, obj2)` — Vertical group
-- `group.arrange(RIGHT, buff=0.5)` — Horizontal arrangement
-- `BackgroundRectangle(obj, color=BLACK, fill_opacity=0.6)` — Background rectangle
-
-## Known Issues and Solutions
-
-### ⚠️ Missing libx264 Codec (Most Common Issue)
-
-**Symptom**: `UnknownCodecError: libx264`
-
-**Root Cause**: Manim hardcodes the `libx264` encoder in `scene_file_writer.py` (cannot be overridden via config/cfg), but conda environment's ffmpeg is compiled with `--disable-gpl` and does not include the GPL-licensed libx264.
-
-**Solution**:
-```bash
-# Conda environment (most common scenario)
-conda install x264 -c conda-forge
-# After installation, conda-forge's ffmpeg will auto-relink the x264 library
-
-# Verify
-ffmpeg -codecs 2>&1 | grep libx264
-# Output should include: encoders: libx264 libx264rgb
-```
-
-**Note**: `brew install ffmpeg` installs ffmpeg with built-in x264, but conda environments prioritize their own ffmpeg and will not use the Homebrew version.
-
-### setuptools Compatibility
-`manim-voiceover` depends on `pkg_resources`, which may fail on Python 3.12+:
-```bash
-pip install "setuptools>=69.0,<72.0"
-```
-
-### ffmpeg Missing libass
-SRT subtitle burn-in requires libass. macOS:
-```bash
-brew install ffmpeg
-# Verify
-ffmpeg -filters 2>&1 | grep subtitles
-```
-
-Linux:
-```bash
-sudo apt install libass-dev
-# May need to recompile ffmpeg
-```
-
-### gTTS Network Issues
-gTTS requires access to Google TTS service. If network is unavailable, switch to pyttsx3 offline engine:
-```python
-from manim_voiceover.services.pyttsx3 import Pyttsx3Service
-self.set_speech_service(Pyttsx3Service())
-```
-
-### Chinese Fonts
-Manim uses system fonts to render `Text` objects. Ensure Chinese fonts are available:
-- macOS: PingFang SC (built-in)
-- Linux: `sudo apt install fonts-noto-cjk`
-- Specify font: `Text("Text", font="PingFang SC")`
-
-## Related Resources
-
-- **GitHub Repository**: https://github.com/hzsunzixiang/manim-animation-skill
-- **Manim Technical Guide**: `references/manim_guide.md` — Detailed Manim + voiceover + subtitle technical documentation
-- **Environment Check Script**: `scripts/check_environment.py` — One-click dependency check
-- **Render Pipeline Script**: `scripts/run_pipeline.py` — One-click render + subtitle burn-in
+修复时读取真实日志，保留类名、后端、数学含义和时长，只改造成失败的部分。代码检查通过只说明可以继续验证，实际画面和人工确认仍由既有流程完成。
