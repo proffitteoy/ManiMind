@@ -149,10 +149,18 @@ def synthesize(model_dir: Path, reference: Path, text_path: Path, output: Path, 
 
 def transcribe(model_dir: Path, audio: Path, output: Path) -> None:
     from faster_whisper import WhisperModel
+    import soundfile as sf
+    import librosa
+    # Pass decoded samples through Whisper's supported ndarray input. Its file
+    # decoder depends on PyAV keyword arguments that differ across releases.
+    signal, rate = sf.read(str(audio), dtype='float32', always_2d=True)
+    signal = signal.mean(axis=1)
+    if rate != 16000:
+        signal = librosa.resample(signal, orig_sr=rate, target_sr=16000)
     # This process starts after the TTS worker exits and releases its RAM.
     model = WhisperModel(str(model_dir), device='cpu', compute_type='int8',
                          cpu_threads=min(8,os.cpu_count() or 1), local_files_only=True)
-    segments, info = model.transcribe(str(audio), language='zh', word_timestamps=True,
+    segments, info = model.transcribe(signal, language='zh', word_timestamps=True,
         beam_size=5, condition_on_previous_text=False, vad_filter=False)
     words = [{'text':word.word, 'start_seconds':word.start, 'end_seconds':word.end}
              for segment in segments for word in (segment.words or [])]

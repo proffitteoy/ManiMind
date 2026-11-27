@@ -1252,7 +1252,9 @@ def _analyze_complete_audio(plan, session_id, *, storyboard_outline=None, timing
             log_path=quality_path.parent.parent/'audio-transcript.log')
     except (RuntimeError,ValueError,OSError) as exc:
         # Diagnostics failed; keep a verifiable WAV available for full listening.
-        review={'status':'unavailable','issues':[str(exc)],'wav_sha256':timing['complete_audio_sha256']}
+        from .failure import failure_feedback
+        review={'status':'unavailable','issues':[str(exc)],'wav_sha256':timing['complete_audio_sha256'],
+                'failure':failure_feedback(exc)}
     transcript=review.get('transcript')
     try:
         segments=split_complete_audio(result,rows,transcript=transcript,allow_partial=True)

@@ -363,7 +363,11 @@ def check_complete_take(path: Path, spoken: str, *, transcript: dict | None = No
                 env['PYTHONPATH']=str(Path(__file__).resolve().parents[1])
             result=run_logged_process([a.replace('{audio}',str(path.resolve())).replace('{output}',str(output)) for a in command],
                 log_path=log_path,timeout=3600,env=env)
-            if result.returncode or not output.is_file():raise RuntimeError('complete_audio_transcription_failed')
+            if result.returncode or not output.is_file():
+                failure=RuntimeError('complete_audio_transcription_failed')
+                failure.returncode=result.returncode
+                failure.stdout=result.stdout
+                raise failure
             transcript=json.loads(output.read_text(encoding='utf-8'))
     words=transcript.get('words',[])
     if transcript.get('source')!='asr' or transcript.get('wav_sha256')!=sha or not isinstance(words,list) or not words:
