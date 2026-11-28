@@ -213,6 +213,36 @@ def test_frozen_source_work_rejects_changed_ingest_before_any_request(plan, monk
     assert not ledger.exists() and snapshot(plan).config == checkpoint
 
 
+@pytest.mark.parametrize('action,relative', [
+    ('facts', 'stages/summarize.py'), ('facts', 'contract_store.py'), ('facts', 'artifact_store.py'),
+    ('script', 'contract_store.py'), ('script', 'artifact_store.py'),
+])
+def test_research_and_script_work_bind_every_moved_shared_owner(plan, monkeypatch, action, relative):
+    from manimind import production_control as control
+    from manimind.execution_control import PROFILES
+    from manimind.production_graph import snapshot
+
+    implementation = Path(control.__file__).resolve().parent / relative
+    bindings = control._work_bindings(plan, action)
+    assert str(implementation) in bindings
+    stage, task, profile, recipe = (('summarize', 'explore.references', 'research', 'explorer-findings')
+                                    if action == 'facts' else ('plan', 'plan.storyboard', 'script', 'continuous-script'))
+    work = {'work_id': 'moved-research-owners', 'bindings': bindings,
+            'allowed': [{'stage': stage, 'task_id': task, 'profile': profile, 'targets': [''],
+                         'resources': dict(PROFILES[profile])}]}
+    freeze_control(plan, {'active_work': work})
+    checkpoint = snapshot(plan).config
+    ledger = Path(plan.runtime_layout.project_context_dir) / 'request-ledger.sqlite3'
+    assert not ledger.exists()
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: read(path) + (b'\nchanged moved owner' if path == implementation else b''))
+    with pytest.raises(RequestBlocked, match='work_inputs_changed:'):
+        with request_task(plan, 'new-owner-code', task_id=task, stage=stage, profile=profile,
+                          recipe=recipe, dependencies={'same': 'research inputs'}):
+            pytest.fail('changed research/shared implementation must stop before generation')
+    assert not ledger.exists() and snapshot(plan).config == checkpoint
+
+
 @pytest.mark.parametrize('changed_skill,expected_change', [('storyboard',True),('delivery',False)])
 def test_request_identity_binds_only_its_selected_skill(plan,monkeypatch,changed_skill,expected_change):
     from manimind.execution_control import current_task
