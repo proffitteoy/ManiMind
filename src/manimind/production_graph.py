@@ -55,6 +55,7 @@ def graph_for(plan, *, readonly=False, errors=None):
             control.sync_routes(plan)
             restore_tasks(plan, state)
             state['active_work'] = control.work_list(plan, state['action'], state.get('targets'))
+            control.prepare_agent_work_refs(plan, state)
         except Exception as exc:
             if errors is not None:errors.append(exc)
             control._record_failure(plan,state,exc)

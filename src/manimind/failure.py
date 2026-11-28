@@ -13,9 +13,18 @@ def failure_feedback(error: Exception) -> dict[str, Any]:
     from .execution_control import redact_log
     feedback = {'error_type': type(error).__name__, 'message': redact_log(str(error)),
                 'traceback': redact_log(''.join(traceback.format_exception(error)))}
-    tool_results, seen, current = [], set(), error
+    def redact_value(value):
+        if isinstance(value,str):return redact_log(value)
+        if isinstance(value,dict):return {redact_log(str(key)):redact_value(item) for key,item in value.items()}
+        if isinstance(value,list):return [redact_value(item) for item in value]
+        return value
+    tool_results, quality_diagnostics, seen, current = [], [], set(), error
     while current is not None and id(current) not in seen:
         seen.add(id(current))
+        diagnostic=getattr(current,'quality_diagnostic',None)
+        if isinstance(diagnostic,dict):
+            diagnostic=redact_value(diagnostic)
+            if diagnostic not in quality_diagnostics:quality_diagnostics.append(diagnostic)
         result = {}
         for key in ('cmd','returncode','stdout','stderr','output'):
             value = getattr(current,key,None)
@@ -25,6 +34,7 @@ def failure_feedback(error: Exception) -> dict[str, Any]:
         if result:tool_results.append(result)
         current = current.__cause__ or current.__context__
     if tool_results:feedback['tool_results'] = tool_results
+    if quality_diagnostics:feedback['quality_diagnostics'] = quality_diagnostics
     return feedback
 
 

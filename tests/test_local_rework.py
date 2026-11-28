@@ -10,7 +10,8 @@ from manimind.runtime_store import _write_json
 
 
 def test_one_html_shot_rework_preserves_sibling_bytes_and_waveform(tmp_path,monkeypatch):
-    from test_worker_adapters import _plan,_task,_shared_context,_install_text_stub
+    from test_worker_adapters import _plan,_task,_shared_context,_install_text_stub,_worker_tool_reply
+    from test_execution_control import Response
     from production_fixtures import write_voice,swiss_slots
     _install_text_stub(monkeypatch)
     plan=_plan(tmp_path)
@@ -23,17 +24,24 @@ def test_one_html_shot_rework_preserves_sibling_bytes_and_waveform(tmp_path,monk
         Path(command[-1]).write_bytes(b'combined clips')
         return SimpleNamespace(returncode=0,stdout='',stderr='')
     monkeypatch.setattr('manimind.worker_adapters.subprocess.run',concatenate)
-    calls=[]
+    calls=[];writes=[]
     changed=False
-    def generate(**kwargs):
-        calls.append(kwargs['prompt'])
+    def generate(request,timeout):
+        body=json.loads(request.data)
+        calls.append(body)
         slots=swiss_slots()
         if changed:slots['markup']+='<span id="corrected-label">修正标签</span>'
-        return json.dumps(slots),{'model':'fixture'}
-    monkeypatch.setattr('manimind.llm_client._call_role_route',generate)
+        reply=_worker_tool_reply(json.dumps(slots),body['messages'])
+        if reply['tool_calls'][0]['function']['name']=='write_source':
+            payload=json.loads(next(message['content'] for message in body['messages']
+                if message['role']=='user').split('输入载荷（JSON）：\n',1)[1])
+            writes.append(payload)
+        return Response({'choices':[{'message':reply}],
+            'usage':{'prompt_tokens':10,'completion_tokens':4}})
+    monkeypatch.setattr('manimind.llm_client.request.urlopen',generate)
     adapter=HtmlWorkerAdapter();task=_task('render.seg-1.html','html_worker')
     original=adapter.render(plan=plan,segment=plan.segments[0],task=task,session_id='initial',shared_context=context)
-    assert len(calls)==2
+    assert [payload['swiss_shot']['shot_id'] for payload in writes]==['seg-1-1','seg-1-2']
     record=original.metadata['swiss_production']['shots'][0]
     before={p:Path(p).read_bytes() for p in record['bindings']}
     waveform=Path(write_voice(Path(plan.runtime_layout.output_dir)/'locked.wav','保持声音。',duration=1))
@@ -49,9 +57,11 @@ def test_one_html_shot_rework_preserves_sibling_bytes_and_waveform(tmp_path,monk
         '_existing_shot_specs':{s['shot_id']:s for s in context['swiss_shots']}}
     changed=True
     result=adapter.render(plan=plan,segment=plan.segments[0],task=task,session_id='repair',shared_context=repaired_context)
-    assert len(calls)==3
+    assert [payload['swiss_shot']['shot_id'] for payload in writes]==['seg-1-1','seg-1-2',target]
     assert all(Path(p).read_bytes()==data for p,data in before.items())
     assert waveform.read_bytes()==audio_before
     corrected=result.metadata['swiss_production']['shots'][1]
     assert '修正标签' in Path(corrected['html_path']).read_text(encoding='utf-8')
-    assert 'current_source' in calls[-1]
+    assert writes[-1]['current_source']
+    from manimind.execution_control import ledger_summary
+    assert ledger_summary(root)['sends']==len(calls)

@@ -154,6 +154,11 @@ def _work_bindings(plan,action: str) -> dict:
         paths += [project/'audio-timeline.json',project/'timing_manifest.json']
     if action in {'batch','samples','repair','final'}:
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.storyboard.master'))
+    if action in {'batch','samples','repair'}:
+        paths += [root/'src/manimind'/name for name in (
+            'agent_harness.py', 'llm_client.py', 'execution_control.py',
+            'worker_adapters.py', 'visual_quality.py')]
+        paths.append(root/'pyproject.toml')
     if action=='final':
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.review.evidence'))
     bindings={**_sources(plan),**{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}}
@@ -399,6 +404,98 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
                          'basis':'Only explicit finite limits yield an upper bound; estimated_sends is a planning estimate, not an enforced limit.'}}
     result['work_id'] = digest({'work':result, 'revision':state['revisions'], 'sources':_sources(plan)})
     return result
+
+
+def _agent_work_binding(plan, state, row, target):
+    """Freeze a dispatch slot; the runner additionally binds its exact prompt/tools."""
+    segment = row['task_id'].rsplit('.', 1)[0].removeprefix('render.')
+    revisions = state.get('revisions', {})
+    return {'version': 1, 'project_id': plan.project_id,
+            'project_root': str(Path(plan.runtime_layout.project_context_dir).resolve()),
+            'stage': row['stage'], 'task_id': row['task_id'], 'target': target,
+            'role': row['profile'] + '_worker', 'resources': row['resources'],
+            'route': row['route'], 'inputs': state['active_work'].get('bindings', {}),
+            'revision': [revisions.get(segment, 0), revisions.get(target, 0)]}
+
+
+def prepare_agent_work_refs(plan, state):
+    """Graph-only writer of stable references to short-term worker workspaces."""
+    from .bootstrap import sanitize_identifier
+    from .execution_control import RequestBlocked
+
+    sessions = Path(plan.runtime_layout.session_context_root).resolve()
+    refs = state.setdefault('agent_work_refs', {})
+    for row in (state.get('active_work') or {}).get('allowed', []):
+        if row['stage'] != 'dispatch' or row['profile'] not in {'manim', 'svg', 'html'} or row.get('reuse'):
+            continue
+        for target in row['targets']:
+            key = digest([row['stage'], row['task_id'], target])
+            binding = _agent_work_binding(plan, state, row, target)
+            slot_id = digest(binding)
+            previous = refs.get(key)
+            same = previous is not None and previous.get('slot_id') == slot_id
+            origin = previous.get('origin_session') if same else sanitize_identifier(state['session_id'])
+            if not isinstance(origin, str) or sanitize_identifier(origin) != origin:
+                raise RequestBlocked('agent_work_reference_invalid')
+            directory = (sessions / origin / 'agent-work' / slot_id).resolve()
+            if not directory.is_relative_to(sessions):
+                raise RequestBlocked('agent_work_reference_outside_sessions')
+            if same and Path(previous.get('path', '')).resolve() != directory:
+                raise RequestBlocked('agent_work_reference_invalid')
+            path = directory / 'binding.json'
+            if same and not path.is_file():
+                raise RequestBlocked('agent_work_binding_missing')
+            if path.is_file():
+                raw = path.read_bytes()
+                if json.loads(raw) != binding or (same and hashlib.sha256(raw).hexdigest() != previous.get('binding_sha256')):
+                    raise RequestBlocked('agent_work_binding_changed')
+            else:
+                _write_json(path, binding)
+            refs[key] = {'slot_id': slot_id, 'origin_session': origin, 'path': str(directory),
+                         'binding_sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
+def resolve_agent_work_reference(plan, scope):
+    """Read and validate a frozen slot; workers never create project references."""
+    from .execution_control import RequestBlocked
+    from .production_graph import database_path
+    from .bootstrap import sanitize_identifier
+
+    if getattr(plan, 'production_context', None) is None and not database_path(plan).is_file():
+        return None
+    state = load_control(plan)
+    work = state.get('active_work') or {}
+    identity = scope['identity']
+    row = next((value for value in work.get('allowed', [])
+                if value['stage'] == identity['stage'] and value['task_id'] == identity['task_id']
+                and identity['target'] in value['targets']
+                and value['resources'] == scope['profile']), None)
+    if row is None or (scope.get('work') or {}).get('work_id') != work.get('work_id'):
+        raise RequestBlocked('agent_work_not_prepared')
+    for name, sha in work.get('bindings', {}).items():
+        if work_input_sha256(name) != sha:
+            raise RequestBlocked('work_inputs_changed:' + name)
+    key = digest([identity['stage'], identity['task_id'], identity['target']])
+    reference = state.get('agent_work_refs', {}).get(key)
+    if not isinstance(reference, dict):
+        raise RequestBlocked('agent_work_not_prepared')
+    binding = _agent_work_binding(plan, state, row, identity['target'])
+    slot_id = digest(binding)
+    origin = reference.get('origin_session')
+    if (reference.get('slot_id') != slot_id or not isinstance(origin, str)
+            or sanitize_identifier(origin) != origin):
+        raise RequestBlocked('agent_work_reference_invalid')
+    sessions = Path(plan.runtime_layout.session_context_root).resolve()
+    directory = (sessions / origin / 'agent-work' / slot_id).resolve()
+    if not directory.is_relative_to(sessions) or Path(reference.get('path', '')).resolve() != directory:
+        raise RequestBlocked('agent_work_reference_outside_sessions')
+    path = directory / 'binding.json'
+    if not path.is_file():
+        raise RequestBlocked('agent_work_binding_missing')
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != reference.get('binding_sha256') or json.loads(raw) != binding:
+        raise RequestBlocked('agent_work_binding_changed')
+    return dict(reference)
 
 
 def status(plan) -> dict:

@@ -14,7 +14,6 @@ from typing import Any
 
 from .llm_client import (
     LLMRequestError,
-    generate_text_for_role,
     load_llm_runtime_config,
 )
 from .models import ExecutionTask, PipelineStage, ProjectPlan, SegmentSpec
@@ -36,6 +35,13 @@ def _quality_files(quality: dict[str, Any]) -> list[str]:
 
 def _safe_id(value: str) -> str:
     return re.sub(r"[^0-9A-Za-z_-]+", "-", value).strip("-").lower() or "segment"
+
+
+def _worker_task_payload(task: ExecutionTask) -> dict[str, Any]:
+    # Progress/status are display projections; including them would change the
+    # work identity when reopening the same checkpoint after a tool completes.
+    return {key: value for key, value in task.to_dict().items()
+            if key not in {'status', 'blocked_reason', 'blocked_at', 'last_progress', 'last_progress_at'}}
 
 
 def _find_tool(primary_name: str, env_var: str) -> str | None:
@@ -249,6 +255,27 @@ class WorkerExecutionError(RuntimeError):
     pass
 
 
+def _generate_worker_candidate(*, cfg, role_id, bundle, validate, checked, artifacts,
+                               source_check, max_repair_rounds=None):
+    from .agent_harness import CandidateRejected, run_worker_agent
+
+    try:
+        text, meta = run_worker_agent(
+            cfg=cfg, role_id=role_id, instructions=bundle.system_prompt,
+            prompt=bundle.user_prompt, validate=validate, validation=lambda: dict(checked),
+            artifacts=lambda: [*artifacts(), *_quality_files(checked['quality'])]
+                if checked.get('quality') else artifacts(),
+            repairable=(WorkerExecutionError, ValueError), source_check=source_check,
+            max_repair_rounds=max_repair_rounds,
+        )
+    except CandidateRejected as exc:
+        error = WorkerExecutionError(str(exc))
+        error.metadata = exc.metadata
+        raise error from exc
+    checked.update(meta.pop('worker_validation'))
+    return text, meta
+
+
 class HtmlWorkerAdapter:
     from .execution_control import controlled_worker as _controlled_worker
 
@@ -339,7 +366,7 @@ class HtmlWorkerAdapter:
             "style_refs": plan.source_bundle.style_refs,
             "style_guide": shared_context.get("style_guide"),
             "segment": segment.to_dict(),
-            "task": task.to_dict(),
+            "task": _worker_task_payload(task),
             "research_summary": shared_context.get("research_summary"),
             "glossary_terms": shared_context.get("glossary_terms"),
             "formula_catalog": _formula_catalog(shared_context),
@@ -392,11 +419,12 @@ class HtmlWorkerAdapter:
             checked['quality'] = quality
             return html_text
         try:
-            html_text, meta = generate_text_for_role(
+            html_text, meta = _generate_worker_candidate(
                 cfg=cfg,
                 role_id=task.owner_role,
-                instructions=bundle.system_prompt,
-                prompt=bundle.user_prompt,
+                bundle=bundle, checked=checked,
+                artifacts=lambda: [*artifact_files, str(video_path), str(slots_path), str(browser_report)],
+                source_check=lambda text: compose_shot(json.loads(_strip_markdown_fences(text)), shot),
                 validate=validate_html,
             )
         except (LLMRequestError,WorkerExecutionError) as exc:
@@ -515,7 +543,7 @@ class SvgWorkerAdapter:
             "style_guide": shared_context.get("style_guide"),
             "narrative_contract": shared_context.get("narrative_contract"),
             "segment": segment.to_dict(),
-            "task": task.to_dict(),
+            "task": _worker_task_payload(task),
             "research_summary": shared_context.get("research_summary"),
             "glossary_terms": shared_context.get("glossary_terms"),
             "formula_catalog": _formula_catalog(shared_context),
@@ -562,11 +590,12 @@ class SvgWorkerAdapter:
                 raise WorkerExecutionError('svg_render_or_visual_quality_failed:'+str(exc)) from exc
             return svg_text
         try:
-            svg_text, meta = generate_text_for_role(
+            svg_text, meta = _generate_worker_candidate(
                 cfg=cfg,
                 role_id=task.owner_role,
-                instructions=bundle.system_prompt,
-                prompt=bundle.user_prompt,
+                bundle=bundle, checked=checked,
+                artifacts=lambda: [str(svg_path), str(html_path), str(video_path)],
+                source_check=_ensure_svg_document,
                 validate=validate_svg,
             )
         except (LLMRequestError,WorkerExecutionError) as exc:
@@ -684,7 +713,7 @@ class ManimWorkerAdapter:
             "style_refs": plan.source_bundle.style_refs,
             "style_guide": shared_context.get("style_guide"),
             "segment": segment.to_dict(),
-            "task": task.to_dict(),
+            "task": _worker_task_payload(task),
             "scene_class": scene_class,
             "render_quality": self.quality,
             "render_backend": self.backend,
@@ -785,11 +814,12 @@ class ManimWorkerAdapter:
             output_log.write_text(render_log,encoding='utf-8')
             return code
         try:
-            code, meta = generate_text_for_role(
+            code, meta = _generate_worker_candidate(
                 cfg=cfg,
                 role_id=task.owner_role,
-                instructions=bundle.system_prompt,
-                prompt=bundle.user_prompt,
+                bundle=bundle, checked=checked,
+                artifacts=lambda: [str(output_scene), str(output_log), str(output_mp4)],
+                source_check=lambda text: _validate_scene_code(_strip_markdown_fences(text), scene_class, backend=self.backend),
                 validate=validate_manim,
                 max_repair_rounds=self.max_repair_rounds,
             )
