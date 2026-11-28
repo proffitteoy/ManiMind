@@ -1,13 +1,17 @@
 """上下文装配与提示词分段测试。"""
 
 import json
+from copy import deepcopy
 from pathlib import Path
+
+import pytest
 
 from manimind.bootstrap import build_runtime_layout
 from manimind.context_assembly import (
     PromptSectionCache,
     build_context_packet,
     build_default_prompt_sections,
+    build_worker_context,
 )
 from manimind.models import (
     PipelineStage,
@@ -17,6 +21,69 @@ from manimind.models import (
     SourceBundle,
 )
 from manimind.workflow import build_project_plan
+
+
+def test_worker_context_keeps_its_segment_and_preserves_the_shared_input():
+    segment = _demo_plan().segments[0]
+    shared = {
+        'storyboard_outline': [{'segment_id': segment.id, 'formulas': ['x^2']},
+            {'segment_id': 'other', 'formulas': ['y']}],
+        'swiss_shots': [{'segment_id': segment.id, 'shot_id': 'one'},
+            {'segment_id': 'other', 'shot_id': 'two'}],
+        'planner_brief': {'segment_priorities': [{'segment_id': segment.id, 'goal': 'local'},
+            {'segment_id': 'other', 'goal': 'foreign'}], 'overview': 'global routing'},
+        'formula_catalog': [{'formula': 'x^2'}, {'formula': 'y'}],
+        'research_summary': {'conclusion': 'shared facts'}, 'style_guide': ['same style'],
+    }
+    before = deepcopy(shared)
+    local = build_worker_context(segment, shared)
+    assert local['storyboard_outline'] == [shared['storyboard_outline'][0]]
+    assert local['swiss_shots'] == [shared['swiss_shots'][0]]
+    assert local['planner_brief'] == {'segment_priorities': [{'segment_id': segment.id, 'goal': 'local'}]}
+    assert local['formula_catalog'] == [{'formula': 'x^2'}]
+    assert local['research_summary'] == shared['research_summary']
+    assert local['style_guide'] == shared['style_guide']
+    assert local is not shared and shared == before
+
+
+def test_worker_shot_context_uses_measured_overlap_and_includes_boundary_bookmarks():
+    segment = _demo_plan().segments[0]
+    sentences = [
+        {'text': 'before', 'start_seconds': 0, 'end_seconds': 2},
+        {'text': 'overlap', 'start_seconds': 1, 'end_seconds': 3},
+        {'text': 'inside', 'start_seconds': 2, 'end_seconds': 4},
+        {'text': 'after', 'start_seconds': 4, 'end_seconds': 5},
+    ]
+    shared = {'_swiss_shot': {'shot_id': 'one', 'start_seconds': 2, 'end_seconds': 4},
+        'storyboard_outline': [{'segment_id': segment.id, 'audio_timeline': {
+            'sentences': sentences, 'bookmarks': [{'time_seconds': t} for t in [1, 2, 3, 4, 5]]}}]}
+    before = deepcopy(shared)
+    timing = build_worker_context(segment, shared)['storyboard_outline'][0]['audio_timeline']
+    assert timing['sentences'] == sentences[1:3]
+    assert timing['bookmarks'] == [{'time_seconds': t} for t in [2, 3, 4]]
+    assert (timing['window_start_seconds'], timing['window_end_seconds']) == (2, 4)
+    assert timing['timing_origin'] == 'segment seconds; subtract window_start_seconds for shot-local cues'
+    assert shared == before
+
+
+@pytest.mark.parametrize('entry, expected', [
+    ({'segment_id': 'seg-1'}, [{'formula': 'x^2'}]),
+    ({'segment_id': 'seg-1', 'formulas': []}, []),
+    ({'segment_id': 'seg-1', 'formulas': ['y']}, [{'formula': 'y'}]),
+])
+def test_worker_formulas_follow_the_entry_before_using_the_segment_default(entry, expected):
+    shared = {'storyboard_outline': [entry], 'formula_catalog': [{'formula': 'x^2'}, {'formula': 'y'}]}
+    assert build_worker_context(_demo_plan().segments[0], shared)['formula_catalog'] == expected
+
+
+def test_worker_without_a_storyboard_entry_keeps_the_segment_formula_default():
+    shared = {'storyboard_outline': [{'segment_id': 'other'}],
+        'formula_catalog': [{'formula': 'x^2'}, {'formula': 'y'}]}
+    local = build_worker_context(_demo_plan().segments[0], shared)
+    assert local['storyboard_outline'] == []
+    assert local['formula_catalog'] == [{'formula': 'x^2'}]
+    assert local['swiss_shots'] == []
+    assert local['planner_brief'] == {'segment_priorities': []}
 
 
 def _demo_plan(root: Path | None = None):

@@ -9,7 +9,7 @@ from typing import Callable
 
 from .bootstrap import sanitize_identifier
 from .capability_registry import build_capability_summaries, capabilities_for_role
-from .models import AgentMode, ContextRecord, ContextScope, PipelineStage, ProjectPlan
+from .models import AgentMode, ContextRecord, ContextScope, PipelineStage, ProjectPlan, SegmentSpec
 
 
 RenderPromptSection = Callable[[], str | None]
@@ -52,6 +52,31 @@ def section(name: str, render: RenderPromptSection) -> PromptSection:
 def volatile_section(name: str, render: RenderPromptSection) -> PromptSection:
     """创建每轮重算提示词段。"""
     return PromptSection(name=name, render=render, cache_break=True)
+
+
+def build_worker_context(segment: SegmentSpec, shared_context: dict) -> dict:
+    """Build one worker input view without changing shared context."""
+    shot = shared_context.get('_swiss_shot')
+    entry = next((s for s in shared_context.get('storyboard_outline', []) if s.get('segment_id') == segment.id), {})
+    # Do not hand every worker all other segments and routing briefs.
+    local = dict(shared_context)
+    local['storyboard_outline'] = [entry] if entry else []
+    if shot and entry.get('audio_timeline'):
+        entry=dict(entry)
+        timing=dict(entry['audio_timeline'])
+        start,end=shot['start_seconds'],shot['end_seconds']
+        timing.update(window_start_seconds=start,window_end_seconds=end,
+            timing_origin='segment seconds; subtract window_start_seconds for shot-local cues',
+            sentences=[s for s in timing['sentences'] if s['end_seconds']>start and s['start_seconds']<end],
+            bookmarks=[m for m in timing['bookmarks'] if start<=m['time_seconds']<=end])
+        entry['audio_timeline']=timing
+        local['storyboard_outline']=[entry]
+    local['swiss_shots'] = [s for s in shared_context.get('swiss_shots', []) if s['segment_id']==segment.id]
+    local['planner_brief'] = {'segment_priorities':[s for s in shared_context.get('planner_brief',{}).get('segment_priorities',[])
+                                                   if s.get('segment_id')==segment.id]}
+    formulas = entry.get('formulas',segment.formulas)
+    local['formula_catalog'] = [f for f in shared_context.get('formula_catalog',[]) if f.get('formula') in formulas]
+    return local
 
 
 def _context_map(plan: ProjectPlan) -> dict[str, ContextRecord]:
