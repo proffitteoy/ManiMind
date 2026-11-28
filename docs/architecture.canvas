@@ -139,7 +139,7 @@
       "y": -340,
       "width": 340,
       "height": 330,
-      "text": "# workflow / executor / stages\n\nworkflow：manifest唯一解析与计划构建\nCLI/API/两个终端共用ProjectPlan\nexecutor.run_script_stage：讲稿与独立双审\nstages/audio：口播双审 → 整稿录音 → 实测分析\nPlanRunner：组合唯一实现，保留旧模式与返回\nstages/storyboard：主镜头/HTML规划与验证\ncontrol：保存分镜、同步路由、按差异失效\ncall_role显式传入，分镜不反向导入总控\n调用内字典交接，不新增持久状态\n原文分块 / 同层归并：有界并发、原序汇总\n先保存完整WAV，再分析与完整试听\nASR/全轨响度重叠；局部响度有界并发\n独立镜头与样片 → 每批默认3镜并发\n图片审核包并发 → 最终审核 → 人工观看 → 交付",
+      "text": "# workflow / executor / stages\n\nworkflow：manifest唯一解析与计划构建\ningest：提取缓存 / 公式术语 / 分块与原文窗口\nfacts预检：source_chunks + research_merge_count\nCLI/API/两个终端共用ProjectPlan\nexecutor.run_script_stage：讲稿与独立双审\nstages/audio：口播双审 → 整稿录音 → 实测分析\nPlanRunner：组合唯一实现，保留旧模式与返回\nstages/storyboard：主镜头/HTML规划与验证\ncontrol：保存分镜、同步路由、按差异失效\ncall_role显式传入，分镜不反向导入总控\n调用内字典交接，不新增持久状态\n原文分块 / 同层归并：有界并发、原序汇总\n先保存完整WAV，再分析与完整试听\nASR/全轨响度重叠；局部响度有界并发\n独立镜头与样片 → 每批默认3镜并发\n图片审核包并发 → 最终审核 → 人工观看 → 交付",
       "color": "4"
     },
     {
