@@ -103,6 +103,78 @@ def request(send,payload=None):
                            endpoint='https://channel.test/v1/chat/completions',send=send)
 
 
+def test_frozen_storyboard_work_rejects_changed_builder_before_generation(plan, monkeypatch):
+    from manimind import production_control as control
+    from manimind.execution_control import PROFILES
+    from manimind.production_graph import snapshot
+
+    implementation = Path(control.__file__).resolve().parent / 'stages/storyboard.py'
+    bindings = control._work_bindings(plan, 'storyboard')
+    assert str(implementation) in bindings
+    work = {'work_id': 'frozen-storyboard-builder', 'bindings': bindings,
+            'allowed': [{'stage': 'plan', 'task_id': 'plan.storyboard', 'profile': 'script',
+                         'targets': [''], 'resources': dict(PROFILES['script'])}]}
+    freeze_control(plan, {'active_work': work})
+    checkpoint = snapshot(plan).config
+    ledger = Path(plan.runtime_layout.project_context_dir) / 'request-ledger.sqlite3'
+    assert not ledger.exists()
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: read(path) + (b'\nchanged builder' if path == implementation else b''))
+    with pytest.raises(RequestBlocked, match='work_inputs_changed:'):
+        with request_task(plan, 'new-code', task_id='plan.storyboard', stage='plan', profile='script',
+                          target='', recipe='audio-visual-plan', dependencies={'same': 'approved input'}):
+            pytest.fail('changed builder must be blocked before generation')
+    assert not ledger.exists() and snapshot(plan).config == checkpoint
+
+
+@pytest.mark.parametrize('outcome', ['succeeded', 'unknown'])
+def test_storyboard_implementation_binding_preserves_response_reuse_and_unknown_guard(plan, outcome):
+    from manimind import production_control as control
+    from manimind.execution_control import PROFILES, current_task, digest
+
+    bindings = control._work_bindings(plan, 'storyboard')
+    implementation = str(Path(control.__file__).resolve().parent / 'stages/storyboard.py')
+    assert implementation in bindings
+    row = {'stage': 'plan', 'task_id': 'plan.storyboard', 'profile': 'script',
+           'targets': [''], 'resources': dict(PROFILES['script'])}
+    old = {'allowed': [row], 'bindings': {name: sha for name, sha in bindings.items() if name != implementation}}
+    old['work_id'] = digest(old)
+    freeze_control(plan, {'active_work': old})
+    calls = []
+
+    def send():
+        calls.append(True)
+        if outcome == 'unknown':
+            raise TimeoutError('storyboard response unknown')
+        return {'value': 'saved measured shots', 'usage': {'prompt_tokens': 10, 'completion_tokens': 4}}
+
+    def storyboard_scope():
+        return request_task(plan, 'reopened', task_id='plan.storyboard', stage='plan', profile='script',
+                            target='', recipe='audio-visual-plan', dependencies={'same': 'approved input'})
+
+    with storyboard_scope():
+        identity = dict(current_task()['identity'])
+        if outcome == 'unknown':
+            with pytest.raises(TimeoutError):
+                request(send)
+        else:
+            request(send)
+    new = {'allowed': [row], 'bindings': bindings}
+    new['work_id'] = digest(new)
+    freeze_control(plan, {'active_work': new})
+    with storyboard_scope():
+        assert current_task()['identity'] == identity
+        if outcome == 'unknown':
+            with pytest.raises(RequestBlocked, match='unknown'):
+                request(send)
+        else:
+            response = request(send)
+            assert response['value'] == 'saved measured shots' and response['_control']['cache_hit']
+    assert calls == [True]
+    summary = ledger_summary(Path(plan.runtime_layout.project_context_dir))
+    assert summary['sends'] == 1 and summary['unresolved_sends'] == (outcome == 'unknown')
+
+
 def test_exact_response_reused_across_session_and_restart(plan):
     calls = []
     def send():
