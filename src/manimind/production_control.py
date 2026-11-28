@@ -139,7 +139,7 @@ def _work_bindings(plan,action: str) -> dict:
     if action!='facts':
         paths += [output_path_for_key(plan,'unused',f'{plan.project_id}.{key}')
                   for key in ('research.summary','formula.catalog','glossary')]
-    if action in {'audio','batch','samples','repair','final'}:
+    if action in {'audio','batch','samples','repair','captions','final'}:
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.narration.script'))
     if action == 'audio':
         paths += [root/'src/manimind/executor.py',root/'src/manimind/tts.py',root/'src/manimind/audio_timeline.py',
@@ -150,8 +150,10 @@ def _work_bindings(plan,action: str) -> dict:
                 if os.environ.get(name): paths.append(Path(os.environ[name])/'manimind-model.json')
             if os.environ.get('MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO'):
                 paths.append(Path(os.environ['MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO']))
-    if action in {'storyboard','batch','samples','repair','final'}:
+    if action in {'storyboard','batch','samples','repair','captions','final'}:
         paths += [project/'audio-timeline.json',project/'timing_manifest.json']
+    if action in {'captions','final'}:
+        paths.append(root/'src/manimind/caption_track.py')
     if action in {'batch','samples','repair','final'}:
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.storyboard.master'))
     if action in {'batch','samples','repair'}:
@@ -321,6 +323,9 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
                 if chosen_shot and target != chosen_shot:
                     continue
                 add('dispatch', task.id, task.owner_role.removesuffix('_worker'), target=target)
+    elif action == 'captions':
+        add('post_produce','captions.render','manim',1,'captions')
+        rows[-1].update(max_sends=0,estimated_sends=0,max_input_bytes=0,max_output_tokens=0,max_images=0,local_compute=True)
     elif action == 'final':
         # Every physical shot (or CE/SVG segment) has four required frames.
         # Packing can merge work, so one operation per unit is an upper bound.
@@ -591,6 +596,7 @@ def full_work_list(plan) -> dict:
     sync_routes(plan)
     phases = [work_list(plan,action) for action in ('facts','script','audio','storyboard')]
     phases.append(work_list(plan,'batch',[s.id for s in plan.segments]))
+    phases.append(work_list(plan,'captions'))
     phases.append(work_list(plan,'final'))
     from .review_evidence import measure_review_packets
     try:
@@ -907,7 +913,16 @@ def _perform_stage(plan, state):
         state['preview'] = preview
         if action=='samples':state['samples_verified']=True
         return _wait(plan,state,'storyboard' if action=='samples' else 'batch','batch',targets)
+    if action == 'captions':
+        from .caption_track import render_caption_track
+        render_caption_track(plan,session_id)
+        state.update(status='ready',action='final',active_work=None)
+        return
     if action == 'final':
+        # Older checkpoints can resume directly at final; they must also create
+        # the caption part before the independent image review.
+        from .caption_track import render_caption_track
+        render_caption_track(plan,session_id)
         ex.run_review_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache())
         from .post_produce import export_review_video
         state['preview'] = export_review_video(plan,session_id)
@@ -1072,7 +1087,7 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
             sync_routes(plan)
             targets = _pending_segments(plan)[:state['batch_size']]
             state['targets'] = targets
-            state['action'] = 'batch' if targets else 'final'
+            state['action'] = 'batch' if targets else 'captions'
         if checkpoint == 'final':
             from .review_workflow import apply_human_review_decision
             apply_human_review_decision(plan,state.get('session_id',session_id),decision='approve',reason=reason,_checkpoint_internal=True)

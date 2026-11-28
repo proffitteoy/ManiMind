@@ -19,7 +19,7 @@ def _file(path: str, root: Path) -> tuple[Path, str]:
     return target, hashlib.sha256(target.read_bytes()).hexdigest()
 
 
-def review_units(plan, evidence: list[dict], script: dict) -> list[dict]:
+def review_units(plan, evidence: list[dict], script: dict, *, compose_captions=False) -> list[dict]:
     root = Path(plan.runtime_layout.output_dir)
     from .executor import _load_summarize_context
     from .production_quality import source_fingerprint
@@ -28,6 +28,18 @@ def review_units(plan, evidence: list[dict], script: dict) -> list[dict]:
     facts_sha=source_fingerprint(plan)
     from .production_control import _read
     board=_read(plan,'storyboard.master')
+    from .caption_track import current_caption_track, caption_review_frame
+    captions = current_caption_track(plan)
+    origins = {row['shot_id']:row['start_sample']/captions['sample_rate']
+               for row in board.get('shots',[])} if captions else {}
+    if captions and not origins:
+        from .audio_timeline import validate_timeline
+        timeline = validate_timeline(plan,script)
+        cursor = 0.0
+        for row in script['script_outline']:
+            span = timeline['segments'][row['segment_id']]
+            origins[row['segment_id']] = span.get('source_start_sample',0)/span['sample_rate'] if 'source_start_sample' in span else cursor
+            cursor += span['duration_seconds']
     texts = {s['segment_id']:s for s in (board if board.get('shots') else script)['script_outline']}
     units = []
     for entry in evidence:
@@ -49,6 +61,18 @@ def review_units(plan, evidence: list[dict], script: dict) -> list[dict]:
                 path, sha = _file(sample['path'],root)
                 if sha != sample['frame_sha256']:
                     raise ValueError('review_frame_changed')
+                if captions:
+                    stamp = origins[sid]+float(sample['time_seconds'])
+                    if record and not board.get('shots'):
+                        stamp += record['start_seconds']
+                    target = root/'subtitles/review-frames'/(digest([sha,captions['input_sha256'],stamp])+'.png')
+                    if compose_captions:
+                        path = caption_review_frame(path,stamp,captions,target)
+                    elif str(target.resolve()) not in captions['files']:
+                        raise ValueError('caption_review_frame_required')
+                    else:
+                        path = target
+                    sha = hashlib.sha256(path.read_bytes()).hexdigest()
                 frames.append({'path':str(path),'sha256':sha,'time_seconds':sample.get('time_seconds'),
                                'image_bytes':path.stat().st_size,
                                'ocr':'\n'.join(line['text'] for line in sample.get('lines',[]))})
@@ -65,6 +89,9 @@ def review_units(plan, evidence: list[dict], script: dict) -> list[dict]:
                     'narration':texts[sid]['narration'],'formulas':texts[sid].get('formulas',[]),
                     'visual_beats':texts[sid].get('visual_beats',[]),'swiss':bool(record),
                     'facts_sha256':facts_sha,'fact_context':fact_context}
+            if captions:
+                unit['captions'] = {'input_sha256':captions['input_sha256'],
+                                    'text_source':captions['text_source'], 'composited_frames':True}
             unit['binding'] = digest(unit)
             units.append(unit)
     return units

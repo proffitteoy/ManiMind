@@ -11,6 +11,8 @@ description: 将 ManiMind 已确认讲稿转成可读的中文口播，独立核
 
 输入为已确认的 full_narration、source_sha256、程序定位的 source_spans 和有效读法反馈。
 
+转换与独立审核请求都必须实际携带[数学读法对照表](references/mathematical-readings.md)的正文，不能只发送文件路径或链接。表按数学结构给出读法与反例，源自已核对的 MathCAT 中文 SimpleSpeak 规则及项目适配；它与本 skill、专用提示词共同参与 instruction_sha256，变动后旧转换不能冒充当前回执。模型仍结合上下文解释并独立审核，不用字符串逐字替换代替结构判断。
+
 1. 转换步骤读取 `resources/prompts/shared/spoken-reading.md`，只替换给定区间内的数学书面式、外文和数字。普通中文及区间外空白、标点逐字保留。
 2. 返回 source_sha256、完整 replacements 和 full_spoken_text。每个替换保留 start_char/end_char/written，填写 spoken、kind；位置照输入，不手工重新计数。
 3. 独立审核读取 `spoken-reading-audit.md`，核对当前候选指纹，返回 mathematics、english、coverage、repetition 四项证据及 pass/block。

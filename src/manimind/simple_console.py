@@ -19,7 +19,7 @@ from .runtime_store import _write_json
 
 PARTS = {'facts': '资料理解与方向', 'script': '完整讲稿', 'spoken-reading':'数学与英文口播转换', 'audio': '完整配音',
          'storyboard': '分镜与代表样片', 'batch': '本批画面', 'final': '最终成片',
-         'samples': '代表样片', 'repair': '局部修改', 'delivery': '正式交付'}
+         'samples': '代表样片', 'repair': '局部修改', 'captions': '原稿字幕与 Manim 渐显', 'delivery': '正式交付'}
 CONTINUE = {'继续', 'c', 'continue'}
 EXIT = {'退出', 'q', 'quit', 'exit'}
 

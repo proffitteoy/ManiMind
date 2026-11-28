@@ -21,15 +21,22 @@ def sha(path: Path) -> str:
 
 
 def skill_context(chart_type: str | None = None) -> dict:
-    """只读唯一风格的短规范；母版、字体和gallery不进入模型上下文。"""
+    """提供固定风格、组件实际 CSS；不把整页母版交给模型重写。"""
     source = json.loads((SKILL/'SOURCE.json').read_text(encoding='utf-8'))
     if sha(SKILL/'assets/template.html') != source['template_sha256']:
         raise ValueError('swiss_upstream_template_not_pristine')
+    template = (SKILL/'assets/template.html').read_text(encoding='utf-8-sig')
+    styles = re.sub(r'/\*.*?\*/', '', re.search(r'<style>(.*?)</style>', template, re.S)[1], flags=re.S)
+    component_names = {'cardFrame','cardInner','cardHead','cardArt','cardName','attr',
+                       'cardTags','ctag','mini','fbtn','oli','slot','sc'}
+    component_css = '\n'.join(selector.strip()+'{'+body+'}'
+        for selector, body in re.findall(r'([^{}]+)\{([^{}]*)\}', styles)
+        if any(re.match(r'\.'+name+r'\b', selector.strip()) for name in component_names))
     context = {'source': source,
                'skill': (SKILL/'SKILL.md').read_text(encoding='utf-8-sig'),
                'adaptation': (SKILL/'ADAPTATION.md').read_text(encoding='utf-8'),
                'font_paths': {p.stem: str(p.resolve()) for p in sorted((SKILL/'fonts').glob('*.ttf'))},
-               'references': {},
+               'references': {'component_css': component_css},
                'available_chart_types': CHART_TYPES}
     if chart_type and chart_type not in CHART_TYPES:
         raise ValueError('swiss_unknown_chart_type')
