@@ -76,13 +76,13 @@ def test_changed_model_is_detected_before_any_generation(local_runtime,tmp_path,
 
 
 def test_unready_local_backend_stops_before_spoken_api(monkeypatch):
-    from manimind.executor import _synthesize_and_build_timing
+    from manimind.stages.audio import synthesize_and_build_timing
     monkeypatch.setenv('MANIMIND_TTS_PROVIDER','vibevoice')
     def unavailable(): raise RuntimeError('local_speech_setup_required')
     monkeypatch.setattr('manimind.tts.validate_local_speech',unavailable)
-    monkeypatch.setattr('manimind.executor._prepare_spoken_narration',lambda *a:pytest.fail('not ready; no API'))
+    monkeypatch.setattr('manimind.stages.audio.prepare_spoken_narration',lambda *a:pytest.fail('not ready; no API'))
     with pytest.raises(RuntimeError,match='local_speech_setup_required'):
-        _synthesize_and_build_timing(plan=object(),session_id='offline',cfg=object(),
+        synthesize_and_build_timing(plan=object(),session_id='offline',cfg=object(),
             storyboard_outline=[{'segment_id':'one','narration':'整稿。'}],handoff_notes={})
 
 

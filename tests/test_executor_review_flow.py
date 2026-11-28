@@ -1,5 +1,7 @@
 """执行器与人工审核闭环测试。"""
 
+from manimind.stages import audio as audio_stage
+
 import json
 from pathlib import Path
 
@@ -542,7 +544,7 @@ def test_script_only_stops_before_audio_and_resets_downstream(prepared_review, m
     def unexpected_audio(**kwargs):
         pytest.fail('script-only must not synthesize audio')
 
-    monkeypatch.setattr(executor, '_synthesize_and_build_timing', unexpected_audio)
+    monkeypatch.setattr(audio_stage, 'synthesize_and_build_timing', unexpected_audio)
     result = rerun(plan=prepared_review, session_id='session-1', source_manifest='demo.json',
                    runner_name='plan', script_only=True)
     assert result['data']['script_prepared'] is True
@@ -567,9 +569,9 @@ def test_failed_preproduction_audit_never_calls_tts(prepared_review, monkeypatch
         pytest.fail('failed text audit must stop before audio')
 
     monkeypatch.setattr(executor, '_call_json_role', reject_audit)
-    monkeypatch.setattr(executor, '_synthesize_and_build_timing', unexpected_audio)
+    monkeypatch.setattr(audio_stage, 'synthesize_and_build_timing', unexpected_audio)
     with pytest.raises(ValueError, match='return_recommended'):
-        executor.run_plan_stage(plan=prepared_review, session_id='session-1', cfg=object(), prompt_cache=None)
+        executor.run_script_stage(plan=prepared_review, session_id='session-1', cfg=object(), prompt_cache=None)
 
 
 def test_language_only_preflight_return_reaches_existing_editor_without_extra_repair(prepared_review,monkeypatch):
@@ -596,8 +598,8 @@ def test_language_only_preflight_return_reaches_existing_editor_without_extra_re
             assert not {'segments','seed_storyboard_outline','planner_brief','research_summary'} & kwargs['payload'].keys()
         return reply,meta
     monkeypatch.setattr(executor,'_call_json_role',call)
-    monkeypatch.setattr(executor,'_synthesize_and_build_timing',lambda **_:pytest.fail('script stop must not synthesize'))
-    result=executor.run_plan_stage(plan=prepared_review,session_id='session-1',cfg=object(),prompt_cache=None,synthesize_audio=False)
+    monkeypatch.setattr(audio_stage,'synthesize_and_build_timing',lambda **_:pytest.fail('script stop must not synthesize'))
+    result=executor.run_script_stage(plan=prepared_review,session_id='session-1',cfg=object(),prompt_cache=None)
     assert result['script_prepared']
     assert calls.count('humanizer-editorial')==1 and calls.count('script-preflight')==2
     assert 'script-repair' not in calls
@@ -619,8 +621,8 @@ def test_editor_spacing_is_restored_before_mandatory_final_audit(prepared_review
             assert [row['formulas'] for row in kwargs['payload']['candidate']['segments']]==expected
         return reply,meta
     monkeypatch.setattr(executor,'_call_json_role',call)
-    monkeypatch.setattr(executor,'_synthesize_and_build_timing',lambda **_:pytest.fail('must remain at script stop'))
-    result=executor.run_plan_stage(plan=prepared_review,session_id='session-1',cfg=object(),prompt_cache=None,synthesize_audio=False)
+    monkeypatch.setattr(audio_stage,'synthesize_and_build_timing',lambda **_:pytest.fail('must remain at script stop'))
+    result=executor.run_script_stage(plan=prepared_review,session_id='session-1',cfg=object(),prompt_cache=None)
     assert result['script_prepared'] and seen==['full-final-audit']
 
 
@@ -729,8 +731,8 @@ def test_preproduction_repair_is_reviewed_again_before_editor(prepared_review, m
         return result, meta
 
     monkeypatch.setattr(executor, '_call_json_role', reject_first)
-    result = executor.run_plan_stage(plan=prepared_review, session_id='session-1', cfg=object(),
-                                     prompt_cache=None, synthesize_audio=False)
+    result = executor.run_script_stage(plan=prepared_review, session_id='session-1', cfg=object(),
+                                     prompt_cache=None)
     assert result['script_prepared'] is True
     assert calls.count('script-repair') == 1
     assert calls.count('script-preflight') == 3
@@ -847,7 +849,7 @@ def test_remote_speech_failure_does_not_fall_back_to_silent_success(
     prepared_review, monkeypatch: pytest.MonkeyPatch, stage: str,
 ) -> None:
     from types import SimpleNamespace
-    from manimind.executor import _synthesize_and_build_timing
+    from manimind.stages.audio import synthesize_and_build_timing
 
     plan = prepared_review
 
@@ -865,7 +867,7 @@ def test_remote_speech_failure_does_not_fall_back_to_silent_success(
         timing.unlink(missing_ok=True)
     with pytest.raises(RuntimeError, match="remote_tts_failed" if stage=='plan' else 'review_inputs_changed'):
         if stage == "plan":
-            _synthesize_and_build_timing(plan=plan, session_id="session-1", cfg=object(),
+            synthesize_and_build_timing(plan=plan, session_id="session-1", cfg=object(),
                 storyboard_outline=[{"segment_id": "seg-1", "narration_text": "hello"}], handoff_notes={})
         else:
             finalize_delivery(plan, "session-1", tts_provider="remote_speech")
@@ -907,7 +909,7 @@ def test_dispatch_receives_measured_audio_duration_after_reload(prepared_review,
     measured=timing_path.with_name('measured.wav')
     monkeypatch.setattr('manimind.tts.build_tts_adapter',lambda *_:SimpleNamespace(
         synthesize=lambda job:write_voice(measured,job.script_text,duration=3.125)))
-    executor._synthesize_and_build_timing(plan=plan,session_id='session-1',cfg=object(),
+    audio_stage.synthesize_and_build_timing(plan=plan,session_id='session-1',cfg=object(),
         storyboard_outline=script['script_outline'],handoff_notes={})
     captured = []
     render = executor.render_with_worker
@@ -952,7 +954,7 @@ def test_plan_context_rejects_invalid_measured_audio_duration(prepared_review, d
 def test_timing_uses_canonical_narration_instead_of_handoff_draft(tmp_path, monkeypatch):
     from types import SimpleNamespace
     import wave
-    from manimind.executor import _synthesize_and_build_timing
+    from manimind.stages.audio import synthesize_and_build_timing
     from production_fixtures import install_voice
     install_voice(monkeypatch)
 
@@ -967,7 +969,7 @@ def test_timing_uses_canonical_narration_instead_of_handoff_draft(tmp_path, monk
     plan = SimpleNamespace(project_id="demo", runtime_layout=SimpleNamespace(
         output_dir=str(tmp_path / "output"), project_context_dir=str(tmp_path / "context"),
         session_context_root=str(tmp_path/'sessions')))
-    timing = _synthesize_and_build_timing(plan=plan, session_id="test", cfg=object(),
+    timing = synthesize_and_build_timing(plan=plan, session_id="test", cfg=object(),
         storyboard_outline=[{"segment_id": "seg-1", "narration": "正式讲稿。", "estimated_seconds": 20}],
         handoff_notes={"seg-1": {"narration_text": "旧草稿。"}})
     assert calls == ["正式讲稿。"]

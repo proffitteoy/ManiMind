@@ -56,6 +56,34 @@ def write_output_key(
     return target
 
 
+def read_output_payload(
+    plan: ProjectPlan,
+    session_id: str,
+    key: str,
+) -> dict[str, Any] | None:
+    path = output_path_for_key(plan, session_id, key)
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return payload
+
+
+def require_output_payload(
+    plan: ProjectPlan,
+    session_id: str,
+    key: str,
+) -> dict[str, Any]:
+    payload = read_output_payload(plan, session_id, key)
+    if payload is None:
+        raise RuntimeError(f"missing_required_outputs:{key}")
+    return payload
+
+
 def read_project_output(plan: ProjectPlan, name: str) -> dict:
     path = output_path_for_key(plan, 'unused', f'{plan.project_id}.{name}')
     return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}

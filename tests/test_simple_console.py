@@ -18,7 +18,7 @@ def mount(plan, tmp_path, monkeypatch):
 
 
 def test_blocked_spoken_reader_shows_concrete_audit_without_starting_production(plan,monkeypatch):
-    monkeypatch.setattr('manimind.executor._prepare_spoken_narration',
+    monkeypatch.setattr('manimind.stages.audio.prepare_spoken_narration',
                         lambda *_:pytest.fail('opening feedback must not execute'))
     state=load_control(plan)
     state.update(status='blocked',action='audio',error='ValueError:spoken_reading_audit_blocked')

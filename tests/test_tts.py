@@ -133,7 +133,7 @@ def test_remote_speech_cache_version_regenerates_without_overwriting(
 @pytest.fixture
 def elevenlabs_response(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["offline-fixture", "{audio}", "{output}"]')
-    monkeypatch.setattr('manimind.executor._prepare_spoken_narration',lambda p,s,rows,cfg=None:[{**r,'spoken_text':r['narration']} for r in rows])
+    monkeypatch.setattr('manimind.stages.audio.prepare_spoken_narration',lambda p,s,rows,cfg=None:[{**r,'spoken_text':r['narration']} for r in rows])
     state = {"requests": [], "data": b"\0\0" * 240, "content_type": "audio/pcm"}
     monkeypatch.setenv("ELEVENLABS_API_KEY", "test-elevenlabs-key")
     monkeypatch.setenv("ELEVENLABS_VOICE_ID", "testNarrator")
@@ -195,14 +195,14 @@ def test_elevenlabs_rejects_non_audio_or_truncated_pcm(elevenlabs_response, tmp_
 
 def test_elevenlabs_failure_blocks_pre_visual_timing(elevenlabs_response, monkeypatch, tmp_path):
     from types import SimpleNamespace
-    from manimind.executor import _synthesize_and_build_timing
+    from manimind.stages.audio import synthesize_and_build_timing
 
     monkeypatch.setenv("MANIMIND_TTS_PROVIDER", "elevenlabs")
     monkeypatch.delenv("ELEVENLABS_API_KEY")
     plan = SimpleNamespace(project_id="demo", runtime_layout=SimpleNamespace(
         output_dir=str(tmp_path / "outputs"), project_context_dir=str(tmp_path / "context")))
     with pytest.raises(RuntimeError, match="remote_tts_failed"):
-        _synthesize_and_build_timing(plan=plan, session_id="test",
+        synthesize_and_build_timing(plan=plan, session_id="test",
             storyboard_outline=[{"segment_id": "seg-1", "narration_text": "hello"}],
             handoff_notes={}, cfg=None)
     assert not (tmp_path / "context" / "timing_manifest.json").exists()
@@ -279,7 +279,7 @@ def test_pocket_tts_reuses_cache_and_invalidates_changed_reference(pocket_runtim
 @pytest.mark.parametrize("mode,error", [("silent", "pocket_tts_audio_silent"), ("failed", "pocket_tts_generation_failed")])
 def test_pocket_tts_failure_cannot_become_timing(pocket_runtime, monkeypatch, tmp_path, mode, error):
     from types import SimpleNamespace
-    from manimind.executor import _synthesize_and_build_timing
+    from manimind.stages.audio import synthesize_and_build_timing
 
     pocket_runtime["mode"] = mode
     with pytest.raises(RuntimeError, match=error):
@@ -288,7 +288,7 @@ def test_pocket_tts_failure_cannot_become_timing(pocket_runtime, monkeypatch, tm
     plan = SimpleNamespace(project_id="demo", runtime_layout=SimpleNamespace(
         output_dir=str(tmp_path / "outputs"), project_context_dir=str(tmp_path / "context")))
     with pytest.raises(RuntimeError, match="pocket_tts_failed"):
-        _synthesize_and_build_timing(plan=plan, session_id="test",
+        synthesize_and_build_timing(plan=plan, session_id="test",
             storyboard_outline=[{"segment_id": "seg-1", "narration_text": "声音有结构。"}], handoff_notes={}, cfg=None)
     assert not (tmp_path / "context" / "timing_manifest.json").exists()
     assert not list(tmp_path.rglob("*.pending.wav"))

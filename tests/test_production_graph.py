@@ -176,7 +176,7 @@ def test_timing_command_refreshes_only_the_human_interrupt(plan,monkeypatch):
     prepare_audio(plan,monkeypatch)
     before=snapshot(plan)
     assert before.next==('human',) and before.interrupts
-    monkeypatch.setattr('manimind.executor._synthesize_and_build_timing',lambda **_:pytest.fail('no TTS at a human stop'))
+    monkeypatch.setattr('manimind.stages.audio.synthesize_and_build_timing',lambda **_:pytest.fail('no TTS at a human stop'))
     confirm_sentences(plan)
     after=snapshot(plan)
     assert after.next==('human',) and after.interrupts
@@ -434,6 +434,7 @@ def test_migration_is_idempotent_preserves_originals_and_never_sends(plan,monkey
     assert control.migration_preview(plan)['approvals'][0]['binding_matches']
     assert control.state_path(plan).read_bytes()==before and not original_db.exists()
     monkeypatch.setattr('manimind.executor.generate_json_for_role',lambda **_:pytest.fail('migration must not send'))
+    monkeypatch.setattr('manimind.stages.audio.generate_json_for_role',lambda **_:pytest.fail('migration must not send'))
     control.ensure_control(plan);first=snapshot(plan)
     control.ensure_control(plan);second=snapshot(plan)
     assert first.config==second.config
@@ -520,7 +521,7 @@ def test_migration_keeps_the_existing_reading_version_and_pending_full_listening
     instructions=spoken_reading_instructions()
     monkeypatch.setattr('manimind.prompt_system.spoken_reading_instructions',
                         lambda:(instructions[0]+'\nGraph owns progress.',instructions[1]))
-    monkeypatch.setattr('manimind.executor._synthesize_and_build_timing',lambda **_:pytest.fail('valid legacy take must remain'))
+    monkeypatch.setattr('manimind.stages.audio.synthesize_and_build_timing',lambda **_:pytest.fail('valid legacy take must remain'))
     control.ensure_control(plan)
     assert control.status(plan)['checkpoint']=='audio'
     assert not any(a['checkpoint']=='audio' for a in control.load_control(plan)['approvals'])

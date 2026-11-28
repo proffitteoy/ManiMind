@@ -17,7 +17,9 @@ from .context_assembly import PromptSectionCache
 from .execution_control import PROFILES, digest, ledger_summary, now, work_input_sha256, worker_limit
 from .models import PipelineStage, SegmentModality, TaskStatus
 from .production_assets import source_bindings as _sources, visual_bindings as _visual_bindings
-from .runtime_store import _write_json, load_execution_task_snapshot, persist_plan_snapshot
+from .runtime_store import _write_json, load_execution_task_snapshot, log_progress, persist_plan_snapshot
+from .stages import audio as audio_stage
+from .task_board import complete_task
 
 CHECKPOINTS = ('facts', 'script', 'audio', 'storyboard', 'batch', 'final')
 HUMAN_CHECKPOINTS = CHECKPOINTS[1:]
@@ -126,6 +128,8 @@ def _work_bindings(plan,action: str) -> dict:
     if action == 'audio':
         paths += [root/'src/manimind/executor.py',root/'src/manimind/tts.py',root/'src/manimind/audio_timeline.py',
                   root/'src/manimind/audio_quality.py',root/'configs/speech-pronunciation.json']
+        paths += [root/'src/manimind/stages/audio.py',root/'src/manimind/artifact_store.py',
+                  root/'src/manimind/runtime_store.py',root/'src/manimind/task_board.py']
         if os.environ.get('MANIMIND_TTS_PROVIDER')=='vibevoice':
             paths.append(root/'src/manimind/local_speech.py')
             for name in ('MANIMIND_LOCAL_TTS_MODEL_DIR','MANIMIND_LOCAL_ASR_MODEL_DIR'):
@@ -794,11 +798,11 @@ def _perform_stage(plan, state):
             ex.reaudit_preserved_script(plan,session_id,config())
             state['reaudit_script']=False
         elif state.get('rewrite_script') or not _existing_script(plan,session_id,None):
-            ex.run_plan_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache(),
-                              synthesize_audio=False,script_draft=state.get('script_draft'))
+            ex.run_script_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache(),
+                                script_draft=state.get('script_draft'))
         state['rewrite_script'] = False
         if next(t for t in plan.execution_tasks if t.id=='plan.research_brief').status!=TaskStatus.COMPLETED:
-            ex._complete_task(plan,session_id,'plan.research_brief','planner')
+            complete_task(plan,session_id,'plan.research_brief','planner')
         return _wait(plan,state,'script','audio')
     if action == 'audio':
         script = _read(plan,'narration.script')
@@ -818,9 +822,9 @@ def _perform_stage(plan, state):
         if reuse:
             timing=json.loads(timing_path.read_text(encoding='utf-8'))
             if not timing.get('audio_quality'):
-                timing=ex._analyze_complete_audio(plan,session_id,timing=timing)
+                timing=audio_stage.analyze_complete_audio(plan,session_id,timing=timing)
         else:
-            timing=ex._synthesize_and_build_timing(plan=plan,session_id=session_id,
+            timing=audio_stage.synthesize_and_build_timing(plan=plan,session_id=session_id,
                 storyboard_outline=script['script_outline'],handoff_notes={},cfg=None,
                 only_segments=state.get('targets') if state.get('redo_audio') else None)
         state['audio_master']=timing['complete_audio_path']
@@ -848,7 +852,7 @@ def _perform_stage(plan, state):
         state['redo_audio'] = False
         task = next(t for t in plan.execution_tasks if t.id=='plan.storyboard')
         if task.status != TaskStatus.COMPLETED:
-            ex._complete_task(plan,session_id,'plan.storyboard','coordinator')
+            complete_task(plan,session_id,'plan.storyboard','coordinator')
         from .production_assets import capture_versions
         capture_versions(plan,state)
         if any(a['checkpoint']=='audio' and a['binding']==checkpoint_binding(plan,'audio',control=state)
@@ -879,7 +883,7 @@ def _perform_stage(plan, state):
                 try:
                     _inputs(plan)
                 except (ValueError, FileNotFoundError) as exc:
-                    ex._log_progress(session_id,'captions','提前渲染暂缓，最终字幕门禁仍需通过：'+str(exc))
+                    log_progress(session_id,'captions','提前渲染暂缓，最终字幕门禁仍需通过：'+str(exc))
                 else:
                     caption_ready = True
             with ThreadPoolExecutor(max_workers=1) as pool:
@@ -1050,11 +1054,10 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
         if checkpoint=='storyboard' and not state.get('samples_verified'):
             raise ValueError('representative_samples_required')
         if checkpoint == 'facts':
-            from . import executor as ex
             load_execution_task_snapshot(plan)
             for task_id, owner in [('explore.references','explorer'),('summarize.research','lead')]:
                 if next(t for t in plan.execution_tasks if t.id==task_id).status!=TaskStatus.COMPLETED:
-                    ex._complete_task(plan,session_id,task_id,owner)
+                    complete_task(plan,session_id,task_id,owner)
         state['approvals'].append({'checkpoint':checkpoint,'binding':actual,'targets':state.get('targets',[]),
                                   'session_id':session_id,'approved_at':now(),
             'version_refs':{key:ref for key,ref in state.get('versions',{}).items()
@@ -1259,8 +1262,7 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
                        for name in ('timing_manifest.json','audio-timeline.json')}
             try:
                 if action=='realign':
-                    from .executor import _analyze_complete_audio
-                    timing=_analyze_complete_audio(plan,session_id)
+                    timing=audio_stage.analyze_complete_audio(plan,session_id)
                     build_timeline(plan,script,timing)
                 else:
                     if payload.get('ranges'):
