@@ -27,6 +27,31 @@ from manimind.runtime_store import (
 from manimind.workflow import build_project_plan
 
 
+@pytest.mark.parametrize('content', [None, '{invalid', '[]'])
+def test_optional_output_reader_keeps_missing_and_invalid_payloads_distinct_from_required(tmp_path, content):
+    from manimind.artifact_store import output_path_for_key, read_output_payload, require_output_payload
+
+    plan = _demo_plan(tmp_path)
+    key = plan.project_id + '.research.summary'
+    path = output_path_for_key(plan, 'read-contract', key)
+    if content is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding='utf-8')
+    assert read_output_payload(plan, 'read-contract', key) is None
+    with pytest.raises(RuntimeError, match='missing_required_outputs:' + key):
+        require_output_payload(plan, 'read-contract', key)
+
+
+def test_empty_object_is_a_present_output_for_both_readers(tmp_path):
+    from manimind.artifact_store import read_output_payload, require_output_payload, write_output_key
+
+    plan = _demo_plan(tmp_path)
+    key = plan.project_id + '.research.summary'
+    write_output_key(plan, 'read-contract', key, {})
+    assert read_output_payload(plan, 'read-contract', key) == {}
+    assert require_output_payload(plan, 'read-contract', key) == {}
+
+
 def test_artifact_and_runtime_json_use_the_same_serialized_bytes(tmp_path):
     from manimind.artifact_store import write_output_key
     from manimind.runtime_store import _write_json

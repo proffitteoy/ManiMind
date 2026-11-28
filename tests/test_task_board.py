@@ -1,5 +1,11 @@
 """执行任务状态机测试。"""
 
+import json
+from pathlib import Path
+
+import pytest
+
+from manimind.bootstrap import build_runtime_layout
 from manimind.models import SegmentModality, SegmentSpec, SourceBundle, TaskStatus
 from manimind.task_board import list_available_tasks, update_execution_task_status
 from manimind.workflow import build_project_plan
@@ -22,6 +28,30 @@ def _demo_plan():
             )
         ],
     )
+
+
+@pytest.mark.parametrize('has_outputs', [False, True])
+def test_complete_task_persists_the_actual_decision_and_requires_outputs(tmp_path, has_outputs):
+    from manimind.artifact_store import write_output_key
+    from manimind.task_board import complete_task
+
+    plan = _demo_plan()
+    plan.runtime_layout = build_runtime_layout(plan.project_id, root=tmp_path)
+    task = next(task for task in plan.execution_tasks if task.id == 'ingest.sources')
+    if has_outputs:
+        for key in task.required_outputs:
+            write_output_key(plan, 'completion', key, {'verified': True})
+        complete_task(plan, 'completion', task.id, 'lead')
+        assert task.status == TaskStatus.COMPLETED
+    else:
+        with pytest.raises(RuntimeError, match='task_update_failed:ingest.sources:missing_required_outputs:'):
+            complete_task(plan, 'completion', task.id, 'lead')
+        assert task.status == TaskStatus.PENDING
+    snapshot = Path(plan.runtime_layout.project_context_dir) / 'execution-tasks.json'
+    rows = json.loads(snapshot.read_text(encoding='utf-8'))['execution_tasks']
+    assert next(row['status'] for row in rows if row['id'] == task.id) == task.status.value
+    events = Path(plan.runtime_layout.session_context_root) / 'completion' / 'events.jsonl'
+    assert events.is_file()
 
 
 def test_only_unblocked_tasks_are_available() -> None:

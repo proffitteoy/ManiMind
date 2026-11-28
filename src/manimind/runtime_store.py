@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -16,6 +17,18 @@ from .models import EventType, PipelineStage, ProjectPlan
 from .runtime import apply_runtime_snapshot, derive_current_stage, load_project_runtime
 
 _LOG_WRITE_LOCK = Lock()
+
+
+def log_progress(session_id: str, step: str, message: str) -> None:
+    raw = os.environ.get("MANIMIND_PROGRESS_LOG", "1").strip().lower()
+    if raw in {"0", "false", "off", "no"}:
+        return
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    print(
+        f"[manimind][{stamp}][session={session_id}][{step}] {message}",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 def _utc_now() -> str:

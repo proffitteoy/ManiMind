@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
+from .artifact_store import has_output_key
 from .models import ExecutionTask, PipelineStage, ProjectPlan, TaskStatus
 
 
@@ -147,3 +148,31 @@ def update_execution_task_status(
         to_status=new_status.value,
         verification_nudge_needed=verification_nudge_needed,
     )
+
+
+def complete_task(
+    plan: ProjectPlan,
+    session_id: str,
+    task_id: str,
+    actor_role: str,
+) -> None:
+    from .runtime_store import persist_task_update
+
+    result = update_execution_task_status(
+        plan=plan,
+        task_id=task_id,
+        new_status=TaskStatus.COMPLETED,
+        actor_role=actor_role,
+        output_checker=lambda key: has_output_key(plan, session_id, key),
+    )
+    mutation = {
+        "success": result.success,
+        "task_id": result.task_id,
+        "from_status": result.from_status,
+        "to_status": result.to_status,
+        "reason": result.reason,
+        "verification_nudge_needed": result.verification_nudge_needed,
+    }
+    persist_task_update(plan=plan, session_id=session_id, mutation=mutation)
+    if not result.success:
+        raise RuntimeError(f"task_update_failed:{task_id}:{result.reason}")
