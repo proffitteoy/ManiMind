@@ -399,6 +399,9 @@ def _connect(root: Path) -> sqlite3.Connection:
       CREATE TABLE IF NOT EXISTS work_operations (
         work_id TEXT NOT NULL, slot TEXT NOT NULL, operation_id TEXT NOT NULL,
         PRIMARY KEY(work_id,slot,operation_id));
+      CREATE TABLE IF NOT EXISTS request_reconciliations (
+        attempt_id INTEGER NOT NULL, decision_id TEXT PRIMARY KEY, kind TEXT NOT NULL, record TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS reconciliation_attempt ON request_reconciliations(attempt_id,kind);
     ''')
     return db
 
@@ -670,7 +673,8 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             if price['currency'] != budget['currency']:
                 raise RequestBlocked('budget_currency_mismatch')
             rows = db.execute('SELECT status,cost,reservation,currency FROM attempts').fetchall()
-            if any(r['reservation'] is None or r['currency'] != budget['currency'] for r in rows):
+            if any((r['cost'] is None and r['reservation'] is None)
+                   or r['currency'] != budget['currency'] for r in rows):
                 raise RequestBlocked('budget_has_unpriced_history')
             committed = sum(r['cost'] if r['cost'] is not None else (r['reservation'] or 0) for r in rows)
             if committed + reserve > budget['amount'] + 1e-12:
@@ -686,13 +690,20 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             _write_json(prepared_request, {'operation_id': operation, 'request_hash': request_hash,
                         'route': route, 'endpoint': redact_log(endpoint),
                         'payload': json.loads(redact_log(encoded))})
+        attempt_info = {'request_hash': request_hash, 'route': route, 'endpoint': redact_log(endpoint),
+                        'model': model, 'price': price,
+                        'wire_api': 'chat_completions' if 'messages' in payload else
+                                    'responses' if 'input' in payload else None}
+        if prepared_request is not None:
+            attempt_info.update(prepared_request_path=str(prepared_request),
+                                prepared_request_sha256=hashlib.sha256(prepared_request.read_bytes()).hexdigest())
         stamp = now()
         # Legacy schema requires an integer; zero means no output reservation.
         # Metadata retains None, and an unbounded monetary reservation is None.
         attempt_id = db.execute('''INSERT INTO attempts(operation_id,request_hash,session_id,status,reservation,
-          reserved_input,reserved_output,currency,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)''',
+          reserved_input,reserved_output,currency,metadata,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
           (operation, request_hash, scope['session_id'], 'sent', reserve, input_bound, limits['output_tokens'] or 0,
-           (price or {}).get('currency'), stamp, stamp)).lastrowid
+           (price or {}).get('currency'), json.dumps(attempt_info), stamp, stamp)).lastrowid
         db.execute('UPDATE operations SET sends=sends+1 WHERE id=?', (operation,))
         db.commit()
         try:
@@ -702,7 +713,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             # an answer. Other failures remain ambiguous across process death.
             rejected = getattr(exc, 'rejected', False)
             status = 'rejected' if rejected else 'unknown'
-            meta = {'attempt_id': attempt_id, 'operation_id': operation, 'error_type':type(exc).__name__,
+            meta = {**attempt_info, 'attempt_id': attempt_id, 'operation_id': operation, 'error_type':type(exc).__name__,
                     'error_sha256':digest(str(exc)),
                     'status': status, 'cache_hit': False, 'sends': count + 1}
             exc.metadata = meta
@@ -713,15 +724,12 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
         raw_usage = response_usage(response) if response_usage else response.get('usage')
         usage = normalize_usage(raw_usage)
         cost = _cost(usage, price)
-        meta = {'attempt_id': attempt_id, 'operation_id': operation, 'cache_hit': False,
+        meta = {**attempt_info, 'attempt_id': attempt_id, 'operation_id': operation, 'cache_hit': False,
                 'sends': count + 1, 'new_sends': 1, 'usage': usage,
                 'cost': cost, 'currency': (price or {}).get('currency'),
                 'request_id': response.get('_request_id') or response.get('id'),
                 'model': response.get('model') or model, 'input_bytes': text_bytes,
                 'image_count': image_count, 'reserved_output': limits['output_tokens']}
-        if prepared_request is not None:
-            meta.update(prepared_request_path=str(prepared_request),
-                        prepared_request_sha256=hashlib.sha256(prepared_request.read_bytes()).hexdigest())
         from .runtime_store import _write_json
         cache_root=scope['root'].parent.parent/'cache/request-responses'/digest(str(scope['root'].resolve()))[:16]
         cache_path=cache_root/f'{attempt_id}-{digest([operation,request_hash])}.json'
@@ -809,3 +817,192 @@ def ledger_summary(root: Path) -> dict:
     return {**legacy,'sends': len(rows), 'known_cost': known, 'reserved_unknown': reserved,
             'unknown_cost_attempts': sum(r['cost'] is None for r in rows), 'token_usage': tokens,
             'unresolved_sends': sum(r['status'] in {'sent', 'unknown'} for r in rows)}
+
+
+def pending_requests(plan, *, costs=False) -> list[dict]:
+    """Read unresolved attempts without creating or migrating a ledger."""
+    path = Path(plan.runtime_layout.project_context_dir) / 'request-ledger.sqlite3'
+    if not path.is_file():
+        return []
+    db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+    db.row_factory = sqlite3.Row
+    try:
+        condition = "a.status IN ('sent','unknown')"
+        if costs:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_reconciliations'").fetchone():
+                return []
+            condition = """a.cost IS NULL AND a.status NOT IN ('sent','unknown') AND EXISTS
+                (SELECT 1 FROM request_reconciliations r WHERE r.attempt_id=a.id AND r.kind='execution')"""
+        rows = db.execute("""SELECT a.*, o.identity FROM attempts a JOIN operations o
+            ON o.id=a.operation_id WHERE """ + condition + ' ORDER BY a.id').fetchall()
+        result = []
+        for row in rows:
+            meta = json.loads(row['metadata'] or '{}')
+            result.append({'attempt_id': row['id'], 'operation_id': row['operation_id'],
+                           'request_hash': row['request_hash'], 'status': row['status'],
+                           'identity': json.loads(row['identity']), 'session_id': row['session_id'],
+                           'model': meta.get('model'), 'route': meta.get('route'),
+                           'kind': 'cost' if costs else 'execution', 'currency': row['currency'],
+                           'created_at': row['created_at']})
+        return result
+    finally:
+        db.close()
+
+
+def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_hash,
+                      resolution, evidence, response=None, accept_duplicate_cost=False, settlement=None):
+    """Apply one explicit operator decision. Caller must hold the project lock.
+
+    No request is sent, no approval is granted, and old sends/costs are retained.
+    Execution decisions are immutable; cost-only evidence can be appended later.
+    """
+    if type(attempt_id) is not int or attempt_id < 1:
+        raise ValueError('reconciliation_attempt_required')
+    if not isinstance(resolution, str) or resolution not in {'response_received', 'not_executed', 'retry_authorized', 'settle_cost'}:
+        raise ValueError('reconciliation_resolution_invalid')
+    if any(not isinstance(value, str) or len(value) != 64 or any(c not in '0123456789abcdef' for c in value)
+           for value in (operation_id, request_hash)):
+        raise ValueError('reconciliation_attempt_binding_mismatch')
+    if not isinstance(evidence, str) or not evidence.strip():
+        raise ValueError('reconciliation_evidence_required')
+    if resolution == 'retry_authorized' and accept_duplicate_cost is not True:
+        raise ValueError('reconciliation_duplicate_cost_confirmation_required')
+    if resolution != 'response_received' and response is not None:
+        raise ValueError('reconciliation_unexpected_response')
+    if resolution == 'settle_cost' and settlement is None:
+        raise ValueError('reconciliation_settlement_required')
+    if resolution == 'response_received':
+        from .llm_client import _agent_tool_calls, _extract_text_from_responses, LLMRequestError
+        if not isinstance(response, dict) or response.get('error'):
+            raise ValueError('reconciliation_provider_response_required')
+        response = {key: value for key, value in response.items() if key != '_control'}
+        try:
+            json.dumps(response, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError('reconciliation_provider_response_invalid') from exc
+        if response.get('usage') is not None and not isinstance(response['usage'], dict):
+            raise ValueError('reconciliation_provider_usage_invalid')
+        if isinstance(response.get('choices'), list) and response['choices']:
+            wire = 'chat_completions'
+            if not isinstance(response['choices'][0], dict):
+                raise ValueError('reconciliation_provider_response_invalid')
+            message = response['choices'][0].get('message', {})
+            if not isinstance(message, dict) or message.get('content') is not None and not isinstance(message['content'], str):
+                raise ValueError('reconciliation_provider_response_invalid')
+            text, calls = message.get('content'), message.get('tool_calls') or []
+        elif isinstance(response.get('output'), list) and (response['output'] or response_truncated(response)):
+            wire = 'responses'
+            if any(not isinstance(item, dict) for item in response['output']):
+                raise ValueError('reconciliation_provider_response_invalid')
+            try:
+                text = _extract_text_from_responses(response)
+            except (TypeError, KeyError, AttributeError) as exc:
+                raise ValueError('reconciliation_provider_response_invalid') from exc
+            calls = [item for item in response['output'] if item.get('type') == 'function_call']
+        else:
+            raise ValueError('reconciliation_provider_response_invalid')
+        try:
+            valid, invalid = _agent_tool_calls(calls)
+        except LLMRequestError as exc:
+            raise ValueError('reconciliation_provider_response_invalid') from exc
+        if not text and not valid and not invalid and not response_truncated(response):
+            raise ValueError('reconciliation_provider_response_invalid')
+    if settlement is not None:
+        if (not isinstance(settlement, dict) or set(settlement) != {'cost', 'currency'}
+                or type(settlement['cost']) not in {int, float} or not math.isfinite(settlement['cost'])
+                or settlement['cost'] < 0 or not isinstance(settlement['currency'], str)
+                or not settlement['currency'].strip()):
+            raise ValueError('reconciliation_settlement_invalid')
+    decision = {'attempt_id': attempt_id, 'operation_id': operation_id, 'request_hash': request_hash,
+                'resolution': resolution, 'evidence': redact_log(evidence.strip()),
+                'response_sha256': digest(response) if response is not None else None,
+                'accept_duplicate_cost': accept_duplicate_cost is True, 'settlement': settlement}
+    decision_id = digest(decision)
+    root = Path(plan.runtime_layout.project_context_dir)
+    # A typo or invalid receipt must not silently create a new project ledger.
+    if not (root / 'request-ledger.sqlite3').is_file():
+        raise ValueError('reconciliation_attempt_not_found')
+    db = _connect(root)
+    try:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT * FROM attempts WHERE id=?', (attempt_id,)).fetchone()
+        if row is None or row['operation_id'] != operation_id or row['request_hash'] != request_hash:
+            raise ValueError('reconciliation_attempt_binding_mismatch')
+        prior = db.execute('SELECT * FROM request_reconciliations WHERE decision_id=?', (decision_id,)).fetchone()
+        if prior:
+            saved = json.loads(prior['record'])
+            reference = saved['reference']
+            path = Path(reference['path']).resolve()
+            if (not path.is_relative_to(Path(plan.runtime_layout.session_context_root).resolve())
+                    or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != reference['sha256']):
+                raise ValueError('reconciliation_evidence_changed')
+            return saved
+        if resolution != 'settle_cost':
+            if db.execute("SELECT 1 FROM request_reconciliations WHERE attempt_id=? AND kind='execution'", (attempt_id,)).fetchone():
+                raise ValueError('reconciliation_decision_already_recorded')
+            if row['status'] not in {'sent', 'unknown'}:
+                raise ValueError('reconciliation_attempt_not_pending')
+        meta = json.loads(row['metadata'] or '{}')
+        cost, currency, usage, pointer = row['cost'], row['currency'], row['usage'], row['response']
+        if settlement is not None and currency is not None and currency != settlement['currency']:
+            raise ValueError('reconciliation_currency_mismatch')
+        if response is not None:
+            if meta.get('wire_api') and meta['wire_api'] != wire:
+                raise ValueError('reconciliation_wire_api_mismatch')
+            if response.get('usage') is not None:
+                try:
+                    normalized = normalize_usage(response['usage'])
+                except (TypeError, AttributeError) as exc:
+                    raise ValueError('reconciliation_provider_usage_invalid') from exc
+                if normalized['valid']:
+                    usage = json.dumps(normalized)
+                    computed_cost = _cost(normalized, meta.get('price'))
+                    if computed_cost is not None and cost is None:
+                        cost = computed_cost
+            normalized = json.loads(usage) if usage else normalize_usage(None)
+            cache = root.parent.parent / 'cache/request-responses' / digest(str(root.resolve()))[:16]
+            cache_path = cache / f'{attempt_id}-{digest([operation_id, request_hash])}.json'
+            from .runtime_store import _write_json
+            if cache_path.exists() and json.loads(cache_path.read_text(encoding='utf-8')) != response:
+                raise ValueError('reconciliation_response_cache_changed')
+            if not cache_path.exists():
+                _write_json(cache_path, response)
+            pointer = json.dumps({'cache_path': str(cache_path),
+                                  'sha256': hashlib.sha256(cache_path.read_bytes()).hexdigest()})
+            result_status = 'truncated' if response_truncated(response) else 'succeeded'
+            meta.update(usage=normalized, request_id=response.get('_request_id') or response.get('id'),
+                        truncated=response_truncated(response))
+        else:
+            result_status = row['status'] if resolution == 'settle_cost' else resolution
+        if settlement is not None:
+            cost, currency = settlement['cost'], settlement['currency']
+        from .bootstrap import sanitize_identifier
+        from .runtime_store import _write_json
+        record = {**decision, 'decision_id': decision_id, 'original_status': row['status'],
+                  'result_status': result_status, 'session_id': sanitize_identifier(session_id),
+                  'previous_cost': row['cost'], 'previous_currency': row['currency'], 'result_cost': cost,
+                  'actor': 'operator', 'at': now()}
+        path = Path(plan.runtime_layout.session_context_root) / sanitize_identifier(session_id) / \
+               'request-reconciliations' / f'{attempt_id}-{decision_id}.json'
+        if path.exists():
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            if any(saved.get(key) != value for key, value in record.items() if key != 'at'):
+                raise ValueError('reconciliation_evidence_changed')
+            record = saved
+        else:
+            _write_json(path, record)
+        reference = {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+        meta['cost_reconciliation' if resolution == 'settle_cost' else 'reconciliation'] = reference
+        meta.update(result_unknown=meta.get('result_unknown', row['status'] in {'sent', 'unknown'})
+                    if resolution == 'settle_cost' else resolution == 'retry_authorized', status=result_status,
+                    attempt_id=attempt_id, operation_id=operation_id, cache_hit=False,
+                    new_sends=0, cost=cost, currency=currency)
+        db.execute('UPDATE attempts SET status=?,response=?,usage=?,cost=?,currency=?,metadata=?,updated_at=? WHERE id=?',
+                   (result_status, pointer, usage, cost, currency, json.dumps(meta), now(), attempt_id))
+        db.execute('INSERT INTO request_reconciliations VALUES (?,?,?,?)',
+                   (attempt_id, decision_id, 'cost' if resolution == 'settle_cost' else 'execution',
+                    json.dumps({**record, 'reference': reference}, ensure_ascii=False)))
+        db.commit()
+        return {**record, 'reference': reference}
+    finally:
+        db.close()

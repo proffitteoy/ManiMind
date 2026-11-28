@@ -1,0 +1,265 @@
+"""Actual frame bytes, controlled wire messages, and durable image-tool recovery."""
+import base64
+from dataclasses import replace
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from test_agent_harness import worker, plan, sha
+from test_execution_control import config, Response
+from manimind import agent_harness as harness
+from manimind.execution_control import ledger_summary, request_task
+from manimind.llm_client import LLMRuntimeConfig
+
+
+PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=')
+PNG_SHA = hashlib.sha256(PNG).hexdigest()
+
+
+def run(worker, *, wire='chat_completions', supports_images=True, validate=None, limit=None):
+    route = replace(config().worker, wire_api=wire, supports_images=supports_images)
+    cfg = LLMRuntimeConfig(route, route, route)
+    with request_task(worker['plan'], 'origin', task_id='render.s2.manim', stage='dispatch', profile='manim',
+                      target='s2', dependencies='frame-input', recipe='render'):
+        return harness.run_worker_agent(cfg=cfg, role_id='manim_worker', instructions='frame rules', prompt='frame task',
+            validate=validate or renderer(worker), validation=lambda: dict(worker['checked']),
+            artifacts=worker['artifacts'], repairable=(ValueError,), max_repair_rounds=limit)
+
+
+def renderer(worker, *, reject_bad=False, frame_bytes=PNG):
+    def render(text):
+        worker['renders'].append(text)
+        worker['source'].write_text(text, encoding='utf-8')
+        worker['media'].write_bytes(('video:' + text).encode())
+        worker['frame'].write_bytes(frame_bytes)
+        blocked = reject_bad and text == 'bad'
+        quality = {'status': 'block' if blocked else 'pass', 'report_path': str(worker['report']),
+                   'issues': [{'reason': 'fixture_layout'}] if blocked else [],
+                   'samples': [{'path': str(worker['frame']), 'time_seconds': .25,
+                                'frame_sha256': hashlib.sha256(frame_bytes).hexdigest()}],
+                   'video_sha256': hashlib.sha256(worker['media'].read_bytes()).hexdigest()}
+        worker['report'].write_text(json.dumps(quality), encoding='utf-8')
+        if blocked:
+            error = ValueError('fixture_visual_quality_failed')
+            error.quality_diagnostic = {'stage': 'visual_quality', 'report_path': str(worker['report']),
+                'report_sha256': hashlib.sha256(worker['report'].read_bytes()).hexdigest(),
+                'video_path': str(worker['media']), 'video_sha256': quality['video_sha256'],
+                'issues': [{'frame_path': str(worker['frame']), 'frame_sha256': PNG_SHA}]}
+            raise error
+        worker['checked'].update(attempts=len(worker['renders']), quality=quality)
+    return render
+
+
+def install_wire(monkeypatch, wire, calls, *, before_reply=None):
+    captured = []
+
+    def send(req, timeout):
+        captured.append(json.loads(req.data))
+        index = len(captured) - 1
+        if before_reply:
+            before_reply(index)
+        assert index < len(calls), 'unexpected extra model send'
+        batch = calls[index] if isinstance(calls[index], list) else [calls[index]]
+        if wire == 'responses':
+            return Response({'id': f'response-{index}', 'output': [{'type': 'function_call', 'id': f'fc-{index}-{part}',
+                'call_id': f'call-{index}-{part}', 'name': name, 'arguments': json.dumps(args)}
+                for part, (name, args) in enumerate(batch)]})
+        return Response({'id': f'response-{index}', 'choices': [{'message': {'content': '', 'tool_calls': [
+            {'id': f'call-{index}-{part}', 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(args)}}
+            for part, (name, args) in enumerate(batch)]}}]})
+
+    monkeypatch.setattr('manimind.llm_client.request.urlopen', send)
+    return captured
+
+
+def read_frame(worker, text='good', *, path=None, digest=PNG_SHA):
+    return ('read_frame', {'source_sha256': sha(text), 'path': str(path or worker['frame']), 'expected_sha256': digest})
+
+
+def initial(text='good'):
+    return [('write_source', {'content': text}), ('render_candidate', {'source_sha256': sha(text)})]
+
+
+def images_in(payload, wire):
+    return [block for row in payload['input' if wire == 'responses' else 'messages'] if row.get('role') == 'user'
+            and isinstance(row.get('content'), list) for block in row['content']
+            if block.get('type') in {'image_url', 'input_image'}]
+
+
+@pytest.mark.parametrize('wire', ['chat_completions', 'responses'])
+def test_failed_qa_frame_reaches_model_before_local_repair(worker, monkeypatch, wire):
+    calls = [*initial('bad'), ('inspect_candidate', {'source_sha256': sha('bad')}), read_frame(worker, 'bad'),
+        ('patch_source', {'expected_sha256': sha('bad'), 'old': 'bad', 'new': 'good'}),
+        ('render_candidate', {'source_sha256': sha('good')}), ('submit_candidate', {'source_sha256': sha('good')})]
+    captured = install_wire(monkeypatch, wire, calls)
+    text, meta = run(worker, wire=wire, validate=renderer(worker, reject_bad=True))
+    assert text == 'good' and worker['renders'] == ['bad', 'good'] and meta['correction_rounds'] == 1
+    image = images_in(captured[4], wire)[0]
+    url = image['image_url'] if wire == 'responses' else image['image_url']['url']
+    assert base64.b64decode(url.split(',', 1)[1]) == PNG
+    assert ledger_summary(Path(worker['plan'].runtime_layout.project_context_dir))['sends'] == len(calls)
+    history = json.dumps(captured[4], ensure_ascii=False)
+    assert 'fixture_layout' in history and 'frame_sha256' in history
+    assert (Path(meta['agent_work_dir']) / 'frame-evidence.json').is_file()
+
+
+@pytest.mark.parametrize('supports_images', [False, True])
+def test_frame_tool_is_only_exposed_to_image_routes(worker, monkeypatch, supports_images):
+    captured = install_wire(monkeypatch, 'chat_completions', [*initial(),
+        ('submit_candidate', {'source_sha256': sha('good')})])
+    run(worker, supports_images=supports_images)
+    names = {entry['function']['name'] for entry in captured[0]['tools']}
+    assert ('read_frame' in names) is supports_images
+    assert not any(images_in(payload, 'chat_completions') for payload in captured)
+
+
+@pytest.mark.parametrize('wire', ['chat_completions', 'responses'])
+def test_frame_images_obey_explicit_request_image_policy(worker, monkeypatch, wire):
+    from manimind.execution_control import RequestBlocked
+    from manimind.runtime_store import _write_json
+
+    _write_json(Path(worker['plan'].runtime_layout.project_context_dir) / 'execution-policy.json',
+                {'profiles': {'manim': {'images': 0}}})
+    captured = install_wire(monkeypatch, wire, [*initial(), read_frame(worker)])
+    with pytest.raises(RequestBlocked, match='request_resource_limit'):
+        run(worker, wire=wire)
+    assert len(captured) == 3
+    assert ledger_summary(Path(worker['plan'].runtime_layout.project_context_dir))['sends'] == 3
+
+
+@pytest.mark.parametrize('case,expected', [
+    ('outside', 'frame_path_not_allowed'), ('unregistered', 'frame_not_registered'),
+    ('frame_changed', 'frame_content_changed'), ('report_changed', 'candidate_frame_evidence_changed:report'),
+    ('video_changed', 'candidate_frame_evidence_changed:video'), ('not_png', 'frame_not_png'),
+    ('corrupt_png', 'frame_not_png'),
+])
+def test_frame_tool_rejects_unbound_or_changed_evidence(worker, monkeypatch, tmp_path, case, expected):
+    requested = worker['frame']
+    if case in {'outside', 'unregistered'}:
+        requested = (tmp_path if case == 'outside' else worker['frame'].parent) / 'unregistered.png'
+        requested.write_bytes(PNG)
+    data = b'not a PNG' if case == 'not_png' else PNG[:-15] + b'corrupt' + PNG[-8:] if case == 'corrupt_png' else PNG
+    digest = hashlib.sha256(data).hexdigest()
+
+    def mutate(index):
+        if index == 2:
+            for kind, path in [('frame_changed', worker['frame']), ('report_changed', worker['report']),
+                               ('video_changed', worker['media'])]:
+                if case == kind:
+                    path.write_bytes(b'changed after QA')
+
+    captured = install_wire(monkeypatch, 'chat_completions', [*initial(), read_frame(worker, path=requested, digest=digest)],
+                            before_reply=mutate)
+    with pytest.raises(harness.CandidateRejected, match=expected):
+        run(worker, validate=renderer(worker, frame_bytes=data), limit=0)
+    assert len(captured) == 3
+
+
+def test_old_candidate_frame_cannot_be_read_after_patch(worker, monkeypatch):
+    captured = install_wire(monkeypatch, 'chat_completions', [*initial(),
+        ('patch_source', {'expected_sha256': sha('good'), 'old': 'good', 'new': 'changed'}),
+        read_frame(worker, 'changed')])
+    with pytest.raises(harness.CandidateRejected, match='candidate_frame_evidence_stale'):
+        run(worker, limit=0)
+    assert len(captured) == 4
+
+
+@pytest.mark.parametrize('wire', ['chat_completions', 'responses'])
+def test_frame_read_can_share_a_read_only_batch(worker, monkeypatch, wire):
+    captured = install_wire(monkeypatch, wire, [*initial(), [read_frame(worker), ('read_source', {})],
+        ('submit_candidate', {'source_sha256': sha('good')})])
+    run(worker, wire=wire)
+    assert len(images_in(captured[3], wire)) == 1
+    rows = captured[3]['input' if wire == 'responses' else 'messages']
+    assert len([row for row in rows if row.get('type') == 'function_call_output' or row.get('role') == 'tool']) == 4
+
+
+def test_historical_frame_receipt_survives_a_later_patch_in_the_same_batch(worker, monkeypatch):
+    write = harness._write_json
+    crashed = []
+
+    def write_then_interrupt(path, value):
+        write(path, value)
+        if (not crashed and Path(path).parent.name == 'tools' and value.get('status') == 'completed'
+                and value.get('call', {}).get('name') == 'patch_source'):
+            crashed.append(path)
+            raise RuntimeError('fixture exit after patch receipt')
+
+    monkeypatch.setattr(harness, '_write_json', write_then_interrupt)
+    install_wire(monkeypatch, 'chat_completions', [*initial(), [read_frame(worker),
+        ('patch_source', {'expected_sha256': sha('good'), 'old': 'good', 'new': 'changed'})]])
+    with pytest.raises(RuntimeError, match='fixture exit after patch receipt'):
+        run(worker)
+    monkeypatch.setattr(harness, '_write_json', write)
+    captured = install_wire(monkeypatch, 'chat_completions', [
+        ('render_candidate', {'source_sha256': sha('changed')}),
+        ('submit_candidate', {'source_sha256': sha('changed')})])
+    text, meta = run(worker)
+    assert text == 'changed' and meta['correction_rounds'] == 0
+    assert worker['renders'] == ['good', 'changed'] and len(captured) == 2
+    assert base64.b64decode(images_in(captured[0], 'chat_completions')[0]['image_url']['url'].split(',', 1)[1]) == PNG
+    outputs = {row.get('name'): row['content'] for row in captured[0]['messages'] if row.get('role') == 'tool'}
+    assert json.loads(outputs['read_frame'])['source_sha256'] == sha('good')
+    assert json.loads(outputs['patch_source'])['source_sha256'] == sha('changed')
+
+
+def test_validation_recovery_reconstructs_frame_registry_without_rerender(worker, monkeypatch):
+    write = harness._write_json
+    crashed = []
+
+    def write_then_interrupt(path, value):
+        write(path, value)
+        if not crashed and Path(path).name == 'validation.json':
+            crashed.append(path)
+            raise RuntimeError('fixture exit after validation')
+
+    monkeypatch.setattr(harness, '_write_json', write_then_interrupt)
+    install_wire(monkeypatch, 'chat_completions', initial())
+    with pytest.raises(RuntimeError, match='fixture exit after validation'):
+        run(worker)
+    assert not (Path(crashed[0]).parent / 'frame-evidence.json').exists()
+    monkeypatch.setattr(harness, '_write_json', write)
+    captured = install_wire(monkeypatch, 'chat_completions', [read_frame(worker),
+        ('submit_candidate', {'source_sha256': sha('good')})])
+    text, _ = run(worker)
+    assert text == 'good' and len(captured) == 2 and images_in(captured[1], 'chat_completions')
+    assert worker['renders'] == ['good']
+
+
+@pytest.mark.parametrize('tamper', [None, 'frame', 'receipt'])
+def test_completed_image_receipt_reuses_verified_historical_bytes_on_restart(worker, monkeypatch, tamper):
+    write = harness._write_json
+    crashed = []
+
+    def write_then_interrupt(path, value):
+        write(path, value)
+        if (not crashed and Path(path).parent.name == 'tools' and value.get('status') == 'completed'
+                and value.get('call', {}).get('name') == 'read_frame'):
+            crashed.append(path)
+            raise RuntimeError('fixture exit after image receipt')
+
+    monkeypatch.setattr(harness, '_write_json', write_then_interrupt)
+    install_wire(monkeypatch, 'chat_completions', [*initial(), read_frame(worker)])
+    with pytest.raises(RuntimeError, match='fixture exit after image receipt'):
+        run(worker)
+    monkeypatch.setattr(harness, '_write_json', write)
+    if tamper == 'frame':
+        worker['frame'].write_bytes(b'changed after image receipt')
+    elif tamper == 'receipt':
+        value = json.loads(Path(crashed[0]).read_text(encoding='utf-8'))
+        value['message']['content'][1]['image_url']['url'] = 'data:image/png;base64,unbound'
+        write(crashed[0], value)
+    calls = ([('render_candidate', {'source_sha256': sha('good')})] if tamper == 'frame' else [])
+    captured = install_wire(monkeypatch, 'chat_completions', [*calls, ('submit_candidate', {'source_sha256': sha('good')})])
+    if tamper == 'receipt':
+        from manimind.execution_control import RequestBlocked
+        with pytest.raises(RequestBlocked, match='tool_receipt_binding_changed'):
+            run(worker)
+        assert captured == []
+    else:
+        text, _ = run(worker)
+        assert text == 'good' and len(captured) == (2 if tamper == 'frame' else 1)
+        assert images_in(captured[0], 'chat_completions')
+        assert worker['renders'] == (['good', 'good'] if tamper == 'frame' else ['good'])

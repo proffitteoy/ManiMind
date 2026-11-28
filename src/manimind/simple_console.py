@@ -439,6 +439,12 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     print('模型服务未返回完整回答；输入继续可重新请求，历史用量保留。')
             if 'realign' in current.get('available_actions',[]):
                 print('也可输入“重新对齐”或“更新时间 <JSON路径>”，保留录音批准。')
+            if 'reconcile_request' in current.get('available_actions', []):
+                print('有请求结果尚未确认，继续不会自动重发。请核对供应商记录，再输入“请求对账 <JSON路径>”。')
+                for pending in current['pending_requests']:
+                    print(f"待对账请求 {pending['attempt_id']}：operation_id={pending['operation_id']} request_hash={pending['request_hash']}")
+                for pending in current.get('unsettled_requests', []):
+                    print(f"待登记账单 {pending['attempt_id']}：operation_id={pending['operation_id']} request_hash={pending['request_hash']}；使用 settle_cost 追加费用依据。")
             answer = read('继续 / 退出 / 修改意见 > ').strip()
             if answer.lower() in EXIT:
                 print('已停在这里。下次运行同一条启动命令即可恢复。')
@@ -446,6 +452,14 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
             if not answer:
                 continue
             try:
+                if answer.startswith('请求对账 '):
+                    from .production_control import command as submit
+                    path = Path(answer.removeprefix('请求对账 ').strip().strip(chr(34)))
+                    submit(plan, action='reconcile_request', checkpoint_id=current['checkpoint_id'],
+                           target_version=current['target_version'], session_id=session_id,
+                           **json.loads(path.read_text(encoding='utf-8-sig')))
+                    print('对账决定已保存；没有发送新请求或批准制作。输入继续后再恢复。')
+                    continue
                 if answer=='重新对齐':
                     run_part(plan,manifest,session_id,'production-realign')
                     continue

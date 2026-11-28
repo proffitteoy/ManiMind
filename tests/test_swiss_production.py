@@ -154,7 +154,7 @@ def test_missing_fourth_key_frame_blocks_even_with_pass_status(tmp_path,monkeypa
 @pytest.mark.skipif(os.environ.get('MANIMIND_RUN_RENDER_SMOKE')!='1',reason='explicit real Chrome/FFmpeg/OCR smoke')
 @pytest.mark.parametrize('multiple',[False,True])
 def test_real_swiss_worker_render(tmp_path,monkeypatch,multiple):
-    from test_worker_adapters import _plan,_task,_shared_context
+    from test_worker_adapters import _plan,_task,_shared_context,_install_worker_model
     from manimind.worker_adapters import HtmlWorkerAdapter
     root=Path(os.environ.get('MANIMIND_SMOKE_ROOT',str(tmp_path)))/('multiple' if multiple else 'single')
     plan=_plan(root)
@@ -163,9 +163,7 @@ def test_real_swiss_worker_render(tmp_path,monkeypatch,multiple):
         row=context['storyboard_outline'][0];row['duration_seconds']=30
         first=context['swiss_shots'][0];first['end_seconds']=15
         context['swiss_shots'].append({**first,'shot_id':'seg-1-2','start_seconds':15,'end_seconds':30})
-    from test_execution_control import config
-    monkeypatch.setattr('manimind.worker_adapters.load_llm_runtime_config',config)
-    monkeypatch.setattr('manimind.llm_client._call_role_route',lambda **_:(json.dumps(swiss_slots()),{'model':'deterministic-smoke'}))
+    _install_worker_model(monkeypatch,json.dumps(swiss_slots()))
     result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
         session_id='swiss-browser-smoke',shared_context=context)
     require_swiss_evidence({'worker_role':'html_worker','metadata':result.metadata,'artifact_files':result.artifact_files})

@@ -129,7 +129,7 @@
       "y": 40,
       "width": 320,
       "height": 230,
-      "text": "# 角色与工作循环\n\nlead / explorer / planner / coordinator\nHTML / SVG / Manim：agent_harness\nLangChain create_agent → 受限候选工具\n读写 / 局部修改 / 检查 / 渲染 / 提交\n提交后仍须独立 reviewer 与人工确认",
+      "text": "# 角色与工作循环\n\nlead / explorer / planner / coordinator\nHTML / SVG / Manim：agent_harness\nLangChain create_agent → 受限候选工具\n读写 / 修改 / 检查 / 渲染 / 提交\n图像路由可读取 SHA 绑定的 QA 帧\n提交后仍须独立 reviewer 与人工确认",
       "color": "2"
     },
     {
@@ -198,7 +198,7 @@
       "y": -320,
       "width": 360,
       "height": 220,
-      "text": "# Session Runtime\n\n原会话 agent-work/<slot_id>/<work_id>/\n消息 SQLite / 候选 / 工具回执 / 请求正文\n源码、媒体、QA、帧 SHA 绑定\n槽位冻结返工起始源码 initial-source.json\n完整 ASR / 独立审核证据\n项目只保存引用，worker.progress 只投影摘要"
+      "text": "# Session Runtime\n\n原会话 agent-work/<slot_id>/<work_id>/\n消息 SQLite / 候选 / 工具回执 / 请求正文\nframe-evidence.json 登记当前 QA 帧\n槽位冻结返工起始源码 initial-source.json\nrequest-reconciliations 保存对账依据原件\n项目保存 SHA 引用，进度重建保留时间字段"
     },
     {
       "id": "node-outputs",
@@ -278,7 +278,7 @@
       "width": 800,
       "height": 240,
       "color": "1",
-      "text": "# execution_control.py + llm_client.py\n\nControlledChatModel → 原 HTTP 请求账本\nChat Completions / Responses 完整工具与推理续接\n无隐藏重试 / 默认无输出 token 上限\n回执绑定 AI 轮次、工具调用与参数\n未知结果阻断，完成结果按源码/媒体/QA SHA 复用\nLangChain 1.5.2 / core 1.8.5 / Graph 1.2.24 / SQLite 3.1.3"
+      "text": "# execution_control.py + llm_client.py\n\nControlledChatModel → 原 HTTP 请求账本\n两协议保留推理续接；工具结果齐全后发送图片\n未知结果阻断；人工对账认领响应或明确处置\n执行决定不可变，账单可独立追加，原费用保留\n回执绑定 AI 轮次、参数与实际图片观察\nLangChain 1.5.2 / core 1.8.5 / Graph 1.2.24 / SQLite 3.1.3"
     }
   ],
   "edges": [
