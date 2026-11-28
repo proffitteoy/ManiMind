@@ -139,7 +139,7 @@
       "y": -340,
       "width": 340,
       "height": 210,
-      "text": "# workflow.py + executor.py\n\n角色与渲染输入视图\n研究 → 讲稿双审 → 人工审稿\n口播双审 → 整稿录音 → 完整试听\n独立镜头与样片 → 分批制作\n最终独立审核 → 人工观看 → 交付",
+      "text": "# workflow.py + executor.py\n\n角色与渲染输入视图\n原文分块 / 同层归并：有界并发，按原顺序汇总\n研究 → 讲稿双审 → 人工审稿\n口播双审 → 整稿录音 → 完整试听\nASR与全轨响度重叠；局部响度有界并发\n独立镜头与样片 → 每批默认3镜并发\n图片审核包有界并发 → 全片汇总\n最终独立审核 → 人工观看 → 交付",
       "color": "4"
     },
     {
@@ -169,7 +169,7 @@
       "y": 460,
       "width": 340,
       "height": 180,
-      "text": "# runtime_store.py\n\n会话事件 / 长短期上下文\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results",
+      "text": "# runtime_store.py\n\n会话事件 / 长短期上下文\n并发上下文包和trace独立文件名；最新指针/事件/汇总线程锁\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results",
       "color": "1"
     },
     {
@@ -268,7 +268,7 @@
       "width": 800,
       "height": 240,
       "color": "4",
-      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / 项目写锁\nSQLite checkpoint · thread_id=project_id\nprepare 冻结 agent_work_refs 后派发\n原会话 slot、输入、路由、资源与版本绑定\n制作节点 → 独立 human interrupt\n当前 checkpoint + 目标版本命令 / 局部返工\n批次通过 → captions 原稿字幕 → final 独立审核/人工观看\n规划/写稿/编辑/返修/正文审核：原始案例资料全文 → 当前提示词"
+      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / 项目写锁\nSQLite checkpoint · thread_id=project_id\nprepare 冻结 agent_work_refs 后派发\n原会话 slot、输入、路由、资源与版本绑定\n制作节点 → 独立 human interrupt\n当前 checkpoint + 目标版本命令 / 局部返工\n已确认句级时间 → batch内字幕轨与画面并行\n节点退出前等待；Future不进入Graph\n批次通过 → captions补带字幕审核帧 → final独立审核/人工观看\n规划/写稿/编辑/返修/正文审核：原始案例资料全文 → 当前提示词"
     },
     {
       "id": "node-request-control",
