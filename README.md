@@ -8,6 +8,8 @@
 - API：`GET /api/projects/{project_id}/production`、`POST /api/projects/{project_id}/production/commands`；修改命令携带当前 checkpoint 与目标版本，过期返回 409。
 - 依赖固定为 LangChain 1.5.2、langchain-core 1.8.5、LangGraph 1.2.24、SQLite checkpointer 3.1.3，不启用 LangSmith 服务。正式模型、配音和渲染仍由用户运行。
 - HTML / SVG / Manim worker 使用真实 `create_agent` 工具循环：读写或局部修改候选、检查、渲染、读取诊断、提交。工作消息与回执保存在原会话，主 Graph 只保存可校验引用；提交后仍须独立审核与人工确认。[调研与实施记录](docs/Harness调研与改进建议-2026-11-28.md)。
+- 支持图像的 worker 路由可用 `read_frame` 读取当前 QA 登记的实际失败帧；文本路由继续使用文字诊断，不自动切换模型。任务进度与时间在重开和 API 重建后保留。
+- 未知请求可通过 Web 对账表单、终端“请求对账 <JSON路径>”或 `production-command ... reconcile_request --payload receipt.json` 人工处置；不会自动重发或批准作品，后取得的账单可独立追加。详见[请求对账](docs/通用项目架构模板.md#请求对账)。
 
 
 ManiMind 是一个面向数学科普动画生产的多 Agent 编排项目。输入论文和笔记，输出可审核的讲解脚本、分镜、Manim 数学动画、HTML 科普片段，以及后续配音、字幕、剪辑拼接所需的结构化产物。
