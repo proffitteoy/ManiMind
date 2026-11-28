@@ -508,3 +508,104 @@ def test_real_pixel_palette_check_rejects_an_unrelated_dark_theme(monkeypatch, c
     report = inspect_frame_palette(Path('actual-frame.png'), 'ffmpeg', profile)
     assert report['status'] == expected
     assert report['profile_id'] == profile['id']
+
+
+def _video_quality_fixture(tmp_path,monkeypatch,pixels,lines=None):
+    from types import SimpleNamespace
+    video=tmp_path/'scene.mp4'
+    video.write_bytes(b'offline rendered media fixture')
+    monkeypatch.setenv('MANIMIND_FFMPEG_PATH','fixture-ffmpeg.exe')
+    monkeypatch.setenv('MANIMIND_FRAME_OCR_COMMAND',json.dumps(['fixture-ocr','{input}','{output}']))
+    def run(command,**kwargs):
+        if '-show_entries' in command:
+            return SimpleNamespace(stdout=json.dumps({'format':{'duration':'1.0'},
+                'streams':[{'codec_type':'video','r_frame_rate':'2/1','nb_frames':'2'}]}))
+        if '-pix_fmt' in command:
+            return SimpleNamespace(stdout=pixels)
+        if command[0]=='fixture-ocr':
+            frames=json.loads(Path(command[1]).read_text(encoding='utf-8'))
+            Path(command[2]).write_text(json.dumps([{**frame,'lines':lines or []} for frame in frames]),encoding='utf-8')
+            return SimpleNamespace(returncode=0,stderr='')
+        frame=Path(command[command.index('-loglevel')-1])
+        frame.write_bytes(b'offline actual frame fixture')
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr('manimind.visual_quality.subprocess.run',run)
+    return video
+
+
+@pytest.mark.parametrize('background,expected_metrics', [
+    ('card',{'paper_fraction'}),
+    ('off_palette',{'paper_fraction','off_palette_fraction'}),
+])
+def test_video_quality_failure_reports_only_triggered_palette_metrics(tmp_path,monkeypatch,background,expected_metrics):
+    import hashlib
+    from manimind.visual_quality import inspect_video
+    profile=json.loads((Path(__file__).resolve().parents[1]/'configs/visual-style.json').read_text(encoding='utf-8'))
+    if background=='card':
+        paper=bytes.fromhex(profile['colors']['paper'].lstrip('#'))
+        card=bytes.fromhex(profile['colors']['card'].lstrip('#'))
+        pixels=paper*2160+card*(14400-2160)
+    else:
+        pixels=bytes.fromhex('00FFFF')*14400
+    video=_video_quality_fixture(tmp_path,monkeypatch,pixels)
+    with pytest.raises(RuntimeError,match='visual_quality_failed') as caught:
+        inspect_video(video)
+    diagnostic=caught.value.quality_diagnostic
+    assert diagnostic['stage']=='visual_quality' and diagnostic['status']=='block'
+    assert diagnostic['video_sha256']==hashlib.sha256(video.read_bytes()).hexdigest()
+    assert diagnostic['report_sha256']==hashlib.sha256(Path(diagnostic['report_path']).read_bytes()).hexdigest()
+    report=json.loads(Path(diagnostic['report_path']).read_text(encoding='utf-8'))
+    assert diagnostic['issue_count']==len(report['issues'])
+    issue=diagnostic['issues'][0]
+    assert issue['reason']=='visual_style_palette_mismatch'
+    assert {metric['metric'] for metric in issue['metrics']}==expected_metrics
+    paper_metric=next(metric for metric in issue['metrics'] if metric['metric']=='paper_fraction')
+    assert paper_metric['threshold']==profile['frame_checks']['minimum_paper_fraction']
+    assert paper_metric['comparison']=='>='
+    assert paper_metric['actual']==pytest.approx(.15 if background=='card' else 0)
+    assert issue['frame_sha256']==hashlib.sha256(Path(issue['frame_path']).read_bytes()).hexdigest()
+    assert issue['time_seconds']==report['samples'][0]['time_seconds']
+
+
+@pytest.mark.parametrize('kind', ['screen_text','small_labels'])
+def test_video_quality_text_failures_include_observed_limits(tmp_path,monkeypatch,kind):
+    from manimind.production_quality import MAX_SCREEN_UNITS
+    from manimind.visual_quality import inspect_video
+    profile=json.loads((Path(__file__).resolve().parents[1]/'configs/visual-style.json').read_text(encoding='utf-8'))
+    if kind=='screen_text':
+        lines=[{'text':'字'*(MAX_SCREEN_UNITS+1),'words':[]}]
+        metric,actual,threshold='text_units',MAX_SCREEN_UNITS+1,MAX_SCREEN_UNITS
+    else:
+        lines=[{'text':'标签','words':[{'text':'标签','height':10} for _ in range(4)]}]
+        metric,actual,threshold='small_word_count',4,3
+    video=_video_quality_fixture(tmp_path,monkeypatch,bytes.fromhex(profile['colors']['paper'].lstrip('#'))*14400,lines)
+    with pytest.raises(RuntimeError) as caught:
+        inspect_video(video)
+    observed=caught.value.quality_diagnostic['issues'][0]['metrics'][0]
+    assert observed['metric']==metric
+    assert observed['actual']==actual and observed['threshold']==threshold
+    assert observed['comparison']=='<='
+
+
+def test_quality_diagnostics_survive_wrapped_errors_with_nested_redaction(tmp_path,monkeypatch):
+    from manimind.failure import failure_feedback
+    secret='fixture-private-token-value'
+    monkeypatch.setenv('MANIMIND_WORKER_API_KEY',secret)
+    diagnostic={'stage':'visual_quality','report_path':str(tmp_path/'never-read-report.json'),
+        'issues':[{'frame_path':secret,'metrics':[{'metric':'paper_fraction','actual':.149,'threshold':.3}],
+                   'detail':{'provider_message':'Bearer '+secret}}]}
+    original=RuntimeError('visual_quality_failed')
+    original.quality_diagnostic=diagnostic
+    wrapper=RuntimeError('manim_render_failed')
+    wrapper.__cause__=original
+    wrapper.quality_diagnostic=diagnostic
+    def no_report_read(*args,**kwargs):
+        raise AssertionError('failure feedback must consume bound diagnostics, not read paths')
+    monkeypatch.setattr(Path,'read_text',no_report_read)
+    feedback=failure_feedback(wrapper)
+    assert len(feedback['quality_diagnostics'])==1
+    saved=feedback['quality_diagnostics'][0]
+    assert saved['issues'][0]['metrics'][0]['actual']==.149
+    assert saved['issues'][0]['frame_path']=='<redacted>'
+    assert saved['issues'][0]['detail']['provider_message']=='Bearer <redacted>'
+    assert secret not in json.dumps(feedback)

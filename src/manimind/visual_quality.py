@@ -30,6 +30,8 @@ def inspect_frame_palette(frame: Path, ffmpeg: str, profile: dict) -> dict:
     checks = profile['frame_checks']
     return {'profile_id': profile['id'], 'paper_fraction': paper_fraction,
             'off_palette_fraction': off_fraction,
+            'checks': {'minimum_paper_fraction': checks['minimum_paper_fraction'],
+                       'maximum_off_palette_fraction': checks['maximum_off_palette_fraction']},
             'status': 'pass' if paper_fraction >= checks['minimum_paper_fraction']
                 and off_fraction <= checks['maximum_off_palette_fraction'] else 'block'}
 
@@ -93,8 +95,18 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
             raise RuntimeError('visual_quality_ocr_frame_mismatch')
         sample['frame_sha256']=hashlib.sha256(Path(sample['path']).read_bytes()).hexdigest()
         sample['palette'] = inspect_frame_palette(Path(sample['path']), ffmpeg, profile)
+        evidence={'time_seconds':sample['time_seconds'],'frame_path':sample['path'],
+                  'frame_sha256':sample['frame_sha256']}
         if sample['palette']['status'] != 'pass':
-            issues.append({'time_seconds':sample['time_seconds'],'reason':'visual_style_palette_mismatch'})
+            metrics=[]
+            for metric,threshold,comparison in (
+                    ('paper_fraction','minimum_paper_fraction','>='),
+                    ('off_palette_fraction','maximum_off_palette_fraction','<=')):
+                actual=sample['palette'][metric]
+                limit=profile['frame_checks'][threshold]
+                if (comparison=='>=' and actual<limit) or (comparison=='<=' and actual>limit):
+                    metrics.append({'metric':metric,'actual':actual,'threshold':limit,'comparison':comparison})
+            issues.append({**evidence,'reason':'visual_style_palette_mismatch','metrics':metrics})
         units=sum(text_units(line['text']) for line in sample['lines'])
         words=[w for line in sample['lines'] for w in line['words'] if text_units(w['text'])]
         sample['text_units']=units
@@ -102,9 +114,13 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
         tiny=[w for w in words if w['height']<14 and text_units(w['text'])>=2]
         sample['small_word_count']=len(tiny)
         if units>MAX_SCREEN_UNITS:
-            issues.append({'time_seconds':sample['time_seconds'],'reason':'too_much_screen_text','units':units})
+            issues.append({**evidence,'reason':'too_much_screen_text','units':units,
+                           'metrics':[{'metric':'text_units','actual':units,
+                                       'threshold':MAX_SCREEN_UNITS,'comparison':'<='}]})
         if len(tiny)>3:
-            issues.append({'time_seconds':sample['time_seconds'],'reason':'too_many_small_labels','count':len(tiny)})
+            issues.append({**evidence,'reason':'too_many_small_labels','count':len(tiny),
+                           'metrics':[{'metric':'small_word_count','actual':len(tiny),
+                                       'threshold':3,'comparison':'<=','minimum_height_pixels':14}]})
     report={'version':PRODUCTION_VERSION,'status':'block' if issues else 'pass','issues':issues,'samples':samples,
             'fps':fps,'duration_seconds':duration,
             'video_sha256':hashlib.sha256(video.read_bytes()).hexdigest(), 'style_profile':profile['id'],
@@ -114,5 +130,10 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
     report['report_path']=str(path.resolve())
     path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     if issues:
-        raise RuntimeError(f'visual_quality_failed:{path}:{json.dumps(issues[:5],ensure_ascii=False)}')
+        error=RuntimeError(f'visual_quality_failed:{path}:{json.dumps(issues[:5],ensure_ascii=False)}')
+        error.quality_diagnostic={'stage':'visual_quality','status':'block',
+            'video_path':str(video.resolve()),'video_sha256':report['video_sha256'],
+            'report_path':str(path.resolve()),'report_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
+            'issue_count':len(issues),'issues':issues[:5]}
+        raise error
     return report
