@@ -128,8 +128,8 @@
       "x": -300,
       "y": 40,
       "width": 320,
-      "height": 230,
-      "text": "# 角色与工作循环\n\nlead / explorer / planner / coordinator\nHTML / SVG / Manim：agent_harness\nLangChain create_agent → 受限候选工具\n读写 / 修改 / 检查 / 渲染 / 提交\n图像路由可读取 SHA 绑定的 QA 帧\n提交后仍须独立 reviewer 与人工确认",
+      "height": 260,
+      "text": "# 角色与工作循环\n\nlead / explorer / planner / coordinator\nHTML / SVG / Manim：agent_harness\nLangChain create_agent → 受限候选工具\n读写 / 修改 / 检查 / 渲染 / 提交\n图像路由可读取 SHA 绑定的 QA 帧\n提交后仍须独立 reviewer 与人工确认\nworker_adapters._controlled_worker：起始源码冻结 / 媒体QA / 工具缓存",
       "color": "2"
     },
     {
@@ -148,8 +148,8 @@
       "x": 160,
       "y": 50,
       "width": 340,
-      "height": 190,
-      "text": "# context_assembly.py + prompt_system.py\n\n- RECIPE_SKILLS按具体任务加载完整操作说明\n- 主分镜audio-visual-plan与实际图片visual-unit-review均接入\n- 相关skill绑定请求/逐镜缓存；音轨复用核对口播instruction_sha256\n- 口播转换/审核加载声音skill与专用提示词\n- skill规则进入现有版本指纹，不新增模型任务\n- 稳定规则在前，动态反馈在后\n- 原文按哈希缓存、分块覆盖\n- 数学复核按偏移取相关窗口\n- worker只取目标代码/事实/音频区间\n- 实际图片按容量合并审核\n- 长短期上下文分离\n- source-findings按覆盖/配方身份恢复未审候选；汇总按实际输入容量合并",
+      "height": 230,
+      "text": "# context_assembly.py + prompt_system.py\n\n- RECIPE_SKILLS按具体任务加载完整操作说明\n- 主分镜audio-visual-plan与实际图片visual-unit-review均接入\n- 相关skill绑定请求/逐镜缓存；音轨复用核对口播instruction_sha256\n- 口播转换/审核加载声音skill与专用提示词\n- skill规则进入现有版本指纹，不新增模型任务\n- 稳定规则在前，动态反馈在后\n- 原文按哈希缓存、分块覆盖\n- 数学复核按偏移取相关窗口\n- build_worker_context裁剪目标段落/公式/实测镜头时间窗\n- 实际图片按容量合并审核\n- 长短期上下文分离\n- source-findings按覆盖/配方身份恢复未审候选；汇总按实际输入容量合并",
       "color": "5"
     },
     {
@@ -278,7 +278,7 @@
       "width": 800,
       "height": 240,
       "color": "1",
-      "text": "# execution_control.py + llm_client.py\n\nControlledChatModel → 原 HTTP 请求账本\n两协议保留推理续接；工具结果齐全后发送图片\n未知结果阻断；人工对账认领响应或明确处置\n执行决定不可变，账单可独立追加，原费用保留\n回执绑定 AI 轮次、参数与实际图片观察\nLangChain 1.5.2 / core 1.8.5 / Graph 1.2.24 / SQLite 3.1.3"
+      "text": "# execution_control.py + llm_client.py\n\nrequest_task准入 / ControlledChatModel → 原 HTTP 请求账本\n两协议保留推理续接；工具结果齐全后发送图片\n未知结果阻断；人工对账认领响应或明确处置\n执行决定不可变，账单可独立追加，原费用保留\n回执绑定 AI 轮次、参数与实际图片观察\nLangChain 1.5.2 / core 1.8.5 / Graph 1.2.24 / SQLite 3.1.3"
     }
   ],
   "edges": [

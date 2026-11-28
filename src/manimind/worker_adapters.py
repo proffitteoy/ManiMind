@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import wraps
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,8 @@ import subprocess
 import time
 from typing import Any
 
+from .context_assembly import build_worker_context
+from .execution_control import RequestBlocked, current_task, digest, now, request_task
 from .llm_client import (
     LLMRequestError,
     load_llm_runtime_config,
@@ -276,9 +280,84 @@ def _generate_worker_candidate(*, cfg, role_id, bundle, validate, checked, artif
     return text, meta
 
 
-class HtmlWorkerAdapter:
-    from .execution_control import controlled_worker as _controlled_worker
+def _controlled_worker(function):
+    @wraps(function)
+    def call(*args, **kwargs):
+        plan, segment, task = kwargs['plan'], kwargs['segment'], kwargs['task']
+        from .production_control import load_control
+        shared = kwargs['shared_context']
+        local = build_worker_context(segment, shared)
+        shot = shared.get('_swiss_shot')
+        entry = next((s for s in local.get('storyboard_outline', []) if s.get('segment_id') == segment.id), {})
+        target = shot['shot_id'] if shot else segment.id
+        previous_source = None
+        if load_control(plan).get('revisions',{}).get(target,0) or load_control(plan).get('revisions',{}).get(segment.id,0):
+            kind=task.owner_role.removesuffix('_worker')
+            folder=Path(plan.runtime_layout.output_dir)/kind/segment.id
+            previous_source=folder/shot['shot_id']/'slots.json' if shot else folder/('scene.py' if kind=='manim' else 'scene.svg')
+        kwargs['shared_context'] = local
+        if task.owner_role == 'html_worker' and shot is None:
+            return function(*args, **kwargs)
+        if shot and shared.get('_target_shot') and target!=shared['_target_shot']:
+            record=shared.get('_existing_shots',{}).get(target)
+            spec=shared.get('_existing_shot_specs',{}).get(target)
+            if spec!=shot or not record or not all(Path(p).is_file() and hashlib.sha256(Path(p).read_bytes()).hexdigest()==value
+                    for p,value in record['bindings'].items()):
+                raise RequestBlocked('unrelated_shot_changed_or_cache_missing:'+target)
+            quality=json.loads(Path(record['visual_report']).read_text(encoding='utf-8'))
+            return WorkerRunResult(task.owner_role,segment.id,'Reused unchanged physical shot',list(record['bindings']),
+                {'attempts':0,'visual_quality':quality,'shot_record':record,'cache_hit':True})
+        root = Path(plan.runtime_layout.project_context_dir)
+        timing_path = root / 'timing_manifest.json'
+        timing = json.loads(timing_path.read_text(encoding='utf-8')) if timing_path.exists() else {}
+        deps = {'entry': entry, 'shot': shot, 'facts': shared.get('research_summary'),
+                'formulas': shared.get('formula_catalog'), 'revision': [load_control(plan).get('revisions',{}).get(segment.id,0),load_control(plan).get('revisions',{}).get(target,0)],
+                'timing': timing.get('segments', {}).get(segment.id),
+                'rules': hashlib.sha256((Path(__file__).resolve().parents[2] / 'configs/visual-style.json').read_bytes()).hexdigest()}
+        with request_task(plan, kwargs['session_id'], task_id=task.id, stage='dispatch',
+                          profile=task.owner_role.removesuffix('_worker'), target=target,
+                          dependencies=deps, recipe='render'):
+            from .artifact_store import write_json as _write_json
+            from .runtime_store import _append_jsonl
+            from .production_assets import visual_bindings
+            from .production_quality import require_media_quality
+            if previous_source is not None:
+                from .production_control import resolve_agent_work_reference
+                scope = current_task()
+                reference = resolve_agent_work_reference(plan, scope)
+                origin = (Path(reference['path']) if reference else
+                          Path(plan.runtime_layout.session_context_root) / kwargs['session_id'] /
+                          'agent-work-inputs' / digest(scope['identity']))
+                frozen = origin / 'initial-source.json'
+                if not frozen.is_file():
+                    # Freeze before the first candidate can overwrite the output.
+                    # Missing old source is also a stable input, not a reason to
+                    # read the new candidate as a different starting point later.
+                    _write_json(frozen, {'source': previous_source.read_text(encoding='utf-8-sig')[:24000]
+                                        if previous_source.is_file() else None})
+                local['_previous_source'] = json.loads(frozen.read_text(encoding='utf-8'))['source']
+            dependency=digest({'inputs':deps,'rules':visual_bindings(),
+                'adapter':hashlib.sha256(Path(__file__).with_name('worker_adapters.py').read_bytes()).hexdigest()})
+            cache=root/'tool-results'/task.id/(dependency+'.json')
+            if cache.is_file():
+                record=json.loads(cache.read_text(encoding='utf-8'))
+                if all(Path(p).is_file() and hashlib.sha256(Path(p).read_bytes()).hexdigest()==sha
+                       for p,sha in record['bindings'].items()):
+                    require_media_quality([{'segment_id':segment.id,'artifact_files':record['artifact_files'],
+                                            'metadata':record['metadata']}])
+                    _append_jsonl(Path(plan.runtime_layout.session_context_root)/kwargs['session_id']/'reuse-events.jsonl',
+                                  {'kind':'tool_result','task_id':task.id,'dependency':dependency,'at':now()})
+                    return WorkerRunResult(task.owner_role,segment.id,record['summary'],record['artifact_files'],
+                                           {**record['metadata'],'tool_cache_hit':True})
+            result=function(*args, **kwargs)
+            require_media_quality([{'segment_id':segment.id,'artifact_files':result.artifact_files,'metadata':result.metadata}])
+            _write_json(cache,{'summary':result.summary,'artifact_files':result.artifact_files,'metadata':result.metadata,
+                'bindings':{p:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in result.artifact_files}})
+            return result
+    return call
 
+
+class HtmlWorkerAdapter:
     @_controlled_worker
     def render(
         self,
@@ -515,8 +594,6 @@ class HtmlWorkerAdapter:
 
 
 class SvgWorkerAdapter:
-    from .execution_control import controlled_worker as _controlled_worker
-
     @_controlled_worker
     def render(
         self,
@@ -671,8 +748,6 @@ class SvgWorkerAdapter:
 
 
 class ManimWorkerAdapter:
-    from .execution_control import controlled_worker as _controlled_worker
-
     def __init__(
         self,
         quality: str = "ql",
