@@ -188,3 +188,48 @@ def test_malformed_provider_shapes_keep_request_accounting(plan,monkeypatch,wire
         model(wire).invoke([HumanMessage(content='task')])
     assert error.value.metadata['sends']==1
     assert ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends']==1
+
+
+@pytest.mark.parametrize('wire', ['chat_completions', 'responses'])
+def test_tool_images_follow_all_outputs_in_the_same_batch(plan, monkeypatch, wire):
+    from langchain.agents import create_agent
+
+    image = {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AA=='}}
+
+    def read_frame() -> list[dict]:
+        """Read a known fixture frame."""
+        return [{'type': 'text', 'text': 'source=known; frame=known'}, image]
+
+    def read_source() -> str:
+        """Read a known fixture source."""
+        return 'known source'
+
+    captured = []
+
+    def send(req, timeout):
+        captured.append(json.loads(req.data))
+        if len(captured) == 1:
+            functions = [{'name': 'read_frame', 'arguments': '{}'}, {'name': 'read_source', 'arguments': '{}'}]
+            if wire == 'responses':
+                return Response({'output': [{'type': 'function_call', 'id': f'fc-{i}', 'call_id': f'call-{i}', **fn}
+                                            for i, fn in enumerate(functions)]})
+            return Response({'choices': [{'message': {'content': '', 'tool_calls': [
+                {'id': f'call-{i}', 'type': 'function', 'function': fn} for i, fn in enumerate(functions)]}}]})
+        return Response({'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'seen'}]}]}
+                        if wire == 'responses' else {'choices': [{'message': {'content': 'seen'}}]})
+
+    monkeypatch.setattr('manimind.llm_client.request.urlopen', send)
+    with tracing_context(enabled=False), scope(plan):
+        result = create_agent(model(wire), [read_frame, read_source]).invoke({'messages': [('user', 'inspect')]})
+    assert result['messages'][-1].content == 'seen'
+    rows = captured[1]['input' if wire == 'responses' else 'messages']
+    outputs = [(i, row) for i, row in enumerate(rows)
+               if row.get('type') == 'function_call_output' or row.get('role') == 'tool']
+    images = [(i, block) for i, row in enumerate(rows) if row.get('role') == 'user'
+              for block in row.get('content', []) if isinstance(block, dict)
+              and block.get('type') in {'image_url', 'input_image'}]
+    assert len(outputs) == 2 and len(images) == 1
+    assert images[0][0] > max(i for i, _ in outputs)
+    assert {row.get('call_id', row.get('tool_call_id')) for _, row in outputs} == {'call-0', 'call-1'}
+    assert all(isinstance(row.get('output', row.get('content')), str) for _, row in outputs)
+    assert ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends'] == 2

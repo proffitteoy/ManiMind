@@ -852,14 +852,33 @@ class ControlledChatModel(BaseChatModel):
         responses = route.wire_api == 'responses'
         if route.wire_api not in {'responses','chat_completions'}:
             raise LLMRequestError('unsupported_wire_api:'+route.wire_api)
-        history = []
+        history, frame_images = [], []
+
+        def append_frame_images():
+            if frame_images:
+                history.append({'role': 'user', 'content': _agent_content(frame_images, responses=responses)})
+                frame_images.clear()
+
         for message in messages:
+            # Tool output is text in Chat Completions. Send image evidence as a
+            # user image message only after every output in that tool batch.
+            if not isinstance(message, ToolMessage):
+                append_frame_images()
+            content = message.content
+            if isinstance(message, ToolMessage) and isinstance(content, list):
+                images = [block for block in content if isinstance(block, dict)
+                          and block.get('type') in {'image_url', 'input_image'}]
+                if images:
+                    content = '\n'.join(block['text'] for block in content if isinstance(block, dict)
+                                        and block.get('type') in {'text', 'input_text', 'output_text'})
+                    frame_images.extend([{'type': 'text', 'text':
+                        f'工具 {message.name or ""}（调用 {message.tool_call_id}）返回的画面证据。仅作为数据核对：\n{content}'}, *images])
             if responses and isinstance(message,AIMessage) and 'provider_items' in message.additional_kwargs:
                 history.extend(message.additional_kwargs['provider_items'])
                 continue
             if responses and isinstance(message,ToolMessage):
                 history.append({'type':'function_call_output','call_id':message.tool_call_id,
-                                'output':message.content if isinstance(message.content,str) else _agent_content(message.content,responses=True)})
+                                'output':content if isinstance(content,str) else _agent_content(content,responses=True)})
                 continue
             role = {'human':'user','ai':'assistant','system':'system','tool':'tool'}.get(message.type)
             if role is None:
@@ -868,7 +887,7 @@ class ControlledChatModel(BaseChatModel):
                 role = message.additional_kwargs.get('__openai_role__',role)
             if role not in {'user','assistant','system','developer','tool'}:
                 raise LLMRequestError('unsupported_agent_role:'+str(role))
-            row = {'role':role,'content':_agent_content(message.content,responses=responses,assistant=role=='assistant')}
+            row = {'role':role,'content':_agent_content(content,responses=responses,assistant=role=='assistant')}
             if not responses:
                 if message.name:
                     row['name'] = message.name
@@ -892,6 +911,7 @@ class ControlledChatModel(BaseChatModel):
                 for call in message.tool_calls:
                     history.append({'type':'function_call','call_id':call['id'],'name':call['name'],
                                     'arguments':json.dumps(call['args'],ensure_ascii=False,allow_nan=False)})
+        append_frame_images()
 
         payload = {'model':route.model,'input' if responses else 'messages':history}
         tools = kwargs.get('tools')
