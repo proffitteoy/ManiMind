@@ -328,4 +328,22 @@ def install_media_tools(monkeypatch):
         output.write_bytes(b'offline encoded video fixture')
         return str(output),None
     monkeypatch.setattr('manimind.post_produce._build_final_video',build)
-    monkeypatch.setattr('manimind.post_produce._probe_video_duration',lambda _:1.0)
+    def duration(path):
+        manifest=Path(path).with_name('plan.json')
+        return json.loads(manifest.read_text(encoding='utf-8'))['duration_seconds'] if manifest.is_file() else 1.0
+    monkeypatch.setattr('manimind.post_produce._probe_video_duration',duration)
+    monkeypatch.setenv('MANIMIND_MANIM_PATH',__file__)
+    def render_captions(command,**kwargs):
+        media=Path(command[command.index('--media_dir')+1]);media.mkdir(parents=True,exist_ok=True)
+        (media/'captions.mov').write_bytes(b'offline alpha movie fixture')
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr('manimind.caption_track.run_logged_process',render_captions)
+    def overlay(video,receipt,output):
+        output.write_bytes(Path(video).read_bytes()+b' caption fixture')
+        return str(output)
+    monkeypatch.setattr('manimind.caption_track.overlay_captions',overlay)
+    def caption_frame(frame,time_seconds,receipt,output):
+        output.parent.mkdir(parents=True,exist_ok=True)
+        output.write_bytes(frame.read_bytes())
+        return output
+    monkeypatch.setattr('manimind.caption_track.caption_review_frame',caption_frame)

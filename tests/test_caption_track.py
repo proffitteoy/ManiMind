@@ -1,0 +1,139 @@
+"""Written-source, measured-time and immutable-caption regression checks."""
+import ast
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from manimind import caption_track as captions
+
+
+def inputs():
+    script = {'script_outline':[{'segment_id':'s1','narration':'在 R⁹ 中使用 GRU。'},
+                                {'segment_id':'s2','narration':'保留 $x^2$。'}],
+              'spoken_text':'在九维实数空间中使用吉阿尔优。'}
+    timeline = {'segments':{
+        's1':{'sample_rate':100,'source_start_sample':0,'duration_seconds':3.,'confirmed':True,
+              'sentences':[{'text':'在 R⁹ 中使用 GRU。','start_seconds':.2,'end_seconds':2.8}]},
+        's2':{'sample_rate':100,'source_start_sample':300,'duration_seconds':2.,'confirmed':True,
+              'sentences':[{'text':'保留 $x^2$。','start_seconds':.5,'end_seconds':1.8}]}}}
+    style = json.loads((captions.ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
+    return script,timeline,style
+
+
+def test_caption_plan_keeps_written_letters_math_and_actual_silence():
+    script,timeline,style = inputs()
+    before = deepcopy((script,timeline))
+    data = captions.caption_plan(script,timeline,style)
+    assert [r['text'] for r in data['entries']] == ['在 R⁹ 中使用 GRU。','保留 $x^2$。']
+    assert [(r['start_seconds'],r['end_seconds']) for r in data['entries']] == [(.2,2.8),(3.5,4.8)]
+    assert data['duration_seconds']==5.
+    assert (script,timeline)==before
+
+
+def test_caption_wrap_keeps_words_numbers_and_prefers_phrase_boundary():
+    import re
+    text='用 Transformer 比较 3.14% 和 STFT–CNN-16'
+    atoms=re.findall(captions._WORD_PATTERN,text,re.S)
+    assert ''.join(atoms)==text
+    assert all(word in atoms for word in ('Transformer','3.14%','STFT–CNN-16'))
+    widths=[.1 if word.isspace() else len(word)*.1 for word in atoms]
+    rows=captions._caption_wrap(atoms,widths,1.7)
+    assert ''.join(atoms[i] for row in rows for i in row).replace(' ','')==text.replace(' ','')
+    atoms=list('增大阈值，点云形成连边')
+    rows=captions._caption_wrap(atoms,[1]*len(atoms),8)
+    assert ''.join(atoms[i] for i in rows[0])=='增大阈值，'
+
+
+def test_caption_wrap_keeps_explicit_formula_atom_and_rejects_unfit_word():
+    rows=captions._caption_wrap(['观察','$x^2$','变化'],[1,2.5,1],4)
+    assert sum(1 for row in rows if 1 in row)==1
+    with pytest.raises(ValueError,match='caption_atom_too_wide'):
+        captions._caption_wrap(['Transformer'],[10],5)
+
+
+def test_caption_appearance_reads_shared_configuration_without_retiming():
+    script,timeline,style=inputs()
+    before=captions.caption_plan(script,timeline,style)
+    style['captions']={'font_size':28,'text_color':'#211F1C','reveal_seconds':.15}
+    after=captions.caption_plan(script,timeline,style)
+    assert (after['font_size'],after['ink'],after['reveal_seconds'])==(28,'#211F1C',.15)
+    assert after['entries']==before['entries'] and after['duration_seconds']==before['duration_seconds']
+
+
+@pytest.mark.parametrize('change,error',[
+    ('phonetic','written_timing_required'),('unconfirmed','written_timing_required'),
+    ('overlap','segment_overlap'),('estimated','sentence_interval_invalid'),
+    ('reversed','sentence_interval_invalid')])
+def test_caption_part_rejects_unsafe_source_and_time_mapping(change,error):
+    script,timeline,style = inputs()
+    span = timeline['segments']['s1']
+    if change=='phonetic':span['sentences'][0]['text']='在九维实数空间中使用吉阿尔优。'
+    if change=='unconfirmed':span['confirmed']=False
+    if change=='overlap':timeline['segments']['s2']['source_start_sample']=250
+    if change=='estimated':span['sentences'][0]['end_seconds']=float('nan')
+    if change=='reversed':span['sentences'][0].update(start_seconds=2.,end_seconds=1.)
+    with pytest.raises(ValueError,match=error):captions.caption_plan(script,timeline,style)
+
+
+def test_generated_scene_keeps_prose_as_data():
+    data=captions.caption_plan(*inputs())
+    text='\"\n__import__(\"os\").system(\"should never run\")'
+    data['entries'][0]['text']=text
+    source=captions.caption_scene_source(data)
+    compile(source,'captions.py','exec')
+    tree=ast.parse(source)
+    assignment=next(n for n in tree.body if isinstance(n,ast.Assign) and n.targets[0].id=='DATA')
+    assert json.loads(ast.literal_eval(assignment.value.args[0]))['entries'][0]['text']==text
+
+
+def test_changed_track_bytes_or_inputs_cannot_reuse_receipt(tmp_path,monkeypatch):
+    root=tmp_path/'outputs';root.mkdir()
+    track=root/'captions.mov';track.write_bytes(b'original caption movie')
+    receipt={'input_sha256':'current','files':{str(track):hashlib.sha256(track.read_bytes()).hexdigest()}}
+    path=root/'subtitles/caption-track.json';path.parent.mkdir()
+    path.write_text(json.dumps(receipt),encoding='utf-8')
+    plan=SimpleNamespace(runtime_layout=SimpleNamespace(output_dir=str(root)))
+    monkeypatch.setattr(captions,'_inputs',lambda p:({},'current'))
+    assert captions.current_caption_track(plan)==receipt
+    track.write_bytes(b'changed after review')
+    with pytest.raises(ValueError,match='artifact_changed'):captions.current_caption_track(plan)
+    monkeypatch.setattr(captions,'_inputs',lambda p:({},'new timing'))
+    with pytest.raises(ValueError,match='track_stale'):captions.current_caption_track(plan)
+
+
+def test_reading_table_reaches_both_api_instructions_and_changes_identity(tmp_path,monkeypatch):
+    from manimind import prompt_system
+    from manimind.execution_control import digest
+    source=prompt_system.SKILL_DIR/'speech-production'
+    target=tmp_path/'speech-production'
+    (target/'references').mkdir(parents=True)
+    (target/'SKILL.md').write_bytes((source/'SKILL.md').read_bytes())
+    table=target/'references/mathematical-readings.md'
+    table.write_bytes((source/'references/mathematical-readings.md').read_bytes())
+    monkeypatch.setattr(prompt_system,'SKILL_DIR',tmp_path)
+    original=prompt_system.spoken_reading_instructions()
+    assert all(table.read_text(encoding='utf-8') in s for s in original)
+    table.write_text(table.read_text(encoding='utf-8')+'\n本次新增读法。',encoding='utf-8')
+    assert digest(original)!=digest(prompt_system.spoken_reading_instructions())
+
+
+def test_real_ffmpeg_review_frame_at_non_frame_boundary_has_caption(tmp_path):
+    from manimind.post_produce import _resolve_ffmpeg_path
+    import subprocess
+    ffmpeg=_resolve_ffmpeg_path()
+    if not ffmpeg:
+        pytest.skip('optional real FFmpeg check')
+    frame,track,output=tmp_path/'base.png',tmp_path/'caption.mov',tmp_path/'review.png'
+    subprocess.run([ffmpeg,'-v','error','-y','-f','lavfi','-i','color=c=blue:s=128x72',
+                    '-frames:v','1',str(frame)],check=True,capture_output=True)
+    subprocess.run([ffmpeg,'-v','error','-y','-f','lavfi','-i',
+                    'color=c=red:s=128x16:r=15:d=1,format=argb','-c:v','qtrle',str(track)],
+                   check=True,capture_output=True)
+    captions.caption_review_frame(frame,.5,{'track_path':str(track),'bottom_margin':4},output)
+    pixel=subprocess.run([ffmpeg,'-v','error','-i',str(output),'-vf','crop=1:1:64:60,format=rgb24',
+                          '-f','rawvideo','-'],check=True,capture_output=True).stdout
+    assert len(pixel)==3 and pixel[0]>200 and pixel[1]<20 and pixel[2]<20

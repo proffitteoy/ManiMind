@@ -22,7 +22,7 @@ class ProductionState(TypedDict):
     control: dict
 
 
-ACTIONS = ('facts', 'script', 'audio', 'storyboard', 'samples', 'batch', 'repair', 'final', 'delivery')
+ACTIONS = ('facts', 'script', 'audio', 'storyboard', 'samples', 'batch', 'repair', 'captions', 'final', 'delivery')
 
 
 def database_path(plan) -> Path:

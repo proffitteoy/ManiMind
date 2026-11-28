@@ -1,0 +1,303 @@
+"""Independent Manim CE captions from written prose and measured sentence times.
+
+The graph writes a derived track, never narration, audio, timing or approvals.
+Its receipt binds all inputs; changed prose/timing/style/code invalidates reuse.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from .execution_control import digest, run_logged_process
+
+ROOT = Path(__file__).resolve().parents[2]
+_WORD_PATTERN = (r"\s+|[A-Za-z0-9_\u0370-\u03ff][A-Za-z0-9_\u0370-\u03ff⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉]*"
+                 r"(?:[.\-–·'’][A-Za-z0-9_\u0370-\u03ff⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉]+)*%?|.")
+
+
+def caption_plan(script: dict, timeline: dict, style: dict) -> dict:
+    """Keep original spelling and real sentence boundaries, including silence."""
+    entries, cursor = [], 0.0
+    for block in script['script_outline']:
+        sid = block['segment_id']
+        span = timeline['segments'][sid]
+        sentences = span.get('sentences', [])
+        if not span.get('confirmed') or ''.join(s['text'] for s in sentences) != block['narration']:
+            raise ValueError('caption_written_timing_required:'+sid)
+        rate = span.get('sample_rate')
+        origin = (span['source_start_sample']/rate if rate and 'source_start_sample' in span else cursor)
+        if origin < cursor-1e-6:
+            raise ValueError('caption_segment_overlap:'+sid)
+        last = 0.0
+        for sentence in sentences:
+            start, end = sentence['start_seconds'], sentence['end_seconds']
+            if (any(type(t) not in (int, float) or not math.isfinite(t) for t in (start, end))
+                    or start < last-1e-6 or end <= start or end > span['duration_seconds']+1e-6):
+                raise ValueError('caption_sentence_interval_invalid:'+sid)
+            entries.append({'segment_id':sid, 'text':sentence['text'],
+                            'start_seconds':origin+start, 'end_seconds':origin+end})
+            last = end
+        cursor = origin+span['duration_seconds']
+    if not entries:
+        raise ValueError('caption_sentences_required')
+    captions = style.get('captions', {})
+    return {'entries':entries, 'duration_seconds':cursor,
+            'sample_rate':next(iter(timeline['segments'].values()))['sample_rate'],
+            'width':style['canvas']['width'], 'height':192, 'fps':30,
+            'font':style['fonts']['chinese'], 'ink':captions.get('text_color',style['colors']['ink']),
+            'font_size':captions.get('font_size',24),
+            'reveal_seconds':captions.get('reveal_seconds',.5), 'bottom_margin':48,
+            'text_source':'approved_written_narration', 'timing_source':'confirmed_sentence_boundaries'}
+
+
+def _caption_wrap(atoms, widths, max_width):
+    """Wrap at spaces/pauses when possible, keeping word and formula atoms whole."""
+    rows, first = [], 0
+    while first < len(atoms):
+        if atoms[first].isspace():
+            first += 1
+            continue
+        end, used = first, 0.0
+        while end < len(atoms) and used+widths[end] <= max_width:
+            used += widths[end]
+            end += 1
+        if end == first:
+            raise ValueError('caption_atom_too_wide: need shorter measured sentence')
+        if end < len(atoms):
+            boundaries = [i for i in range(first+1,end+1)
+                          if (atoms[i-1].isspace() or atoms[i-1][-1] in '，。！？；：、,!?;:')
+                          and sum(widths[first:i]) >= max_width*.45]
+            if boundaries:
+                end = boundaries[-1]
+            # Keep opening marks with their following text and closing marks
+            # with their preceding text. Original source text stays untouched.
+            while end > first and atoms[end-1][-1] in '（([“‘《「『【{':
+                end -= 1
+            while first < end < len(atoms) and atoms[end][0] in '，。！？；：、,.!?;:%)]}）》」』】”’':
+                end -= 1
+            if end == first:
+                raise ValueError('caption_line_break_unavailable')
+        last = end
+        while last > first and atoms[last-1].isspace():
+            last -= 1
+        rows.append(list(range(first,last)))
+        first = end
+    return rows
+
+
+def caption_scene_source(data: dict) -> str:
+    # Data is a Python string literal, never interpolated as executable prose.
+    from inspect import getsource
+    return ('import json, re\nfrom manim import *\n'+getsource(_caption_wrap)+'\nDATA = json.loads('
+            +repr(json.dumps(data, ensure_ascii=False))+')\n'
+            +'WORD_PATTERN = '+repr(_WORD_PATTERN)+'\n'
+            +"config.frame_width = 16\nconfig.frame_height = 16*DATA['height']/DATA['width']\n")+r'''
+
+class NarrationCaptions(Scene):
+    def construct(self):
+        def make_caption(text):
+            # Pango shapes each text run once. Explicit LaTeX stays MathTex;
+            # bare Unicode/Latin notation retains the approved written spelling.
+            runs = re.split(r'(\$\$.*?\$\$|\$[^$]+\$|\\\(.*?\\\)|\\\[.*?\\\])', text, flags=re.S)
+            tokens, atoms = [], []
+            for run in runs:
+                if not run:
+                    continue
+                if run.startswith(('$', r'\(', r'\[')):
+                    formula = run[2:-2] if run.startswith(('$$', r'\(', r'\[')) else run[1:-1]
+                    mob = MathTex(formula, font_size=DATA['font_size'], color=DATA['ink'])
+                    tokens.append(mob)
+                    atoms.append(run)
+                else:
+                    # Spaces remain as layout advances; empty glyphs are not
+                    # animations. English ligatures are disabled for the reveal.
+                    run = re.sub(r'\s', ' ', run)
+                    shaped = Text(run, font=DATA['font'], font_size=DATA['font_size'],
+                                  color=DATA['ink'], disable_ligatures=True)
+                    if len(shaped)!=len(run):
+                        raise ValueError('caption_glyph_mapping_failed')
+                    for match in re.finditer(WORD_PATTERN, run, re.S):
+                        atom = match[0]
+                        atoms.append(atom)
+                        if atom.isspace():
+                            tokens.append(None)
+                        else:
+                            tokens.append(VGroup(*shaped[match.start():match.end()]))
+            max_width = config.frame_width-1.2
+            gap = .025
+            widths = [.14*len(atom) if token is None else token.width+gap for atom,token in zip(atoms,tokens)]
+            lines = _caption_wrap(atoms,widths,max_width)
+            if len(lines)>2:
+                raise ValueError('caption_too_long: supply shorter measured sentence boundaries')
+            glyphs = VGroup()
+            for line_index, line in enumerate(lines):
+                visible, x = [], 0.0
+                for index in line:
+                    if tokens[index] is not None:
+                        visible.append((tokens[index],x))
+                    x += widths[index]
+                if not visible:
+                    continue
+                width = max(x+mob.width for mob,x in visible)
+                for mob,x in visible:
+                    mob.move_to([x+mob.width/2-width/2, mob.get_y()+(len(lines)-1)/2*.62-line_index*.62, 0])
+                    glyphs.add(mob)
+            if not len(glyphs):
+                return VGroup()
+            if glyphs.height>config.frame_height-.25:
+                raise ValueError('caption_vertical_overflow')
+            return glyphs
+
+        # The animation reveals a sentence for readability. It does not invent
+        # word times or claim the left-to-right fade is a karaoke alignment.
+        for row in DATA['entries']:
+            start, end = row['start_seconds'], row['end_seconds']
+            if start>self.time:
+                self.wait(start-self.time, frozen_frame=True)
+            glyphs = make_caption(row['text'])
+            if not len(glyphs):
+                continue
+            duration = min(DATA['reveal_seconds'], (end-start)*.25)
+            self.play(LaggedStart(*[FadeIn(glyph) for glyph in glyphs], lag_ratio=.12), run_time=duration)
+            if end>self.time:
+                self.wait(end-self.time, frozen_frame=True)
+            self.remove(glyphs, *glyphs)
+        if DATA['duration_seconds']>self.time:
+            self.wait(DATA['duration_seconds']-self.time, frozen_frame=True)
+'''
+
+
+def _inputs(plan):
+    from .production_control import _read
+    from .audio_timeline import validate_timeline
+    script = _read(plan, 'narration.script')
+    timeline = validate_timeline(plan, script)
+    style = json.loads((ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
+    data = caption_plan(script, timeline, style)
+    identity = digest([data, timeline, hashlib.sha256(Path(__file__).read_bytes()).hexdigest()])
+    return data, identity
+
+
+def current_caption_track(plan, *, required=False) -> dict | None:
+    path = Path(plan.runtime_layout.output_dir)/'subtitles/caption-track.json'
+    if not path.is_file():
+        if required:
+            raise ValueError('caption_part_required')
+        return None
+    receipt = json.loads(path.read_text(encoding='utf-8'))
+    _, identity = _inputs(plan)
+    if receipt.get('input_sha256') != identity:
+        raise ValueError('caption_track_stale: rerun captions part')
+    root = Path(plan.runtime_layout.output_dir).resolve()
+    for name, expected in receipt['files'].items():
+        target = Path(name).resolve()
+        if (not target.is_relative_to(root) or not target.is_file()
+                or hashlib.sha256(target.read_bytes()).hexdigest()!=expected):
+            raise ValueError('caption_artifact_changed:'+name)
+    return receipt
+
+
+def render_caption_track(plan, session_id: str) -> dict:
+    """Render a silent alpha strip; the complete locked WAV is never rewritten."""
+    data, identity = _inputs(plan)
+    try:
+        prior = current_caption_track(plan)
+    except ValueError:
+        prior = None
+    if prior:
+        return _prepare_review_frames(plan, prior)
+    from .worker_adapters import _find_tool
+    manim = _find_tool('manim', 'MANIMIND_MANIM_PATH')
+    if not manim:
+        raise RuntimeError('caption_manim_ce_required: set MANIMIND_MANIM_PATH')
+    output = Path(plan.runtime_layout.output_dir)/'subtitles'/identity[:20]
+    output.mkdir(parents=True, exist_ok=True)
+    source, manifest, movie = output/'captions.py', output/'plan.json', output/'captions.mov'
+    source.write_text(caption_scene_source(data), encoding='utf-8')
+    manifest.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    env = os.environ.copy()
+    env.update(PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
+    command = [manim, 'render', str(source.resolve()), 'NarrationCaptions', '--renderer=cairo',
+               '--transparent', '--format=mov', '--disable_caching', '--fps', str(data['fps']),
+               '-r', f"{data['width']},{data['height']}", '--media_dir', str((output/'media').resolve()),
+               '-o', 'captions']
+    from .bootstrap import sanitize_identifier
+    log = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'captions'/identity/'render.log'
+    result = run_logged_process(command, log_path=log, env=env, timeout=7200)
+    if result.returncode:
+        raise RuntimeError('caption_render_failed:'+str(log))
+    candidates = list((output/'media').rglob('captions.mov'))
+    if len(candidates)!=1:
+        raise RuntimeError('caption_render_output_missing')
+    import shutil
+    shutil.copyfile(candidates[0], movie)
+    from .post_produce import _probe_video_duration
+    if abs(_probe_video_duration(str(movie))-data['duration_seconds'])>2/data['fps']:
+        raise ValueError('caption_render_duration_mismatch')
+    receipt = {'input_sha256':identity, 'track_path':str(movie.resolve()), 'sample_rate':data['sample_rate'],
+               'bottom_margin':data['bottom_margin'], 'duration_seconds':data['duration_seconds'],
+               'text_source':data['text_source'], 'timing_source':data['timing_source'],
+               'files':{str(p.resolve()):hashlib.sha256(p.read_bytes()).hexdigest()
+                        for p in (source, manifest, movie)}}
+    (output.parent/'caption-track.json').write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding='utf-8')
+    return _prepare_review_frames(plan, receipt)
+
+
+def _prepare_review_frames(plan, receipt):
+    """Only the caption part writes frames; status and packet measurement read."""
+    from .production_control import _read
+    from .review_evidence import review_units
+    evidence = _read(plan,'review.evidence').get('render_evidence',[])
+    script = _read(plan,'narration.script')
+    try:
+        review_units(plan,evidence,script)
+        return receipt
+    except ValueError as exc:
+        if str(exc)!='caption_review_frame_required':
+            raise
+    units = review_units(plan,evidence,script,compose_captions=True)
+    receipt['files'] = {name:sha for name,sha in receipt['files'].items()
+                        if Path(name).name in {'captions.py','plan.json','captions.mov'}}
+    receipt['files'].update({str(Path(frame['path']).resolve()):frame['sha256']
+                             for unit in units for frame in unit['frames']})
+    path = Path(plan.runtime_layout.output_dir)/'subtitles/caption-track.json'
+    path.write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding='utf-8')
+    return receipt
+
+
+def overlay_captions(video: str, receipt: dict, output: Path) -> str:
+    from .post_produce import _resolve_ffmpeg_path
+    ffmpeg = _resolve_ffmpeg_path()
+    if not ffmpeg:
+        raise RuntimeError('caption_ffmpeg_required')
+    if Path(video).resolve()==output.resolve():
+        raise ValueError('caption_would_overwrite_video')
+    command = [ffmpeg,'-y','-i',video,'-i',receipt['track_path'],'-filter_complex',
+               f"[0:v][1:v]overlay=0:H-h-{receipt['bottom_margin']}:eof_action=pass:format=auto[v]",
+               '-map','[v]','-map','0:a?','-c:v','libx264','-crf','18','-preset','fast',
+               '-pix_fmt','yuv420p','-c:a','copy','-movflags','+faststart',str(output)]
+    result = run_logged_process(command,log_path=output.with_suffix('.log'),timeout=7200)
+    if result.returncode or not output.is_file():
+        raise RuntimeError('caption_overlay_failed:'+str(output))
+    return str(output)
+
+
+def caption_review_frame(frame: Path, time_seconds: float, receipt: dict, output: Path) -> Path:
+    """Show the independent reviewer the actual composited frame."""
+    from .post_produce import _resolve_ffmpeg_path
+    ffmpeg = _resolve_ffmpeg_path()
+    if not ffmpeg:
+        raise RuntimeError('caption_ffmpeg_required')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run([ffmpeg,'-y','-ss',str(time_seconds),'-i',receipt['track_path'],
+        '-i',str(frame),'-filter_complex',
+        f"[0:v]setpts=PTS-STARTPTS[caption];[1:v][caption]overlay=0:H-h-{receipt['bottom_margin']}:format=auto[v]",
+        '-map','[v]','-frames:v','1',str(output)],capture_output=True,timeout=60)
+    if result.returncode or not output.is_file():
+        raise RuntimeError('caption_review_frame_failed:'+str(output))
+    return output

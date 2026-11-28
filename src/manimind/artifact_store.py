@@ -73,6 +73,12 @@ def review_input_bindings(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     }
     files = {evidence_path, script_path, *(Path(p) for p in plan.source_bundle.source_paths())}
     if board_path.is_file():files.add(board_path)
+    from .caption_track import current_caption_track
+    captions = current_caption_track(plan)
+    if captions:
+        files.add(Path(plan.runtime_layout.output_dir)/'subtitles/caption-track.json')
+        files.update(Path(p) for p in captions['files'])
+        files.add(Path(__file__).with_name('caption_track.py'))
     from .production_quality import policy_files
     files.update(policy_files())
     timing = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"

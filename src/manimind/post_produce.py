@@ -866,6 +866,10 @@ def export_review_video(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
                                       approved_records=records,tts_output=str(narration))
     if error or video is None:
         raise RuntimeError(error or 'review_video_missing')
+    from .caption_track import current_caption_track, overlay_captions
+    captions = current_caption_track(plan)
+    if captions:
+        video = overlay_captions(video,captions,output/'review-with-captions.mp4')
     from .audio_timeline import validate_timeline
     script=json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
     subtitles=None
@@ -877,6 +881,7 @@ def export_review_video(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
         subtitles=_write_subtitle_file(output_dir=output,outline=script['script_outline'],
             segment_durations={sid:r['duration_seconds'] for sid,r in timeline['segments'].items()},timeline=timeline)
     result = {'status':'review_video','human_review':'pending','video':video,'subtitles':subtitles,
+              'caption_track':captions,
               'input_bindings':draft['input_bindings'],'task_advancement':False}
     (output/'review-video.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
     return result
@@ -894,6 +899,8 @@ def _finalize_delivery(
     managed=database_path(plan).exists()
     if managed:
         require_delivery_approval(plan)
+        from .caption_track import current_caption_track
+        current_caption_track(plan,required=True)
         from .audio_timeline import validate_timeline
         script=json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
         validate_timeline(plan,script)
@@ -1037,6 +1044,10 @@ def _finalize_delivery(
         approved_records=approved_records,
         tts_output=tts_output,
     )
+    if final_video and not final_video_error and managed:
+        from .caption_track import current_caption_track, overlay_captions
+        final_video = overlay_captions(final_video,current_caption_track(plan,required=True),
+                                      Path(plan.runtime_layout.output_dir)/'final-with-captions.mp4')
     segment_durations: dict[str, float] = {}
     subtitle_timing = (json.loads(timing_manifest_path.read_text(encoding='utf-8-sig')).get('segments', {})
                        if timing_manifest_path.is_file() else {})

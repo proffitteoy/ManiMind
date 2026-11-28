@@ -385,7 +385,18 @@ def test_end_to_end_failure_restart_single_shot_rework_alignment_and_delivery(pl
     send(reopened,'approve')
     assert send(reopened,'continue')['checkpoint']=='batch'
     send(reopened,'approve')
+    with pytest.raises(ValueError,match='timeline_confirmation_required'):
+        send(reopened,'continue')
+    assert control.load_control(reopened)['action']=='captions'
+    before_approval=next(a for a in control.load_control(reopened)['approvals'] if a['checkpoint']=='audio')
+    confirm_sentences(reopened)
+    assert next(a for a in control.load_control(reopened)['approvals'] if a['checkpoint']=='audio')==before_approval
     assert send(reopened,'continue')['checkpoint']=='final'
+    caption_root=Path(reopened.runtime_layout.output_dir)/'subtitles'
+    caption_files={str(p):p.read_bytes() for p in caption_root.rglob('*') if p.is_file()}
+    control.status(reopened)
+    control.work_list(reopened,'final')
+    assert {str(p):p.read_bytes() for p in caption_root.rglob('*') if p.is_file()}==caption_files
     evidence=control._read(plan,'review.evidence')['render_evidence']
     untouched={p:hashlib.sha256(Path(p).read_bytes()).hexdigest() for e in evidence
                if e['segment_id']!='shot-2' for p in e['artifact_files']}
@@ -396,11 +407,6 @@ def test_end_to_end_failure_restart_single_shot_rework_alignment_and_delivery(pl
     assert send(reopened,'continue')['targets']==['shot-2']
     send(reopened,'approve');assert send(reopened,'continue')['checkpoint']=='final'
     send(reopened,'approve')
-    with pytest.raises(ValueError,match='timeline_confirmation_required'):
-        send(reopened,'continue')
-    before_approval=next(a for a in control.load_control(reopened)['approvals'] if a['checkpoint']=='audio')
-    confirm_sentences(reopened)
-    assert next(a for a in control.load_control(reopened)['approvals'] if a['checkpoint']=='audio')==before_approval
     delivered=send(reopened,'continue')
     assert delivered['status']=='complete' and Path(delivered['delivery']['subtitle_file']).is_file()
     assert Path(delivered['delivery']['tts_output']).read_bytes()==audio_before
