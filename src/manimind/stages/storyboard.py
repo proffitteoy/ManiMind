@@ -1,0 +1,65 @@
+"""构建并验证既有正文与完整录音的独立分镜。"""
+
+from __future__ import annotations
+
+import json
+
+from ..artifact_store import read_project_output
+from ..context_assembly import PromptSectionCache
+from ..execution_control import digest
+from ..models import PipelineStage
+
+
+def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> dict:
+    from ..prompt_system import PromptRecipe, swiss_shot_plan_recipe, visual_reference_context
+    from ..audio_timeline import validate_timeline
+    from ..production_assets import shot_view
+    from ..swiss_production import validate_shot_plan
+    # Full-storyboard planning requires measured paragraph ranges, but does not
+    # require confirmed sentence subtitles or repeat the listening approval.
+    timeline = validate_timeline(plan,script,require_confirmed=False)
+    text=script.get('full_narration') or ''.join(r['narration'] for r in script['script_outline'])
+    catalog=read_project_output(plan,'formula.catalog').get('items',[])
+    formulas=[{**f,'id':f.get('id','formula-'+digest(f)[:16])} for f in catalog]
+    from ..audio_timeline import measured_markers, measured_audio_words
+    markers=sorted(measured_markers(plan,script))
+    recipe=PromptRecipe('audio-visual-plan','为已批准正文和完整录音规划独立镜头','镜头与媒介理由',
+        '正文与录音只读。一个段落可多镜，一个镜头可跨相邻段落。公式从来源目录引用，不添加到段落。'
+        '镜头采样范围必须使用提供的实测标记；镜头按顺序完整且不重不漏覆盖正文和录音。'
+        '缺定位时报告阻断，不估计时间，也不通过切换媒介绕过。保留已有稳定shot_id，HTML镜头最长45秒；'
+        '所有媒介的单个视觉节拍最长45秒，长Manim镜头必须有多个实测锚点和具体动作。',
+        'JSON包含shots数组、storyboard_master、handoff_notes。每镜包含shot_id、text_spans=[{start_char,end_char}]（Unicode半开区间）、'
+        'start_sample、end_sample（完整WAV半开采样范围）、renderer=html|manim|svg、title、reason、formula_refs、visual_beats、worker_instructions。')
+    def validate(value):
+        try:
+            shot_view(plan,value.get('shots'),require_complete=True)
+            if value.get('handoff_notes',{}).get('blocking_issues'):
+                raise ValueError('storyboard_blocking_issues:'+json.dumps(value['handoff_notes']['blocking_issues'],ensure_ascii=False))
+        except (KeyError,TypeError,AttributeError) as exc:
+            raise ValueError('independent_shot_contract_invalid:'+str(exc)) from exc
+        return value
+    reply,_=call_role(plan=plan,session_id=session_id,cfg=cfg,role_id='coordinator',
+        stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=recipe,
+        payload={'full_text':text,'blocks':script['script_outline'],'formula_catalog':formulas,
+                 'audio_timeline':timeline,'measured_sample_markers':markers,
+                 'measured_audio_words':measured_audio_words(plan),
+                 'previous_shots':previous.get('shots',[]),'research_summary':read_project_output(plan,'research.summary')},
+        prompt_cache=PromptSectionCache(),validate=validate)
+    validate(reply)
+    outline=shot_view(plan,reply['shots'],require_complete=True)
+    choices=[{'segment_id':r['segment_id'],'renderer':r['modality'],
+              'reason':r.get('reason') or '依据实测音轨和正文引用','object_continuity':r.get('object_continuity','')} for r in outline]
+    master={**reply,'script_outline':outline,'media_choices':choices,
+            'planner_brief':{**script.get('planner_brief',{}),'segment_priorities':[{'segment_id':c['segment_id'],
+                'primary_worker_path':c['renderer']} for c in choices]}}
+    html=[r for r in outline if r['modality']=='html']
+    if html:
+        def validate_html(value):
+            validate_shot_plan(value.get('swiss_shots'),html)
+            return value
+        value,_=call_role(plan=plan,session_id=session_id,cfg=cfg,role_id='coordinator',
+            stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=swiss_shot_plan_recipe(),
+            payload={'entries':html,'visual_references':visual_reference_context()},
+            prompt_cache=PromptSectionCache(),validate=validate_html)
+        validate_html(value);master['swiss_shots']=value['swiss_shots']
+    return master

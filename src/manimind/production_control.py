@@ -19,6 +19,7 @@ from .models import PipelineStage, SegmentModality, TaskStatus
 from .production_assets import source_bindings as _sources, visual_bindings as _visual_bindings
 from .runtime_store import _write_json, load_execution_task_snapshot, log_progress, persist_plan_snapshot
 from .stages import audio as audio_stage
+from .stages.storyboard import build_storyboard
 from .task_board import complete_task
 
 CHECKPOINTS = ('facts', 'script', 'audio', 'storyboard', 'batch', 'final')
@@ -136,6 +137,8 @@ def _work_bindings(plan,action: str) -> dict:
                 if os.environ.get(name): paths.append(Path(os.environ[name])/'manimind-model.json')
             if os.environ.get('MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO'):
                 paths.append(Path(os.environ['MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO']))
+    if action=='storyboard':
+        paths.append(root/'src/manimind/stages/storyboard.py')
     if action in {'storyboard','batch','samples','repair','captions','final'}:
         paths += [project/'audio-timeline.json',project/'timing_manifest.json']
     if action in {'batch','captions','final'}:
@@ -699,72 +702,6 @@ def _existing_script(plan, session, cfg) -> bool:
     return True
 
 
-def _visual_plan(plan, session, cfg) -> None:
-    from .executor import _call_json_role
-    from .prompt_system import PromptRecipe, swiss_shot_plan_recipe, visual_reference_context
-    from .audio_timeline import validate_timeline
-    from .production_assets import shot_view
-    from .swiss_production import validate_shot_plan
-    script = _read(plan, 'narration.script')
-    previous = _read(plan,'storyboard.master')
-    # Full-storyboard planning requires measured paragraph ranges, but does not
-    # require confirmed sentence subtitles or repeat the listening approval.
-    timeline = validate_timeline(plan,script,require_confirmed=False)
-    text=script.get('full_narration') or ''.join(r['narration'] for r in script['script_outline'])
-    catalog=_read(plan,'formula.catalog').get('items',[])
-    formulas=[{**f,'id':f.get('id','formula-'+digest(f)[:16])} for f in catalog]
-    from .audio_timeline import measured_markers, measured_audio_words
-    markers=sorted(measured_markers(plan,script))
-    recipe=PromptRecipe('audio-visual-plan','为已批准正文和完整录音规划独立镜头','镜头与媒介理由',
-        '正文与录音只读。一个段落可多镜，一个镜头可跨相邻段落。公式从来源目录引用，不添加到段落。'
-        '镜头采样范围必须使用提供的实测标记；镜头按顺序完整且不重不漏覆盖正文和录音。'
-        '缺定位时报告阻断，不估计时间，也不通过切换媒介绕过。保留已有稳定shot_id，HTML镜头最长45秒；'
-        '所有媒介的单个视觉节拍最长45秒，长Manim镜头必须有多个实测锚点和具体动作。',
-        'JSON包含shots数组、storyboard_master、handoff_notes。每镜包含shot_id、text_spans=[{start_char,end_char}]（Unicode半开区间）、'
-        'start_sample、end_sample（完整WAV半开采样范围）、renderer=html|manim|svg、title、reason、formula_refs、visual_beats、worker_instructions。')
-    def validate(value):
-        try:
-            shot_view(plan,value.get('shots'),require_complete=True)
-            if value.get('handoff_notes',{}).get('blocking_issues'):
-                raise ValueError('storyboard_blocking_issues:'+json.dumps(value['handoff_notes']['blocking_issues'],ensure_ascii=False))
-        except (KeyError,TypeError,AttributeError) as exc:
-            raise ValueError('independent_shot_contract_invalid:'+str(exc)) from exc
-        return value
-    reply,_=_call_json_role(plan=plan,session_id=session,cfg=cfg,role_id='coordinator',
-        stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=recipe,
-        payload={'full_text':text,'blocks':script['script_outline'],'formula_catalog':formulas,
-                 'audio_timeline':timeline,'measured_sample_markers':markers,
-                 'measured_audio_words':measured_audio_words(plan),
-                 'previous_shots':previous.get('shots',[]),'research_summary':_read(plan,'research.summary')},
-        prompt_cache=PromptSectionCache(),validate=validate)
-    validate(reply)
-    outline=shot_view(plan,reply['shots'],require_complete=True)
-    choices=[{'segment_id':r['segment_id'],'renderer':r['modality'],
-              'reason':r.get('reason') or '依据实测音轨和正文引用','object_continuity':r.get('object_continuity','')} for r in outline]
-    master={**reply,'script_outline':outline,'media_choices':choices,
-            'planner_brief':{**script.get('planner_brief',{}),'segment_priorities':[{'segment_id':c['segment_id'],
-                'primary_worker_path':c['renderer']} for c in choices]}}
-    html=[r for r in outline if r['modality']=='html']
-    if html:
-        def validate_html(value):
-            validate_shot_plan(value.get('swiss_shots'),html)
-            return value
-        value,_=_call_json_role(plan=plan,session_id=session,cfg=cfg,role_id='coordinator',
-            stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=swiss_shot_plan_recipe(),
-            payload={'entries':html,'visual_references':visual_reference_context()},
-            prompt_cache=PromptSectionCache(),validate=validate_html)
-        validate_html(value);master['swiss_shots']=value['swiss_shots']
-    # Write the rendering view only after both harness-validated operations.
-    # The manuscript file (and its approval identity) is never rewritten.
-    _write(plan,'storyboard.master',master)
-    sync_routes(plan)
-    changed={r['shot_id'] for r in master['shots'] if r not in previous.get('shots',[])}
-    for task in plan.execution_tasks:
-        if (task.stage==PipelineStage.DISPATCH and task.id.split('.')[1] in changed
-                or task.stage in {PipelineStage.REVIEW,PipelineStage.POST_PRODUCE,PipelineStage.PACKAGE}):
-            task.status=TaskStatus.PENDING
-
-
 def _perform_stage(plan, state):
     from . import executor as ex
     from .production_quality import require_audio_timing
@@ -861,7 +798,20 @@ def _perform_stage(plan, state):
             return
         return _wait(plan,state,'audio','storyboard')
     if action == 'storyboard':
-        _visual_plan(plan,session_id,config())
+        cfg = config()
+        script = _read(plan, 'narration.script')
+        previous = _read(plan,'storyboard.master')
+        master = build_storyboard(plan=plan,session_id=session_id,cfg=cfg,
+            script=script,previous=previous,call_role=ex._call_json_role)
+        # Write the rendering view only after both harness-validated operations.
+        # The manuscript file (and its approval identity) is never rewritten.
+        _write(plan,'storyboard.master',master)
+        sync_routes(plan)
+        changed={r['shot_id'] for r in master['shots'] if r not in previous.get('shots',[])}
+        for task in plan.execution_tasks:
+            if (task.stage==PipelineStage.DISPATCH and task.id.split('.')[1] in changed
+                    or task.stage in {PipelineStage.REVIEW,PipelineStage.POST_PRODUCE,PipelineStage.PACKAGE}):
+                task.status=TaskStatus.PENDING
         persist_plan_snapshot(plan=plan,session_id=session_id,source_manifest=source_manifest)
         return _wait(plan,state,'storyboard','batch')
     if action in {'batch','samples','repair'}:

@@ -46,6 +46,60 @@ def confirm_sentences(plan):
         'confirmed':True} for row in script['script_outline']])
 
 
+@pytest.mark.parametrize('renderer,fault,expected_calls', [
+    ('manim', None, 1), ('html', None, 2), ('html', 'main', 1), ('html', 'html', 2),
+])
+def test_storyboard_builder_does_not_commit_before_controller(plan, monkeypatch, renderer, fault, expected_calls):
+    from manimind import executor
+    from manimind.stages.storyboard import build_storyboard
+
+    prepare_audio(plan, monkeypatch)
+    send(plan, 'approve', listening_checks={'whole_recording': True})
+    script = control._read(plan, 'narration.script')
+    previous = control._read(plan, 'storyboard.master')
+    script_before, previous_before = deepcopy(script), deepcopy(previous)
+    task_before = [task.to_dict() for task in plan.execution_tasks]
+    checkpoint = deepcopy(snapshot(plan).config)
+    root = Path(plan.runtime_layout.project_context_dir)
+    timing = json.loads((root / 'timing_manifest.json').read_text(encoding='utf-8'))
+    protected = [output_path_for_key(plan, 'unused', f'{plan.project_id}.{name}')
+                 for name in ['narration.script', 'storyboard.master']]
+    protected += [Path(timing['complete_audio_path']), root / 'timing_manifest.json', timeline_path(plan)]
+    contents = {path: path.read_bytes() for path in protected}
+    delegate = executor._call_json_role
+    calls = []
+
+    def call(**kwargs):
+        calls.append(kwargs['recipe'].name)
+        value, meta = delegate(**kwargs)
+        if kwargs['recipe'].name == 'audio-visual-plan':
+            for shot in value['shots']:
+                shot['renderer'] = renderer
+            if fault == 'main':
+                value['handoff_notes']['blocking_issues'] = ['缺少实测定位']
+        elif fault == 'html':
+            value['swiss_shots'] = []
+        return value, meta
+
+    def build():
+        return build_storyboard(plan=plan, session_id='builder-contract', cfg=object(),
+                                script=script, previous=previous, call_role=call)
+
+    if fault:
+        with pytest.raises(ValueError, match='storyboard_blocking_issues' if fault == 'main' else 'swiss_'):
+            build()
+    else:
+        master = build()
+        assert all(shot['renderer'] == renderer for shot in master['shots'])
+        assert bool(master.get('swiss_shots')) == (renderer == 'html')
+        assert master['script_outline'] and master['media_choices']
+    assert len(calls) == expected_calls
+    assert script == script_before and previous == previous_before
+    assert [task.to_dict() for task in plan.execution_tasks] == task_before
+    assert snapshot(plan).config == checkpoint
+    assert all(path.read_bytes() == contents[path] for path in protected)
+
+
 def test_queries_and_projection_tampering_do_not_write_or_advance_graph(plan,monkeypatch):
     _install_executor_stubs(monkeypatch)
     assert control.migration_preview(plan)['read_only']
