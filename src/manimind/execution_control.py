@@ -239,12 +239,11 @@ def controlled_worker(function):
                                                        if s.get('segment_id')==segment.id]}
         formulas = entry.get('formulas',segment.formulas)
         local['formula_catalog'] = [f for f in shared.get('formula_catalog',[]) if f.get('formula') in formulas]
+        previous_source = None
         if _revision(plan).get(target,0) or _revision(plan).get(segment.id,0):
             kind=task.owner_role.removesuffix('_worker')
             folder=Path(plan.runtime_layout.output_dir)/kind/segment.id
-            source=folder/shot['shot_id']/'slots.json' if shot else folder/('scene.py' if kind=='manim' else 'scene.svg')
-            if source.is_file():
-                local['_previous_source'] = source.read_text(encoding='utf-8-sig')[:24000]
+            previous_source=folder/shot['shot_id']/'slots.json' if shot else folder/('scene.py' if kind=='manim' else 'scene.svg')
         kwargs['shared_context'] = local
         if task.owner_role == 'html_worker' and shot is None:
             return function(*args, **kwargs)
@@ -272,6 +271,21 @@ def controlled_worker(function):
             from .worker_adapters import WorkerRunResult
             from .production_control import _visual_bindings
             from .production_quality import require_media_quality
+            if previous_source is not None:
+                from .production_control import resolve_agent_work_reference
+                scope = current_task()
+                reference = resolve_agent_work_reference(plan, scope)
+                origin = (Path(reference['path']) if reference else
+                          Path(plan.runtime_layout.session_context_root) / kwargs['session_id'] /
+                          'agent-work-inputs' / digest(scope['identity']))
+                frozen = origin / 'initial-source.json'
+                if not frozen.is_file():
+                    # Freeze before the first candidate can overwrite the output.
+                    # Missing old source is also a stable input, not a reason to
+                    # read the new candidate as a different starting point later.
+                    _write_json(frozen, {'source': previous_source.read_text(encoding='utf-8-sig')[:24000]
+                                        if previous_source.is_file() else None})
+                local['_previous_source'] = json.loads(frozen.read_text(encoding='utf-8'))['source']
             dependency=digest({'inputs':deps,'rules':_visual_bindings(),
                 'adapter':hashlib.sha256(Path(__file__).with_name('worker_adapters.py').read_bytes()).hexdigest()})
             cache=root/'tool-results'/task.id/(dependency+'.json')
@@ -661,6 +675,17 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             committed = sum(r['cost'] if r['cost'] is not None else (r['reservation'] or 0) for r in rows)
             if committed + reserve > budget['amount'] + 1e-12:
                 raise RequestBlocked('project_budget_exceeded')
+        prepared_request = None
+        if scope.get('agent_work_dir'):
+            from .runtime_store import _write_json
+            work_dir = Path(scope['agent_work_dir']).resolve()
+            session_root = Path(scope['plan'].runtime_layout.session_context_root).resolve()
+            if not work_dir.is_relative_to(session_root):
+                raise RequestBlocked('agent_request_evidence_outside_sessions')
+            prepared_request = work_dir / 'requests' / f'{request_hash}.json'
+            _write_json(prepared_request, {'operation_id': operation, 'request_hash': request_hash,
+                        'route': route, 'endpoint': redact_log(endpoint),
+                        'payload': json.loads(redact_log(encoded))})
         stamp = now()
         # Legacy schema requires an integer; zero means no output reservation.
         # Metadata retains None, and an unbounded monetary reservation is None.
@@ -694,6 +719,9 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                 'request_id': response.get('_request_id') or response.get('id'),
                 'model': response.get('model') or model, 'input_bytes': text_bytes,
                 'image_count': image_count, 'reserved_output': limits['output_tokens']}
+        if prepared_request is not None:
+            meta.update(prepared_request_path=str(prepared_request),
+                        prepared_request_sha256=hashlib.sha256(prepared_request.read_bytes()).hexdigest())
         from .runtime_store import _write_json
         cache_root=scope['root'].parent.parent/'cache/request-responses'/digest(str(scope['root'].resolve()))[:16]
         cache_path=cache_root/f'{attempt_id}-{digest([operation,request_hash])}.json'
