@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
+import json
+import re
 from pathlib import Path
 from typing import Any
 
-from .models import InputDocRole, InputDocument, SourceBundle
+from .models import InputDocRole, InputDocument, ProjectPlan, SourceBundle
 
 
 @dataclass(slots=True)
@@ -203,3 +206,177 @@ def documents_for_role(
         for doc in docs
         if not doc.consumer_roles or role_id in doc.consumer_roles
     ]
+
+
+def extract_formulas(text: str) -> list[str]:
+    formulas: list[str] = []
+    for match in re.findall(r"\$\$(.+?)\$\$", text, flags=re.DOTALL):
+        value = match.strip()
+        if value:
+            formulas.append(value)
+    if formulas:
+        return formulas[:16]
+
+    for match in re.findall(r"\$(.+?)\$", text):
+        value = match.strip()
+        if value:
+            formulas.append(value)
+    return formulas[:16]
+
+
+def _clean_glossary_candidate(value: str) -> str:
+    candidate = re.sub(r"\s+", " ", value).strip("：:;；,.，。[]()（）{}\"'“”`")
+    if len(candidate) < 2 or len(candidate) > 40:
+        return ""
+    if any(token in candidate for token in ("$$", "\\", "->", "=>")):
+        return ""
+    return candidate
+
+
+def _extract_glossary_seeds(source_text: str) -> list[str]:
+    candidates: list[str] = []
+    normalized = source_text.replace("\r\n", "\n")
+
+    for line in normalized.splitlines():
+        if line.lstrip().startswith("###"):
+            heading = _clean_glossary_candidate(line.lstrip("# ").strip())
+            if heading:
+                candidates.append(heading)
+
+    patterns = [
+        r"[“\"]([^“”\"\n]{2,40})[”\"]",
+        r"\[\[([^\]#]{2,40})(?:#[^\]]*)?\]\]",
+        r"\*\*([^*\n]{2,40})\*\*",
+    ]
+    for pattern in patterns:
+        for match in re.findall(pattern, normalized):
+            candidate = _clean_glossary_candidate(match)
+            if candidate:
+                candidates.append(candidate)
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in candidates:
+        key = item.replace(" ", "").lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(item)
+        if len(deduped) >= 12:
+            break
+    return deduped
+
+
+def document_payloads(docs: list[Any]) -> list[dict[str, Any]]:
+    payloads: list[dict[str, Any]] = []
+    for item in docs:
+        text = getattr(item, "text", "") or ""
+        excerpt = text[:200000]
+        payloads.append(
+            {
+                "path": getattr(item, "path", ""),
+                "doc_role": getattr(item, 'doc_role', 'raw_material'),
+                "consumer_roles": getattr(item, 'consumer_roles', []),
+                "kind": getattr(item, "kind", ""),
+                "warning": getattr(item, "warning", None),
+                "excerpt": excerpt,
+                "source_chars": len(text),
+                "excerpt_truncated": len(excerpt) < len(text),
+            }
+        )
+    return payloads
+
+
+def load_source_context(plan: ProjectPlan) -> dict[str, Any]:
+    from dataclasses import asdict
+    from .execution_control import digest
+    paths = plan.source_bundle.source_paths()
+    identity = {'files':{str(p):hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths},
+                'documents':[d.to_dict() for d in plan.source_bundle.documents],
+                'extractor':hashlib.sha256(Path(__file__).with_name('ingest.py').read_bytes()).hexdigest()}
+    import importlib.metadata
+    try:
+        identity['pdf_runtime']=importlib.metadata.version('pypdf')
+    except importlib.metadata.PackageNotFoundError:
+        identity['pdf_runtime']=None
+    cache = Path(plan.runtime_layout.project_context_dir).parent.parent/'cache/source-text'/f'{digest(identity)}.json'
+    try:
+        cached=json.loads(cache.read_text(encoding='utf-8')) if cache.exists() else {}
+    except (OSError,json.JSONDecodeError):
+        cached={}
+    if not isinstance(cached,dict):cached={}
+    if cached.get('identity')==identity and cached.get('extraction_sha256')==digest(cached.get('documents')):
+        docs = [SourceDocument(**row) for row in cached['documents']]
+    else:
+        docs = load_source_documents(plan.source_bundle, base_dir=Path.cwd())
+        from .runtime_store import _write_json
+        rows=[asdict(doc) for doc in docs]
+        _write_json(cache,{'identity':identity,'documents':rows,'extraction_sha256':digest(rows)})
+    source_text = concatenate_documents(docs)
+    source_excerpt = source_text[:12000] if source_text else ""
+    return {
+        "docs": docs,
+        "source_text": source_text,
+        "source_excerpt": source_excerpt,
+        "seed_formulas": extract_formulas(source_text),
+        "seed_glossary": _extract_glossary_seeds(source_text),
+    }
+
+
+def source_chunks(plan: ProjectPlan) -> list[dict]:
+    """Cover every source character once, preserving reproducible offsets."""
+    chunks = []
+    for doc in load_source_context(plan)['docs']:
+        start = 0
+        while start < len(doc.text) or (not doc.text and start==0):
+            low, high = start, len(doc.text)
+            while low < high:
+                middle = (low+high+1)//2
+                if len(doc.text[start:middle].encode('utf-8')) <= 72000:
+                    low=middle
+                else:
+                    high=middle-1
+            end = low
+            if end < len(doc.text):
+                paragraph=doc.text.rfind('\n',start,end)
+                if paragraph > start+(end-start)*.7:
+                    end=paragraph+1
+            text=doc.text[start:end]
+            chunks.append({**doc.to_dict(),'excerpt':text,'source_chars':len(doc.text),
+                           'start_char':start,'end_char':end,'excerpt_truncated':False,
+                           'source_sha256':hashlib.sha256(doc.text.encode()).hexdigest()})
+            if not doc.text:
+                break
+            start=end
+    return chunks
+
+
+def relevant_documents(plan: ProjectPlan, candidate: Any, max_bytes: int = 72000) -> list[dict]:
+    """Deterministic source windows with offsets; incomplete coverage is explicit."""
+    query=json.dumps(candidate,ensure_ascii=False)
+    terms=set(re.findall(r'[A-Za-z][A-Za-z0-9_-]{2,}',query.lower()))
+    for phrase in re.findall(r'[\u3400-\u9fff]+',query):
+        terms.update(phrase[i:i+2] for i in range(len(phrase)-1))
+    documents=load_source_context(plan)['docs']
+    result=[]
+    allowance=max_bytes//max(1,len(documents))
+    for doc in documents:
+        windows=[]
+        for start in range(0,len(doc.text),2500):
+            text=doc.text[start:start+2500]
+            score=sum(min(3,text.lower().count(term)) for term in terms)
+            windows.append((score,start,text))
+        picked=[];used=0
+        for score,start,text in sorted(windows,key=lambda row:(-row[0],row[1])):
+            size=len(text.encode())
+            if used+size>allowance:
+                continue
+            picked.append((start,text));used+=size
+        result.append({**doc.to_dict(),'source_chars':len(doc.text),
+            'source_sha256':hashlib.sha256(doc.text.encode()).hexdigest(),
+            'windows':[{'start_char':start,'end_char':start+len(text)}
+                       for start,text in sorted(picked)],
+            'excerpt':'\n\n'.join(text for _,text in sorted(picked)),
+            'excerpt_truncated':used<len(doc.text.encode()),
+            'coverage':'selected source windows; mark missing rather than approve claims requiring unseen material'})
+    return result

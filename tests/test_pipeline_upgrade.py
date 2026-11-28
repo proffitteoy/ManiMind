@@ -12,7 +12,7 @@ import pytest
 from manimind import humanizer
 from manimind.ingest import load_source_documents, production_brief
 from manimind.models import SourceBundle
-from manimind.executor import _load_sources, _document_payloads
+from manimind.ingest import load_source_context, document_payloads
 from manimind.execution_control import run_logged_process
 from test_execution_control import plan
 from production_fixtures import understanding_reply
@@ -137,9 +137,9 @@ def test_typed_materials_override_legacy_paths_and_focus_is_not_evidence(plan,tm
     focus=tmp_path/'重点.md';focus.write_text('重点解释构造为何有用。',encoding='utf-8')
     plan.source_bundle=SourceBundle(paper_path='does-not-exist.pdf',documents=[
         {'path':str(raw),'role':'raw_material'},{'path':str(focus),'role':'focus_points'}])
-    docs=_load_sources(plan)['docs']
+    docs=load_source_context(plan)['docs']
     assert [d.doc_role for d in docs]==['raw_material','focus_points']
-    assert _document_payloads(docs)[1]['doc_role']=='focus_points'
+    assert document_payloads(docs)[1]['doc_role']=='focus_points'
     papers=humanizer.source_documents(docs)
     assert len(papers)==1 and papers[0]['source']==str(raw)
     assert production_brief(docs)[0]['text']==focus.read_text(encoding='utf-8')

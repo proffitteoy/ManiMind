@@ -114,6 +114,8 @@ def _work_bindings(plan,action: str) -> dict:
     root=Path(__file__).resolve().parents[2]
     paths=[root/'src/manimind/prompt_system.py',root/'src/manimind/context_assembly.py']
     paths+=list((root/'resources/prompts').rglob('*.md'))
+    if action in {'facts','script'}:
+        paths.append(root/'src/manimind/ingest.py')
     if action=='script':
         paths+=list((root/'resources/skills/mathematician-humanizer').rglob('*.md'))
     project=Path(plan.runtime_layout.project_context_dir)
@@ -267,10 +269,11 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
                         if explicit.get(key) is not None and send_limit is not None else None
                         for key in ('input_bytes','output_tokens','images')}})
     if action == 'facts':
-        from .executor import _source_chunks, _research_merge_count
-        count=len(_source_chunks(plan))
+        from .ingest import source_chunks
+        from .stages.summarize import research_merge_count
+        count=len(source_chunks(plan))
         add('summarize', 'explore.references', 'research',count)
-        add('summarize', 'summarize.research', 'research',_research_merge_count(count))
+        add('summarize', 'summarize.research', 'research',research_merge_count(count))
     if action in {'facts', 'script'}:
         add('plan', 'plan.research_brief', 'script')
         add('plan', 'plan.storyboard', 'script', 2+2*corrections,

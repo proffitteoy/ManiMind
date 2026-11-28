@@ -122,9 +122,9 @@ def _pending_script(plan, current):
         try:
             if isinstance(draft.get('full_narration'),str) and (record.get('writing_version')==3 or not draft.get('script_outline')):
                 from .humanizer import text_outline
-                from .executor import _extract_formulas
+                from .ingest import extract_formulas
                 rows = text_outline(draft['full_narration'],draft['narrative_contract'],
-                    _extract_formulas(draft['full_narration']),[s.id for s in plan.segments])
+                    extract_formulas(draft['full_narration']),[s.id for s in plan.segments])
             else:
                 rows = _normalize_storyboard_outline(plan,draft.get('script_outline'))
             if record['recipe']=='humanizer-editorial' and record.get('writing_version')!=3 and draft.get('script_outline'):
