@@ -139,7 +139,7 @@
       "y": -340,
       "width": 340,
       "height": 330,
-      "text": "# workflow.py + executor.py\n\nworkflow：manifest唯一解析与计划构建\nCLI/API/两个终端共用现有ProjectPlan\n旧main解析名仅保留导入别名\nexecutor：既有角色与渲染输入视图\n原文分块 / 同层归并：有界并发，按原顺序汇总\n研究 → 讲稿双审 → 人工审稿\n口播双审 → 整稿录音 → 完整试听\nASR与全轨响度重叠；局部响度有界并发\n独立镜头与样片 → 每批默认3镜并发\n图片审核包有界并发 → 全片汇总\n最终独立审核 → 人工观看 → 交付",
+      "text": "# workflow / executor / stages\n\nworkflow：manifest唯一解析与计划构建\nCLI/API/两个终端共用ProjectPlan\nexecutor.run_script_stage：讲稿与独立双审\nstages/audio：口播双审 → 整稿录音 → 实测分析\nPlanRunner：组合唯一实现，保留旧模式与返回\n调用内字典交接，不新增持久状态\n原文分块 / 同层归并：有界并发、原序汇总\n先保存完整WAV，再分析与完整试听\nASR/全轨响度重叠；局部响度有界并发\n独立镜头与样片 → 每批默认3镜并发\n图片审核包并发 → 最终审核 → 人工观看 → 交付",
       "color": "4"
     },
     {
@@ -159,7 +159,7 @@
       "y": 310,
       "width": 340,
       "height": 190,
-      "text": "# task_board.py + review_workflow.py\n\n任务结果为 Graph 的兼容视图\n人工批准绑定明确版本与范围\n手工状态不能越过 Graph\n禁止跳过独立审核",
+      "text": "# task_board.py + review_workflow.py\n\ncomplete_task：核对输出并保存任务结果\n任务结果为 Graph 的兼容视图\n人工批准绑定明确版本与范围\n手工状态不能越过 Graph\n禁止跳过独立审核",
       "color": "3"
     },
     {
@@ -169,7 +169,7 @@
       "y": 570,
       "width": 340,
       "height": 250,
-      "text": "# runtime_store.py + artifact_store.py\n\nartifact_store：项目产物读写与原子JSON替换\nruntime_store：会话事件 / 长短期上下文\n并发上下文包和trace独立文件名；最新指针/事件/汇总线程锁\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results",
+      "text": "# runtime_store.py + artifact_store.py\n\nartifact_store：项目产物、软读/必需检查、原子JSON\nruntime_store：会话事件、进度日志、长短期上下文\n并发上下文包/trace独立文件；指针/事件/汇总写锁\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results\n音频冻结新增audio及三个共享模块指纹\n旧工作失配须预检，原未知发送仍阻断",
       "color": "1"
     },
     {
