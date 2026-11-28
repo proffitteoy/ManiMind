@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from .execution_control import digest, PROFILES
+from .execution_control import bounded_map, digest, PROFILES, worker_limit
 from .runtime_store import _write_json
 from .prompt_system import PromptRecipe
 from .context_assembly import PromptSectionCache
@@ -178,7 +178,7 @@ def audit_visual_units(plan, session_id: str, cfg, units: list[dict], call) -> l
     for name,limits in resources.items():
         selected=[unit for unit in pending if bool(unit.get('formulas'))==(name=='audit')]
         batches+=pack_units(selected,max_images=limits['images'],max_text_bytes=limits['input_bytes'])
-    for batch in batches:
+    def audit_batch(batch):
         payload, images = unit_packet(batch)
         reply, meta = call(plan=plan,session_id=session_id,cfg=cfg,role_id='reviewer',stage=PipelineStage.REVIEW,
             task_id='review.outputs',recipe=recipe,payload=payload,images=images,
@@ -187,6 +187,7 @@ def audit_visual_units(plan, session_id: str, cfg, units: list[dict], call) -> l
         swiss = {c.get('shot_id'):c for c in reply.get('swiss_shot_checks',[])}
         if set(checks) != {u['unit_id'] for u in batch}:
             raise ValueError('visual_unit_review_coverage_required')
+        results = []
         for unit in batch:
             check = checks[unit['unit_id']]
             if check.get('status')!='ok' or not str(check.get('evidence','')).strip():
@@ -200,7 +201,12 @@ def audit_visual_units(plan, session_id: str, cfg, units: list[dict], call) -> l
             result = {'unit_id':unit['unit_id'],'binding':unit['binding'],'status':'ok',
                       'check':check,'swiss_check':swiss_check,'request':meta}
             _write_json(cache_path(unit),result)
-            cached[unit['unit_id']] = result
+            results.append(result)
+        return results
+    for results in bounded_map(audit_batch, batches,
+                               max_workers=worker_limit('MANIMIND_REVIEW_MAX_WORKERS')):
+        for result in results:
+            cached[result['unit_id']] = result
     return [cached[u['unit_id']] for u in units]
 
 

@@ -14,6 +14,7 @@ import re
 import sys
 import time
 from typing import Any
+from uuid import uuid4
 
 from .artifact_store import has_output_key, output_path_for_key, write_output_key
 from .bootstrap import sanitize_identifier
@@ -25,6 +26,7 @@ from .contract_store import (
 )
 from .context_assembly import PromptSectionCache
 from .failure import classify_failure
+from .execution_control import bounded_map, worker_limit
 from .ingest import concatenate_documents, load_source_documents
 from .llm_client import (
     LLMRequestError,
@@ -817,7 +819,7 @@ def _call_json_role(
         if isinstance(item, dict) and isinstance(item.get("key"), str)
     ]
     t0 = time.perf_counter()
-    trace_id = f"{sanitize_identifier(session_id)}-{sanitize_identifier(role_id)}-{int(time.time() * 1000)}"
+    trace_id = f"{sanitize_identifier(session_id)}-{sanitize_identifier(role_id)}-{uuid4().hex}"
     route_label = "unknown"
     meta = {}
     _log_progress(session_id,recipe.name,'开始 '+role_id)
@@ -989,11 +991,7 @@ def _planned_primary_worker_path(
 
 
 def _read_dispatch_worker_limit(default: int = 3) -> int:
-    raw = os.environ.get("MANIMIND_DISPATCH_MAX_WORKERS", str(default)).strip()
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        return default
+    return worker_limit('MANIMIND_DISPATCH_MAX_WORKERS', default)
 
 
 def _prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=None) -> list[dict]:
@@ -1550,13 +1548,17 @@ def run_summarize_stage(
         findings=[]
     else:
         _log_progress(session_id,'explorer-findings',f'复用已完成的 {len(findings)} 个材料读取结果')
-    for chunk in pending_chunks:
+    def scan_chunk(chunk):
         from .execution_control import digest
         part={**explorer_payload,'documents':[chunk],'source_excerpt':'',
               'humanizer_document_id':next((d['document_id'] for d in papers if d['source']==chunk['path']),None),
               'operation_key':digest([chunk['path'],chunk['source_sha256'],chunk['start_char'],chunk['end_char']])}
-        finding, explorer_meta = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,role_id='explorer',
-            stage=PipelineStage.SUMMARIZE,task_id='explore.references',recipe=explorer_recipe(),payload=part,prompt_cache=prompt_cache)
+        return _call_json_role(cfg=cfg,plan=plan,session_id=session_id,role_id='explorer',
+            stage=PipelineStage.SUMMARIZE,task_id='explore.references',recipe=explorer_recipe(),payload=part,
+            prompt_cache=PromptSectionCache())
+    scanned = bounded_map(scan_chunk, pending_chunks,
+                          max_workers=worker_limit('MANIMIND_RESEARCH_MAX_WORKERS'))
+    for finding, explorer_meta in scanned:
         findings.append(finding)
     explorer_findings = {key:[item for finding in findings for item in finding.get(key,[])] for key in
         ('document_findings','formula_candidates','glossary_candidates','story_beats','risk_flags','source_highlights')}
@@ -1629,14 +1631,16 @@ def run_summarize_stage(
     level=0
     while len(findings)>4 and not _research_payload_fits(plan,session_id,
             {**lead_payload,'explorer_findings':findings},lead_summary_recipe(),prompt_cache):
-        merged=[]
-        for index in range(0,len(findings),4):
+        def merge_group(index):
             result,_ = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,role_id='lead',
                 stage=PipelineStage.SUMMARIZE,task_id='summarize.research',recipe=lead_summary_recipe(),
                 payload={**lead_payload,'explorer_findings':findings[index:index+4],
-                         'operation_key':digest(['merge',level,index,[c['source_sha256'] for c in chunks]])},prompt_cache=prompt_cache)
-            merged.append(result)
-        findings=merged;level+=1
+                         'operation_key':digest(['merge',level,index,[c['source_sha256'] for c in chunks]])},
+                prompt_cache=PromptSectionCache())
+            return result
+        findings=bounded_map(merge_group, range(0,len(findings),4),
+                             max_workers=worker_limit('MANIMIND_RESEARCH_MAX_WORKERS'))
+        level+=1
     lead_payload['explorer_findings'] = findings
     lead_payload['documents'] = _relevant_documents(plan,{'explorer_findings':findings})
     lead_payload['operation_key'] = digest(['final',[c['source_sha256'] for c in chunks]])

@@ -141,7 +141,9 @@ def test_reported_legacy_json_failure_can_reuse_finished_scans_only_with_matchin
     assert _source_findings_cache(plan,chunks)[2] is None
 
 
-def test_summarize_five_materials_needs_one_final_lead_call(plan,tmp_path,monkeypatch):
+@pytest.mark.parametrize('merge',[False,True])
+def test_summarize_five_materials_needs_one_final_lead_call(plan,tmp_path,monkeypatch,merge):
+    import threading
     from manimind.models import SourceBundle
     from manimind.context_assembly import PromptSectionCache
     from manimind.executor import run_ingest_stage,run_summarize_stage
@@ -152,16 +154,34 @@ def test_summarize_five_materials_needs_one_final_lead_call(plan,tmp_path,monkey
         files.append({'path':str(path),'role':'raw_material'})
     plan.source_bundle=SourceBundle(documents=files)
     calls=[]
+    caches=[]
+    barrier=threading.Barrier(3,timeout=3)
+    merge_barrier=threading.Barrier(2,timeout=3)
+    monkeypatch.setenv('MANIMIND_RESEARCH_MAX_WORKERS','3')
+    if merge:
+        monkeypatch.setattr('manimind.executor._research_payload_fits',lambda *args:False)
     def call(**kwargs):
         calls.append(kwargs['role_id'])
         if kwargs['role_id']=='explorer':
-            return {key:[] for key in ('document_findings','formula_candidates','glossary_candidates',
-                'story_beats','risk_flags','source_highlights')},{'source':'offline-fixture'}
-        assert kwargs['role_id']=='lead' and len(kwargs['payload']['explorer_findings'])==5
+            caches.append(kwargs['prompt_cache'])
+            path=kwargs['payload']['documents'][0]['path']
+            if path in [f['path'] for f in files[:3]]:
+                barrier.wait()
+            return {**{key:[] for key in ('formula_candidates','glossary_candidates',
+                'story_beats','risk_flags','source_highlights')},'document_findings':[{'path':path}]},{'source':'offline-fixture'}
+        assert kwargs['role_id']=='lead'
+        findings=kwargs['payload']['explorer_findings']
+        paths=[row['path'] for finding in findings for row in finding['document_findings']]
+        if merge and len(findings) in (1,4):
+            merge_barrier.wait()
+            return {'research_summary':'同层材料归并。','document_findings':[{'path':p} for p in paths]},{}
+        assert len(findings)==(2 if merge else 5)
+        assert paths==[f['path'] for f in files]
         assert kwargs['payload']['documents'][0]['windows']
         return {'research_summary':'这些材料展示构造的条件与结果。','glossary_terms':[],
             'formula_catalog':[],'style_guide':[]},{'source':'offline-fixture'}
     monkeypatch.setattr('manimind.executor._call_json_role',wrap_role(call))
     run_ingest_stage(plan=plan,session_id='offline')
     run_summarize_stage(plan=plan,session_id='offline',cfg=object(),prompt_cache=PromptSectionCache())
-    assert calls==['explorer']*5+['lead']
+    assert calls==['explorer']*5+['lead']*(3 if merge else 1)
+    assert len({id(c) for c in caches})==5
