@@ -207,7 +207,8 @@ def sync_routes(plan) -> None:
     for task in generated:
         if task.id in old:
             previous = old[task.id]
-            task.status, task.blocked_reason = previous.status, previous.blocked_reason
+            for name in ('status', 'blocked_reason', 'blocked_at', 'last_progress', 'last_progress_at'):
+                setattr(task, name, getattr(previous, name))
     plan.tasks = workers
     plan.agent_profiles = build_agent_profiles(plan.project_id,workers)
     plan.execution_tasks = generated
@@ -226,7 +227,8 @@ def sync_script_segments(plan, rows) -> None:
     plan.execution_tasks = build_execution_tasks(plan.project_id,plan.tasks)
     for task in plan.execution_tasks:
         if task.id in old:
-            task.status = old[task.id].status
+            for name in ('status', 'blocked_reason', 'blocked_at', 'last_progress', 'last_progress_at'):
+                setattr(task, name, getattr(old[task.id], name))
     plan.agent_profiles = build_agent_profiles(plan.project_id,plan.tasks)
     plan.review_checkpoints = build_review_checkpoints(plan.project_id,plan.tasks)
 

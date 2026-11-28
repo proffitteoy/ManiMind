@@ -142,8 +142,8 @@ def restore_tasks(plan, state):
     for task in plan.execution_tasks:
         row = rows.get(task.id)
         task.status = TaskStatus(row['status']) if row else TaskStatus.PENDING
-        if row:
-            task.blocked_reason = row.get('blocked_reason')
+        for name in ('blocked_reason', 'blocked_at', 'last_progress', 'last_progress_at'):
+            setattr(task, name, row.get(name) if row else None)
 
 
 def migrate(plan) -> dict:
