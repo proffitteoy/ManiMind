@@ -4,12 +4,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from .bootstrap import sanitize_identifier
 from .models import PipelineStage, ProjectPlan
+
+
+def write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Replace a JSON document only after its complete bytes are flushed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps(payload, ensure_ascii=False, indent=2)
+    tmp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    with tmp_path.open("w", encoding="utf-8") as handle:
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp_path, path)
 
 
 def _safe_key_name(key: str) -> str:
@@ -38,12 +52,17 @@ def write_output_key(
 ) -> Path:
     """按键写入结构化产物文件。"""
     target = output_path_for_key(plan, session_id, key)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    write_json(target, payload)
     return target
+
+
+def read_project_output(plan: ProjectPlan, name: str) -> dict:
+    path = output_path_for_key(plan, 'unused', f'{plan.project_id}.{name}')
+    return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+
+
+def write_project_output(plan: ProjectPlan, name: str, payload: dict) -> None:
+    write_output_key(plan, 'unused', f'{plan.project_id}.{name}', payload)
 
 
 def has_output_key(plan: ProjectPlan, session_id: str, key: str) -> bool:

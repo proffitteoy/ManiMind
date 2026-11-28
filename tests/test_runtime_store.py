@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from manimind.bootstrap import build_runtime_layout
 from manimind.context_assembly import build_context_packet
 from manimind.models import (
@@ -23,6 +25,36 @@ from manimind.runtime_store import (
     persist_task_update,
 )
 from manimind.workflow import build_project_plan
+
+
+def test_artifact_and_runtime_json_use_the_same_serialized_bytes(tmp_path):
+    from manimind.artifact_store import write_output_key
+    from manimind.runtime_store import _write_json
+
+    plan=_demo_plan(tmp_path)
+    payload={'说明':'原稿与 $x^2$ 保持原文。','rows':[{'text':'第一句。\n第二句。','value':1.5}]}
+    artifact=write_output_key(plan,'one','demo.research.summary',payload)
+    snapshot=tmp_path/'snapshot.json'
+    _write_json(snapshot,payload)
+    assert artifact.read_bytes()==snapshot.read_bytes()
+    assert json.loads(artifact.read_text(encoding='utf-8'))==payload
+
+
+def test_atomic_json_replace_failure_keeps_the_last_complete_document(tmp_path,monkeypatch):
+    from manimind.runtime_store import _write_json
+
+    path=tmp_path/'state.json'
+    _write_json(path,{'version':'confirmed','原稿':'保留这句话。'})
+    before=path.read_bytes()
+    def unavailable(*args):
+        raise OSError('replacement temporarily unavailable')
+    with monkeypatch.context() as patch:
+        patch.setattr('os.replace',unavailable)
+        with pytest.raises(OSError,match='temporarily unavailable'):
+            _write_json(path,{'version':'candidate','原稿':'新的候选。'})
+    assert path.read_bytes()==before
+    assert json.loads(path.read_text(encoding='utf-8'))['version']=='confirmed'
+
 
 
 def _demo_plan(root: Path):

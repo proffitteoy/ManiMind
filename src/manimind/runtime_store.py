@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 from typing import Any
 
+from .artifact_store import write_json as _write_json
 from .bootstrap import sanitize_identifier
 from .models import EventType, PipelineStage, ProjectPlan
 from .runtime import apply_runtime_snapshot, derive_current_stage, load_project_runtime
@@ -16,17 +17,6 @@ from .runtime import apply_runtime_snapshot, derive_current_stage, load_project_
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def _write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    content = json.dumps(payload, ensure_ascii=False, indent=2)
-    tmp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    with tmp_path.open("w", encoding="utf-8") as handle:
-        handle.write(content)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp_path, path)
 
 
 def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
