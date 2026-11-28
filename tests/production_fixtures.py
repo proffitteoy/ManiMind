@@ -230,7 +230,7 @@ def install_voice(monkeypatch):
             'candidate':candidate,'candidate_sha256':fingerprint(candidate),
             'audit':{'status':'pass','candidate_sha256':fingerprint(candidate)}}),encoding='utf-8')
         return result
-    monkeypatch.setattr('manimind.executor._prepare_spoken_narration',prepare)
+    monkeypatch.setattr('manimind.stages.audio.prepare_spoken_narration',prepare)
     def complete_check(path,*args,**kwargs):
         from manimind.audio_quality import COMPLETE_TAKE_POLICY
         return {'status':'pass','issues':[],'wav_sha256':hashlib.sha256(Path(path).read_bytes()).hexdigest(),

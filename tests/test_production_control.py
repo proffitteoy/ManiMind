@@ -8,6 +8,7 @@ from manimind.artifact_store import output_path_for_key
 from manimind.production_control import (advance, decide, load_control, state_path, status,
     save_timeline, require_delivery_approval, work_list, full_work_list, project_lock, rework_preview, LISTENING_CHECKS)
 from manimind.runtime_store import _write_json
+from manimind.stages import audio as audio_stage
 from manimind.audio_timeline import validate_timeline, timeline_path
 
 
@@ -147,7 +148,7 @@ def test_audio_cannot_start_before_current_language_audit(plan,monkeypatch):
     freeze_control(plan,state)
     plan.production_context=None
     write(plan,'narration.script',{'script_outline':[],'narrative_contract':{}})
-    monkeypatch.setattr(ex,'_synthesize_and_build_timing',lambda **_:pytest.fail('TTS must wait for language audit'))
+    monkeypatch.setattr(audio_stage,'synthesize_and_build_timing',lambda **_:pytest.fail('TTS must wait for language audit'))
     with pytest.raises(ValueError,match='preproduction_required'):
         advance(plan,'one','demo.json')
 
@@ -165,7 +166,7 @@ def test_audio_failure_diagnostics_persist_without_reverting_script_approval(pla
         exc=RuntimeError('pocket_tts_failed:s1:adjacent_pitch_drift')
         exc.audio_diagnostic=diagnostic
         raise exc
-    monkeypatch.setattr(ex,'_synthesize_and_build_timing',fail)
+    monkeypatch.setattr(audio_stage,'synthesize_and_build_timing',fail)
     with pytest.raises(RuntimeError,match='adjacent_pitch_drift'):
         advance(plan,'one','demo.json')
     state=load_control(plan)

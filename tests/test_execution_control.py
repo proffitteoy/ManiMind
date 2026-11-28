@@ -76,6 +76,28 @@ def scope(plan,dep='stable',session='one'):
                         target='s1',dependencies=dep,recipe='render')
 
 
+@pytest.mark.parametrize('relative', [
+    'stages/audio.py', 'artifact_store.py', 'runtime_store.py', 'task_board.py',
+])
+def test_frozen_audio_work_rejects_changes_in_every_moved_implementation(plan, monkeypatch, relative):
+    from manimind import production_control as control
+    from manimind.execution_control import PROFILES
+
+    implementation = Path(__file__).resolve().parents[1] / 'src/manimind' / relative
+    bindings = control._work_bindings(plan, 'audio')
+    assert str(implementation) in bindings
+    work = {'work_id': 'frozen-audio-implementations', 'bindings': bindings,
+        'allowed': [{'stage': 'plan', 'task_id': 'audio.complete_narration', 'targets': ['audio'],
+            'profile': 'tts', 'resources': dict(PROFILES['tts'])}]}
+    freeze_control(plan, {'active_work': work})
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: read(path) + (b'\nchanged implementation' if path == implementation else b''))
+    with pytest.raises(RequestBlocked, match='work_inputs_changed:'):
+        with request_task(plan, 'new-code', task_id='audio.complete_narration', stage='plan', profile='tts',
+                target='audio', recipe='speech', dependencies={'same': 'manuscript'}):
+            pytest.fail('changed code must be blocked before reaching a producer')
+
+
 def request(send,payload=None):
     return execute_request(payload=payload or {'model':'test','prompt':'hello'},route='worker',
                            endpoint='https://channel.test/v1/chat/completions',send=send)
