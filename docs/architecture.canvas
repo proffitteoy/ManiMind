@@ -42,7 +42,7 @@
       "x": 700,
       "y": -420,
       "width": 980,
-      "height": 1600,
+      "height": 1700,
       "label": "状态与产物"
     },
     {
@@ -138,15 +138,15 @@
       "x": 160,
       "y": -340,
       "width": 340,
-      "height": 250,
-      "text": "# workflow.py + executor.py\n\nworkflow：manifest唯一解析与计划构建\nCLI/API/两个终端共用现有ProjectPlan\n旧main解析名仅保留导入别名\nexecutor：既有角色与渲染输入视图\n研究 → 讲稿双审 → 人工审稿\n口播双审 → 整稿录音 → 完整试听\n独立镜头与样片 → 分批制作\n最终独立审核 → 人工观看 → 交付",
+      "height": 330,
+      "text": "# workflow.py + executor.py\n\nworkflow：manifest唯一解析与计划构建\nCLI/API/两个终端共用现有ProjectPlan\n旧main解析名仅保留导入别名\nexecutor：既有角色与渲染输入视图\n原文分块 / 同层归并：有界并发，按原顺序汇总\n研究 → 讲稿双审 → 人工审稿\n口播双审 → 整稿录音 → 完整试听\nASR与全轨响度重叠；局部响度有界并发\n独立镜头与样片 → 每批默认3镜并发\n图片审核包有界并发 → 全片汇总\n最终独立审核 → 人工观看 → 交付",
       "color": "4"
     },
     {
       "id": "node-context",
       "type": "text",
       "x": 160,
-      "y": -60,
+      "y": 50,
       "width": 340,
       "height": 190,
       "text": "# context_assembly.py + prompt_system.py\n\n- RECIPE_SKILLS按具体任务加载完整操作说明\n- 主分镜audio-visual-plan与实际图片visual-unit-review均接入\n- 相关skill绑定请求/逐镜缓存；音轨复用核对口播instruction_sha256\n- 口播转换/审核加载声音skill与专用提示词\n- skill规则进入现有版本指纹，不新增模型任务\n- 稳定规则在前，动态反馈在后\n- 原文按哈希缓存、分块覆盖\n- 数学复核按偏移取相关窗口\n- worker只取目标代码/事实/音频区间\n- 实际图片按容量合并审核\n- 长短期上下文分离\n- source-findings按覆盖/配方身份恢复未审候选；汇总按实际输入容量合并",
@@ -156,7 +156,7 @@
       "id": "node-taskboard",
       "type": "text",
       "x": 160,
-      "y": 200,
+      "y": 310,
       "width": 340,
       "height": 190,
       "text": "# task_board.py + review_workflow.py\n\n任务结果为 Graph 的兼容视图\n人工批准绑定明确版本与范围\n手工状态不能越过 Graph\n禁止跳过独立审核",
@@ -166,10 +166,10 @@
       "id": "node-runtime-store",
       "type": "text",
       "x": 160,
-      "y": 460,
+      "y": 570,
       "width": 340,
-      "height": 220,
-      "text": "# runtime_store.py + artifact_store.py\n\nartifact_store：项目产物读写与原子JSON替换\nruntime_store：会话事件 / 长短期上下文\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results",
+      "height": 250,
+      "text": "# runtime_store.py + artifact_store.py\n\nartifact_store：项目产物读写与原子JSON替换\nruntime_store：会话事件 / 长短期上下文\n并发上下文包和trace独立文件名；最新指针/事件/汇总线程锁\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results",
       "color": "1"
     },
     {
@@ -266,15 +266,15 @@
       "x": 770,
       "y": 560,
       "width": 800,
-      "height": 300,
+      "height": 375,
       "color": "4",
-      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / 项目写锁\nSQLite checkpoint · thread_id=project_id\n旧advance/decide/timing/rerun统一提交command\n草稿在版本准入后写入；取消先发送停止信号\n旧批准核验与迁移归production_graph\nproduction_assets拥有作品版本/来源/视觉绑定\nprepare 冻结 agent_work_refs 后派发\n原会话 slot、输入、路由、资源与版本绑定\n制作节点 → 独立 human interrupt\n当前 checkpoint + 目标版本命令 / 局部返工\n批次通过 → captions 原稿字幕 → final 独立审核/人工观看\n规划/写稿/编辑/返修/正文审核：原始案例资料全文 → 当前提示词"
+      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / 项目写锁\nSQLite checkpoint · thread_id=project_id\n旧advance/decide/timing/rerun统一提交command\n草稿在版本准入后写入；取消先发送停止信号\n旧批准核验与迁移归production_graph\nproduction_assets拥有作品版本/来源/视觉绑定\nprepare 冻结 agent_work_refs 后派发\n原会话 slot、输入、路由、资源与版本绑定\n制作节点 → 独立 human interrupt\n当前 checkpoint + 目标版本命令 / 局部返工\n已确认句级时间 → batch内字幕轨与画面并行\n节点退出前等待；Future不进入Graph\n批次通过 → captions补带字幕审核帧 → final独立审核/人工观看\n规划/写稿/编辑/返修/正文审核：原始案例资料全文 → 当前提示词"
     },
     {
       "id": "node-request-control",
       "type": "text",
       "x": 770,
-      "y": 910,
+      "y": 980,
       "width": 800,
       "height": 240,
       "color": "1",

@@ -91,6 +91,49 @@ def test_no_delivery_without_checkpoint_history(plan):
         require_delivery_approval(plan)
 
 
+@pytest.mark.parametrize('caption_state',['ready','unconfirmed','render_failed'])
+def test_batch_overlaps_only_ready_captions_and_preserves_frozen_targets(plan,monkeypatch,caption_state):
+    import threading
+    from manimind import production_control as control
+    monkeypatch.setenv('MANIMIND_BATCH_SIZE','4')
+    for name in ('load_execution_task_snapshot','sync_routes','require_prior_approvals','active_feedback'):
+        monkeypatch.setattr(control,name,lambda *args:None)
+    monkeypatch.setattr(control,'work_list',lambda *args:{'allowed':[],'bindings':{}})
+    monkeypatch.setattr(control,'_wait',lambda p,s,*args:s.update(status='waiting_for_human'))
+    plan.production_context={}
+    state={'action':'batch','session_id':'offline-batch','targets':['s1'],'batch_size':2}
+    barrier=threading.Barrier(2,timeout=3)
+    calls=[]
+    def inputs(_):
+        if caption_state=='unconfirmed':
+            raise ValueError('timeline_confirmation_required:s1')
+        return {},'current'
+    def captions(*args,**kwargs):
+        assert kwargs['prepare_review_frames'] is False
+        calls.append('captions')
+        barrier.wait()
+        if caption_state=='render_failed':
+            raise RuntimeError('caption_render_failed')
+    def dispatch(**kwargs):
+        assert kwargs['segment_ids']==['s1']
+        calls.append('dispatch')
+        if caption_state!='unconfirmed':
+            barrier.wait()
+    monkeypatch.setattr('manimind.caption_track._inputs',inputs)
+    monkeypatch.setattr('manimind.caption_track.render_caption_track',captions)
+    monkeypatch.setattr('manimind.executor.run_dispatch_stage',dispatch)
+    monkeypatch.setattr('manimind.post_produce.export_batch_preview',lambda *args:calls.append('preview') or {})
+    if caption_state=='render_failed':
+        with pytest.raises(RuntimeError,match='caption_render_failed'):
+            control._perform_stage(plan,state)
+        assert 'preview' not in calls
+    else:
+        control._perform_stage(plan,state)
+        assert calls[-1]=='preview'
+    assert ('captions' in calls)==(caption_state!='unconfirmed')
+    assert state['batch_size']==4 and state['targets']==['s1']
+
+
 def test_old_audio_approval_does_not_imply_heard_sentence_flow_or_prosody(plan):
     from manimind.production_control import require_prior_approvals
     with pytest.raises(RuntimeError,match='listening_confirmation_required'):

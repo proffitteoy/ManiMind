@@ -292,3 +292,48 @@ def test_worker_progress_updates_runtime_query_fields(tmp_path) -> None:
     task = next(item for item in runtime.execution_tasks if item["id"] == "render.seg-1.html")
     assert task["last_progress"] == "first_render_pass"
     assert task["last_progress_at"] is not None
+
+
+def test_parallel_context_packets_and_trace_summary_keep_every_record(tmp_path,monkeypatch):
+    import threading,time
+    from datetime import datetime,timezone
+    from types import SimpleNamespace
+    from manimind import runtime_store
+    from manimind.execution_control import bounded_map
+    from manimind.trace_store import LLMTrace,persist_llm_trace,query_traces
+    plan=_demo_plan(tmp_path)
+    stamp=datetime.now(timezone.utc)
+    monkeypatch.setattr(runtime_store,'datetime',SimpleNamespace(now=lambda _:stamp))
+    packet=build_context_packet(plan,role_id='explorer',stage=PipelineStage.SUMMARIZE)
+    write=runtime_store._write_json
+    guard=threading.Lock()
+    active=peak=0
+    def checked_write(path,payload):
+        nonlocal active,peak
+        if path.name!='context-pack-latest.json':
+            return write(path,payload)
+        with guard:
+            active+=1;peak=max(peak,active)
+        try:
+            time.sleep(.005)
+            return write(path,payload)
+        finally:
+            with guard:active-=1
+    monkeypatch.setattr(runtime_store,'_write_json',checked_write)
+    def record(index):
+        paths=persist_context_packet(plan,'parallel',{**packet,'index':index})
+        persist_llm_trace(plan,'parallel',LLMTrace(trace_id=str(index),role_id='explorer',stage='summarize',
+            task_id='explore.references',timestamp=stamp.isoformat(),input_context_keys=[],prompt_sections=[],
+            model_route='offline',model_output_excerpt='',parsed_output_keys=[],schema_validation='pass',
+            artifact_files=[],render_command=None,render_exit_code=None,duration_ms=0,token_usage=None,
+            retry_count=0,failure_reason=None))
+        return paths['context_packet']
+    paths=bounded_map(record,range(12),max_workers=3)
+    assert peak==1
+    assert len(set(paths))==12
+    assert [json.loads(Path(p).read_text(encoding='utf-8'))['context_packet']['index'] for p in paths]==list(range(12))
+    summary=json.loads((Path(plan.runtime_layout.project_context_dir)/'trace-summary.json').read_text(encoding='utf-8'))
+    assert summary['total_traces']==12 and summary['by_role']=={'explorer':12}
+    assert len(query_traces(plan,'parallel'))==12
+    events=Path(plan.runtime_layout.session_context_root)/'parallel/events.jsonl'
+    assert len([json.loads(line) for line in events.read_text(encoding='utf-8').splitlines()])==12

@@ -61,6 +61,43 @@ def test_complete_take_measures_local_lufs_and_true_peak_without_applying_gain(t
     assert path.read_bytes()==before
 
 
+@pytest.mark.parametrize('workers',[1,2])
+def test_audio_analysis_overlaps_asr_and_loudness_with_ordered_local_results(tmp_path,monkeypatch,workers):
+    import threading,time
+    from types import SimpleNamespace
+    from manimind.audio_quality import check_complete_take
+    text='第一段说明。第二段解释。第三段结尾。'
+    path,transcript=_take_transcript(tmp_path,text,step=.3)
+    original=path.read_bytes()
+    monkeypatch.setenv('MANIMIND_AUDIO_ANALYSIS_MAX_WORKERS',str(workers))
+    monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["offline-asr","{audio}","{output}"]')
+    initial=threading.Barrier(2,timeout=3)
+    local=threading.Barrier(2,timeout=3)
+    lock=threading.Lock()
+    active=peak=count=0
+    def transcribe(command,**kwargs):
+        if workers==2:initial.wait()
+        Path(command[-1]).write_text(json.dumps(transcript),encoding='utf-8')
+        return SimpleNamespace(returncode=0)
+    def measure(path,start=0,end=None):
+        nonlocal active,peak,count
+        if end is None:
+            if workers==2:initial.wait()
+        else:
+            with lock:
+                index=count;count+=1;active+=1;peak=max(peak,active)
+            if workers==2 and index<2:local.wait()
+            time.sleep(.005)
+            with lock:active-=1
+        return {'integrated_lufs':-18.,'true_peak_dbtp':-3.}
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',transcribe)
+    monkeypatch.setattr('manimind.audio_quality.measure_loudness',measure)
+    report=check_complete_take(path,text)
+    assert peak==workers and count==3
+    assert [r['start_seconds'] for r in report['local_loudness']]==sorted(r['start_seconds'] for r in report['local_loudness'])
+    assert report['transcript']==transcript and path.read_bytes()==original
+
+
 def test_complete_take_detects_local_rush_instead_of_changing_playback_speed(tmp_path,monkeypatch):
     from manimind.audio_quality import check_complete_take
     monkeypatch.setattr('manimind.audio_quality.measure_loudness',lambda *a,**k:{'integrated_lufs':-18.,'true_peak_dbtp':-3.})

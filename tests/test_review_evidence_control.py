@@ -43,6 +43,35 @@ def test_image_packing_accounts_for_body_bytes_as_well_as_image_count():
     assert len(batches)==2
 
 
+def test_parallel_image_audits_keep_successes_when_another_package_fails(prepared_review,monkeypatch):
+    import threading
+    from manimind import production_control as control
+    units=review_units(prepared_review,control._read(prepared_review,'review.evidence')['render_evidence'],
+                       control._read(prepared_review,'narration.script'))[:2]
+    assert len(units)==2
+    monkeypatch.setenv('MANIMIND_REVIEW_MAX_WORKERS','2')
+    monkeypatch.setattr('manimind.review_evidence.pack_units',lambda selected,**_: [[u] for u in selected])
+    barrier=threading.Barrier(2,timeout=3)
+    calls=[]
+    failing=True
+    def call(**kwargs):
+        uid=kwargs['payload']['units'][0]['unit_id']
+        calls.append(uid)
+        if failing:
+            barrier.wait()
+            if uid==units[1]['unit_id']:
+                raise RuntimeError('offline image request failed')
+        return unit_review_reply(kwargs['payload']),{}
+    cfg=SimpleNamespace(review=SimpleNamespace(model='parallel-image-fixture'))
+    with pytest.raises(RuntimeError,match='offline image request failed'):
+        audit_visual_units(prepared_review,'images',cfg,units,call)
+    assert sorted(calls)==sorted(u['unit_id'] for u in units)
+    failing=False
+    audits=audit_visual_units(prepared_review,'images-resumed',cfg,units,call)
+    assert calls[-1]==units[1]['unit_id'] and len(calls)==3
+    assert [a['unit_id'] for a in audits]==[u['unit_id'] for u in units]
+
+
 def test_changed_review_skill_invalidates_cached_image_approval(prepared_review,monkeypatch):
     from manimind import prompt_system
     plan=prepared_review
