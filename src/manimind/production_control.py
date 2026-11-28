@@ -639,18 +639,14 @@ def require_delivery_approval(plan) -> None:
 
 
 def save_timeline(plan, segment_id: str, sentences: list, bookmarks: list, confirmed: bool) -> dict:
-    from .audio_timeline import update_timeline
-    with project_lock(plan):
-        state = load_control(plan)
-        if not state.get('versions',{}).get('audio'):
-            raise RuntimeError('complete_recording_required')
-        result = update_timeline(plan,_read(plan,'narration.script'),segment_id,
-                                 sentences=sentences,bookmarks=bookmarks,confirmed=confirmed)
-        from .production_assets import capture_versions
-        from .production_graph import update
-        capture_versions(plan,state)
-        update(plan,state)
-        return result
+    from .audio_timeline import timeline_path
+    current = status(plan)
+    if not current.get('versions',{}).get('audio'):
+        raise RuntimeError('complete_recording_required')
+    command(plan,action='update_timing',checkpoint_id=current['checkpoint_id'],
+        target_version=current['target_version'],entries=[{'segment_id':segment_id,
+            'sentences':sentences,'bookmarks':bookmarks,'confirmed':confirmed}])
+    return json.loads(timeline_path(plan).read_text(encoding='utf-8'))
 
 
 def samples(plan,session_id: str,source_manifest: str) -> dict:
@@ -934,11 +930,11 @@ def _record_failure(plan, state, exc):
 
 
 def advance(plan, session_id: str, source_manifest: str) -> dict:
-    from .production_graph import advance as graph_advance
-    with project_lock(plan):
-        (Path(plan.runtime_layout.project_context_dir)/'stop-requested').unlink(missing_ok=True)
-        graph_advance(plan, session_id, source_manifest)
-    return status(plan)
+    current = status(plan)
+    if current['status'] in {'waiting_for_human','complete'}:
+        return current
+    return command(plan,action='continue',checkpoint_id=current['checkpoint_id'],
+        target_version=current['target_version'],session_id=session_id,source_manifest=source_manifest)
 
 
 def _pending_segments(plan) -> list[str]:
@@ -1158,19 +1154,13 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
 
 
 def decide(plan, session_id: str, **kwargs) -> dict:
-    from .production_graph import decide as graph_decide
-    with project_lock(plan):
-        if kwargs.get('decision')=='return':
-            state=load_control(plan)
-            checkpoint=kwargs.get('checkpoint') or state.get('checkpoint')
-            rework_preview(plan,checkpoint,kwargs.get('segment_id'),kwargs.get('shot_id'))
-            active={'repair':'batch','samples':'storyboard','delivery':'final'}.get(state['action'],state['action'])
-            available={state.get('checkpoint'),active,*(a['checkpoint'] for a in state.get('approvals',[]))}
-            if state.get('facts_binding'):available.add('facts')
-            if checkpoint not in available:
-                raise ValueError('checkpoint_not_available:'+str(checkpoint))
-        graph_decide(plan, {'session_id':session_id, **kwargs})
-    return status(plan)
+    decision = kwargs.pop('decision',None)
+    if decision not in {'approve','approved','return'}:
+        raise ValueError('unsupported_checkpoint_decision')
+    current = status(plan)
+    return command(plan,action='approve' if decision=='approved' else decision,
+        checkpoint_id=current['checkpoint_id'],target_version=current['target_version'],
+        session_id=session_id,**kwargs)
 
 
 def version_token(state):
@@ -1190,7 +1180,7 @@ def _check_command(plan, checkpoint_id, target_version):
 
 def command(plan, *, action, checkpoint_id, target_version, session_id='manual-session',
             source_manifest='production-command', **payload):
-    """All public production commands use optimistic concurrency and one lock."""
+    """Check one command protocol; cancellation signals an active writer first."""
     from . import production_graph as graph
     if action == 'reconcile_request':
         from .execution_control import reconcile_request
@@ -1218,10 +1208,18 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
     available=current['available_actions']
     with project_lock(plan):
         state=_check_command(plan,checkpoint_id,target_version)
+        if action=='return':
+            # Reject invalid rework before migration can create a checkpoint.
+            validate_decision(plan,state,{'decision':action,**payload})
         if action not in available:
+            if action=='approve':
+                validate_decision(plan,state,{'decision':action,**payload})
             raise ValueError('production_action_not_available:'+action)
         state=graph.migrate(plan)
         if action=='continue':
+            if payload.get('script_draft'):
+                state['script_draft']=payload['script_draft']
+                graph.update(plan,state)
             if state.get('checkpoint')=='storyboard' and state['status']=='waiting_for_human':
                 # Old accepted drafts must pass today's checks before rendering.
                 # Replan invalid drafts through the normal graph and harness.

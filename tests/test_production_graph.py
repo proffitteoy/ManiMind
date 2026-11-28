@@ -596,3 +596,70 @@ def test_api_conflicts_and_state_match_cli_core(plan,monkeypatch):
     with pytest.raises(HTTPException) as manual:
         tasks.update_task(tasks.TaskUpdateRequest(manifest={},task_id='review.outputs',status='completed',actor_role='lead'))
     assert manual.value.status_code==409
+
+
+def test_cancel_signals_the_running_writer_without_changing_its_checkpoint(plan,monkeypatch):
+    _install_executor_stubs(monkeypatch)
+    send(plan,'continue')
+    with control.project_lock(plan):
+        state=control.load_control(plan)
+        state.update(status='running',action='audio',active_work=None)
+        update(plan,state)
+        shown=control.status(plan)
+        before=snapshot(plan).config
+        result=control.command(plan,action='cancel',checkpoint_id=shown['checkpoint_id'],
+            target_version=shown['target_version'],session_id='stop-from-another-console')
+        assert (Path(plan.runtime_layout.project_context_dir)/'stop-requested').is_file()
+        assert result['status']=='running'
+        assert snapshot(plan).config==before
+
+
+def test_legacy_timing_returns_the_saved_index_and_preserves_recording(plan,monkeypatch):
+    prepare_audio(plan,monkeypatch)
+    script=control._read(plan,'narration.script')
+    index=json.loads(timeline_path(plan).read_text(encoding='utf-8'))
+    row=script['script_outline'][0]
+    span=index['segments'][row['segment_id']]
+    audio=Path(control.status(plan)['audio_master'])
+    before=audio.read_bytes()
+    result=control.save_timeline(plan,row['segment_id'],[{'text':row['narration'],
+        'start_seconds':0,'end_seconds':span['duration_seconds'],'source':'human'}],[],True)
+    assert result==json.loads(timeline_path(plan).read_text(encoding='utf-8'))
+    assert result['segments'][row['segment_id']]['confirmed'] is True
+    assert audio.read_bytes()==before
+    assert control.status(plan)['checkpoint']=='audio'
+
+
+def test_legacy_rerun_keeps_the_requested_draft_and_stops_before_audio(plan,tmp_path,monkeypatch):
+    from manimind.stage_orchestrator import rerun
+    _install_executor_stubs(monkeypatch)
+    send(plan,'continue')
+    send(plan,'return',checkpoint='script',reason='调整讲稿，声音稍后制作')
+    draft=tmp_path/'draft.json'
+    _write_json(draft,control._read(plan,'narration.script'))
+    result=rerun(plan=plan,session_id='draft-revision',source_manifest='fixture',
+        runner_name='plan',script_only=True,script_draft=str(draft))
+    assert result['checkpoint']=='script' and result['status']=='waiting_for_human'
+    assert control.load_control(plan)['script_draft']==str(draft)
+    assert not (Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').exists()
+
+
+def test_stale_rerun_does_not_write_its_draft_before_command_admission(plan,tmp_path,monkeypatch):
+    from manimind.stage_orchestrator import rerun
+    _install_executor_stubs(monkeypatch)
+    send(plan,'continue')
+    send(plan,'return',checkpoint='script',reason='修改讲稿')
+    draft=tmp_path/'draft.json'
+    _write_json(draft,control._read(plan,'narration.script'))
+    original=control.command
+    def competing_update(plan,**kwargs):
+        with control.project_lock(plan):
+            state=control.load_control(plan)
+            state['error']='another console updated this checkpoint'
+            update(plan,state)
+        return original(plan,**kwargs)
+    monkeypatch.setattr(control,'command',competing_update)
+    with pytest.raises(ValueError,match='stale_production_checkpoint_or_version'):
+        rerun(plan=plan,session_id='stale-rerun',source_manifest='fixture',
+            runner_name='plan',script_draft=str(draft))
+    assert not control.load_control(plan).get('script_draft')
