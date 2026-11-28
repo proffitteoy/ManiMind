@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from .bootstrap import sanitize_identifier
 from .models import PipelineStage, ProjectPlan
+from .ownership import ensure_role_can_write_key
 
 
 def write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -54,6 +55,23 @@ def write_output_key(
     target = output_path_for_key(plan, session_id, key)
     write_json(target, payload)
     return target
+
+
+def write_role_output(
+    *,
+    plan: ProjectPlan,
+    session_id: str,
+    role_id: str,
+    key: str,
+    payload: dict[str, Any],
+) -> Path:
+    ensure_role_can_write_key(plan, role_id, key)
+    return write_output_key(
+        plan=plan,
+        session_id=session_id,
+        key=key,
+        payload=payload,
+    )
 
 
 def read_output_payload(

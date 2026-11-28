@@ -19,6 +19,7 @@ from .models import PipelineStage, SegmentModality, TaskStatus
 from .production_assets import source_bindings as _sources, visual_bindings as _visual_bindings
 from .runtime_store import _write_json, load_execution_task_snapshot, log_progress, persist_plan_snapshot
 from .stages import audio as audio_stage
+from .stages import summarize as summarize_stage
 from .stages.storyboard import build_storyboard
 from .task_board import complete_task
 
@@ -116,6 +117,9 @@ def _work_bindings(plan,action: str) -> dict:
     paths+=list((root/'resources/prompts').rglob('*.md'))
     if action in {'facts','script'}:
         paths.append(root/'src/manimind/ingest.py')
+        paths += [root/'src/manimind/contract_store.py',root/'src/manimind/artifact_store.py']
+    if action=='facts':
+        paths.append(root/'src/manimind/stages/summarize.py')
     if action=='script':
         paths+=list((root/'resources/skills/mathematician-humanizer').rglob('*.md'))
     project=Path(plan.runtime_layout.project_context_dir)
@@ -727,7 +731,8 @@ def _perform_stage(plan, state):
         if (not all(_read(plan,key) for key in ('research.summary','glossary','formula.catalog'))
                 or not (Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').is_file()
                 or state.get('rebuild_facts')):
-            ex.run_summarize_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache())
+            summarize_stage.run_summarize_stage(plan=plan,session_id=session_id,cfg=config(),
+                prompt_cache=PromptSectionCache(),call_role=ex._call_json_role)
         state['rebuild_facts'] = False
         state['facts_binding'] = checkpoint_binding(plan,'facts')
         action = 'script'

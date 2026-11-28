@@ -27,6 +27,28 @@ from manimind.runtime_store import (
 from manimind.workflow import build_project_plan
 
 
+@pytest.mark.parametrize('actor,scope', [('lead', 'project'), ('lead', 'session'), ('planner', 'denied'), ('missing', 'unknown')])
+def test_role_output_writer_checks_ownership_before_writing_any_path(tmp_path, actor, scope):
+    from copy import deepcopy
+    from manimind.artifact_store import output_path_for_key, write_role_output
+
+    plan = _demo_plan(tmp_path)
+    key = plan.project_id + ('.session.research-handoff' if scope == 'session' else '.research.summary')
+    path = output_path_for_key(plan, 'ownership', key)
+    before = deepcopy(plan.to_dict())
+    before_files = list(tmp_path.rglob('*'))
+    payload = {'summary': '同一角色与产物身份。'}
+    if scope in {'denied', 'unknown'}:
+        with pytest.raises(PermissionError, match='ownership_violation' if scope == 'denied' else 'unknown_role'):
+            write_role_output(plan=plan, session_id='ownership', role_id=actor, key=key, payload=payload)
+        assert not path.exists() and list(tmp_path.rglob('*')) == before_files
+    else:
+        assert write_role_output(plan=plan, session_id='ownership', role_id=actor, key=key, payload=payload) == path
+        assert json.loads(path.read_text(encoding='utf-8')) == payload
+        assert not list(path.parent.glob('*.tmp'))
+    assert plan.to_dict() == before
+
+
 @pytest.mark.parametrize('content', [None, '{invalid', '[]'])
 def test_optional_output_reader_keeps_missing_and_invalid_payloads_distinct_from_required(tmp_path, content):
     from manimind.artifact_store import output_path_for_key, read_output_payload, require_output_payload
