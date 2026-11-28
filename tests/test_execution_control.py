@@ -188,6 +188,31 @@ def test_exact_response_reused_across_session_and_restart(plan):
     assert ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends']==1
 
 
+@pytest.mark.parametrize('action', ['facts', 'script'])
+def test_frozen_source_work_rejects_changed_ingest_before_any_request(plan, monkeypatch, action):
+    from manimind import ingest, production_control as control
+    from manimind.execution_control import PROFILES
+    from manimind.production_graph import snapshot
+
+    implementation = Path(ingest.__file__).resolve()
+    bindings = control._work_bindings(plan, action)
+    assert str(implementation) in bindings
+    work = {'work_id': 'frozen-source-inputs', 'bindings': bindings,
+        'allowed': [{'stage': 'summarize', 'task_id': 'explore.references', 'profile': 'research',
+                     'targets': [''], 'resources': dict(PROFILES['research'])}]}
+    freeze_control(plan, {'active_work': work})
+    checkpoint = snapshot(plan).config
+    ledger = Path(plan.runtime_layout.project_context_dir) / 'request-ledger.sqlite3'
+    assert not ledger.exists()
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: read(path) + (b'\nchanged ingest' if path == implementation else b''))
+    with pytest.raises(RequestBlocked, match='work_inputs_changed:'):
+        with request_task(plan, 'new-source-code', task_id='explore.references', stage='summarize',
+                          profile='research', recipe='explorer-findings', dependencies={'same': 'materials'}):
+            pytest.fail('changed source implementation must stop before producer')
+    assert not ledger.exists() and snapshot(plan).config == checkpoint
+
+
 @pytest.mark.parametrize('changed_skill,expected_change', [('storyboard',True),('delivery',False)])
 def test_request_identity_binds_only_its_selected_skill(plan,monkeypatch,changed_skill,expected_change):
     from manimind.execution_control import current_task
