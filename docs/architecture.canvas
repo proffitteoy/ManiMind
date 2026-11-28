@@ -129,7 +129,7 @@
       "y": 40,
       "width": 320,
       "height": 230,
-      "text": "# 角色分布\n\n- `lead`\n- `explorer / planner`\n- `coordinator`\n- `html / manim / svg_worker`\n- `reviewer / human_reviewer`\n- reviewer: PLAN文本预审与编辑后复核；REVIEW媒体草案",
+      "text": "# 角色与工作循环\n\nlead / explorer / planner / coordinator\nHTML / SVG / Manim：agent_harness\nLangChain create_agent → 受限候选工具\n读写 / 局部修改 / 检查 / 渲染 / 提交\n提交后仍须独立 reviewer 与人工确认",
       "color": "2"
     },
     {
@@ -198,7 +198,7 @@
       "y": -320,
       "width": 360,
       "height": 220,
-      "text": "# Session Runtime\n\nruntime/sessions/<session_id>/\n完整 ASR / 当前候选 / 工具诊断\n修复反馈 / 独立审核证据\n项目仅保存摘要与可校验引用"
+      "text": "# Session Runtime\n\n原会话 agent-work/<slot_id>/<work_id>/\n消息 SQLite / 候选 / 工具回执 / 请求正文\n源码、媒体、QA、帧 SHA 绑定\n槽位冻结返工起始源码 initial-source.json\n完整 ASR / 独立审核证据\n项目只保存引用，worker.progress 只投影摘要"
     },
     {
       "id": "node-outputs",
@@ -238,7 +238,7 @@
       "width": 800,
       "height": 240,
       "color": "3",
-      "text": "# production_quality / audio_timeline / review_evidence\n\n完整录音先保存，ASR与声学疑点为提示\nSoundFile解码/librosa重采样 → Whisper数组接口\n缺时间保留WAV，独立重新对齐；正式分镜先验段落覆盖\n会话ASR报告经SHA/WAV/时间范围校验 → 分镜逐词采样输入\n完整正文/WAV覆盖；各媒介节拍≤45秒；旧方案渲染前重验\n可信范围继续预览，完整句级字幕后交付\n真实关键帧与独立图片审核不可跳过"
+      "text": "# production_quality / audio_timeline / review_evidence\n\n完整录音先保存，ASR与声学疑点为提示\nSoundFile解码/librosa重采样 → Whisper数组接口\n分镜使用段落实测范围或核验后的ASR词时间，段落缺口独立保留\n会话ASR报告经SHA/WAV/时间范围校验 → 分镜逐词采样输入\n口播替换 + ASR内容 / 已确认句级时间 → 分镜前及每镜对应门禁\n无对应证据的剩余正文不能挂到尾部；整体试听不替代对齐\n完整正文/WAV覆盖；各媒介节拍≤45秒；旧方案与缓存预览重验\n可信范围继续预览，完整且确认的段落/句级字幕后交付\n真实关键帧与独立图片审核不可跳过"
     },
     {
       "id": "node-shared-design",
@@ -268,7 +268,7 @@
       "width": 800,
       "height": 240,
       "color": "4",
-      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / 项目写锁\nSQLite checkpoint · thread_id=project_id\nprepare → 制作节点 → 独立 human interrupt\n当前 checkpoint + 目标版本命令 / 局部返工"
+      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / 项目写锁\nSQLite checkpoint · thread_id=project_id\nprepare 冻结 agent_work_refs 后派发\n原会话 slot、输入、路由、资源与版本绑定\n制作节点 → 独立 human interrupt\n当前 checkpoint + 目标版本命令 / 局部返工"
     },
     {
       "id": "node-request-control",
@@ -278,7 +278,7 @@
       "width": 800,
       "height": 240,
       "color": "1",
-      "text": "# execution_control.py\n\nGraph 当前工作清单准入\n原请求身份与账本 / 未知结果保护\n模型响应复用和工具复用分别记录\n源码、媒体、质量证据复验"
+      "text": "# execution_control.py + llm_client.py\n\nControlledChatModel → 原 HTTP 请求账本\nChat Completions / Responses 完整工具与推理续接\n无隐藏重试 / 默认无输出 token 上限\n回执绑定 AI 轮次、工具调用与参数\n未知结果阻断，完成结果按源码/媒体/QA SHA 复用\nLangChain 1.5.2 / core 1.8.5 / Graph 1.2.24 / SQLite 3.1.3"
     }
   ],
   "edges": [

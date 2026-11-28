@@ -30,6 +30,7 @@
 
 ## 其他参考
 
+- [Harness 最终调研与 LangChain 接入方案](./Harness调研与改进建议-2026-11-28.md)
 - [第三方整合.md](./第三方整合.md)
 - [ClaudeCode抽取清单.md](./ClaudeCode抽取清单.md)
 - [../manim-worker-pov/README.md](../manim-worker-pov/README.md)
