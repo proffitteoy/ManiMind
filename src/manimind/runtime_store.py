@@ -8,10 +8,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 from typing import Any
+from threading import Lock
 
 from .bootstrap import sanitize_identifier
 from .models import EventType, PipelineStage, ProjectPlan
 from .runtime import apply_runtime_snapshot, derive_current_stage, load_project_runtime
+
+_LOG_WRITE_LOCK = Lock()
 
 
 def _utc_now() -> str:
@@ -32,9 +35,8 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
 def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(payload, ensure_ascii=False)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(line)
-        handle.write("\n")
+    with _LOG_WRITE_LOCK, path.open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
         handle.flush()
         os.fsync(handle.fileno())
 
@@ -175,7 +177,7 @@ def persist_context_packet(
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     role_id = packet["role_id"]
     stage = packet["stage"]
-    packet_name = f"{timestamp}-{role_id}-{stage}.json"
+    packet_name = f"{timestamp}-{role_id}-{stage}-{uuid4().hex}.json"
 
     packet_payload: dict[str, Any] = {
         "project_id": plan.project_id,
@@ -195,7 +197,8 @@ def persist_context_packet(
     packet_path = session_dir / "context-packets" / packet_name
     latest_path = session_dir / "context-pack-latest.json"
     _write_json(packet_path, packet_payload)
-    _write_json(latest_path, packet_payload)
+    with _LOG_WRITE_LOCK:
+        _write_json(latest_path, packet_payload)
 
     event = _build_event(
         EventType.DISPATCH_CONTEXT_PACK,

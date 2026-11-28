@@ -14,6 +14,53 @@ from manimind.models import SourceBundle, SegmentSpec, SegmentModality
 from manimind.workflow import build_project_plan
 
 
+@pytest.mark.parametrize('workers', [1, 2, 3])
+def test_bounded_map_overlaps_work_but_keeps_order_and_limit(workers):
+    import time
+    from manimind.execution_control import bounded_map
+    barrier = threading.Barrier(workers, timeout=3)
+    lock = threading.Lock()
+    active = peak = 0
+    def work(index):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        if index < workers:
+            barrier.wait()
+        time.sleep(.005 * (6-index))
+        with lock:
+            active -= 1
+        return index
+    assert bounded_map(work, range(6), max_workers=workers) == list(range(6))
+    assert peak == workers
+
+
+def test_bounded_map_failure_stops_undispatched_work_and_keeps_exception():
+    import time
+    from manimind.execution_control import bounded_map
+    barrier = threading.Barrier(2, timeout=3)
+    started = []
+    failure = RequestBlocked('execution_stop_requested')
+    def work(index):
+        started.append(index)
+        barrier.wait()
+        if index == 0:
+            raise failure
+        time.sleep(.05)
+    with pytest.raises(RequestBlocked) as caught:
+        bounded_map(work, range(20), max_workers=2)
+    assert caught.value is failure
+    assert sorted(started) == [0, 1]
+
+
+@pytest.mark.parametrize('raw,expected', [('1',1),('4',4),('0',1),('-2',1),('bad',3)])
+def test_parallel_worker_configuration_is_bounded_below(monkeypatch,raw,expected):
+    from manimind.execution_control import worker_limit
+    monkeypatch.setenv('MANIMIND_RESEARCH_MAX_WORKERS',raw)
+    assert worker_limit('MANIMIND_RESEARCH_MAX_WORKERS') == expected
+
+
 @pytest.fixture
 def plan(tmp_path):
     source = tmp_path/'paper.md'; source.write_text('可信事实。',encoding='utf-8')

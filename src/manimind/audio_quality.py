@@ -1,6 +1,7 @@
 """Local acoustic measurements; a passing measurement is not listening approval."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
@@ -8,6 +9,7 @@ from pathlib import Path
 import wave
 
 from .production_quality import PRODUCTION_VERSION, text_units
+from .execution_control import bounded_map, worker_limit
 
 # Signal/voice limits are gates; pace bands are observations, not timing targets.
 # Video timing follows measured samples, including natural pauses.
@@ -346,41 +348,52 @@ def check_complete_take(path: Path, spoken: str, *, transcript: dict | None = No
     with wave.open(str(path),'rb') as stream:
         rate=stream.getframerate(); duration=stream.getnframes()/rate
         pcm=stream.readframes(stream.getnframes())
-    if transcript is None:
-        raw=os.environ.get('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','')
-        if not raw:raise RuntimeError('complete_audio_actual_transcript_required')
-        command=json.loads(raw)
-        if (not isinstance(command,list) or not command or any(not isinstance(a,str) for a in command)
-                or not any('{audio}' in a for a in command) or not any('{output}' in a for a in command)):
-            raise ValueError('invalid_audio_transcript_command')
-        # The command analyses the completed waveform; TTS alignment is not ASR.
-        with tempfile.TemporaryDirectory(prefix='asr-',dir=path.parent) as folder:
-            output=Path(folder)/'transcript.json'
-            env=os.environ.copy()
-            if 'manimind.local_speech' in command:
-                # Do not leak the main console's vendored dependencies into the
-                # pinned speech interpreter. Only the orchestration source is shared.
-                env['PYTHONPATH']=str(Path(__file__).resolve().parents[1])
-            result=run_logged_process([a.replace('{audio}',str(path.resolve())).replace('{output}',str(output)) for a in command],
-                log_path=log_path,timeout=3600,env=env)
-            if result.returncode or not output.is_file():
-                failure=RuntimeError('complete_audio_transcription_failed')
-                failure.returncode=result.returncode
-                failure.stdout=result.stdout
-                raise failure
-            transcript=json.loads(output.read_text(encoding='utf-8'))
-    words=transcript.get('words',[])
-    if transcript.get('source')!='asr' or transcript.get('wav_sha256')!=sha or not isinstance(words,list) or not words:
-        raise ValueError('complete_audio_actual_transcript_mismatch')
-    previous=0
-    for word in words:
-        if not isinstance(word,dict):raise ValueError('complete_audio_word_time_invalid')
-        a,b=word.get('start_seconds'),word.get('end_seconds')
-        if (not isinstance(word.get('text'),str) or not word['text'].strip()
-                or any(type(t) not in (int,float) or not math.isfinite(t) for t in (a,b))
-                or a<previous-1/rate or b<=a or b>duration+1/rate):
-            raise ValueError('complete_audio_word_time_invalid')
-        previous=b
+    def transcribe_take():
+        take = transcript
+        if take is None:
+            raw=os.environ.get('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','')
+            if not raw:raise RuntimeError('complete_audio_actual_transcript_required')
+            command=json.loads(raw)
+            if (not isinstance(command,list) or not command or any(not isinstance(a,str) for a in command)
+                    or not any('{audio}' in a for a in command) or not any('{output}' in a for a in command)):
+                raise ValueError('invalid_audio_transcript_command')
+            # The command analyses the completed waveform; TTS alignment is not ASR.
+            with tempfile.TemporaryDirectory(prefix='asr-',dir=path.parent) as folder:
+                output=Path(folder)/'transcript.json'
+                env=os.environ.copy()
+                if 'manimind.local_speech' in command:
+                    # Share orchestration source, not the console's vendored dependencies.
+                    env['PYTHONPATH']=str(Path(__file__).resolve().parents[1])
+                result=run_logged_process([a.replace('{audio}',str(path.resolve())).replace('{output}',str(output)) for a in command],
+                    log_path=log_path,timeout=3600,env=env)
+                if result.returncode or not output.is_file():
+                    failure=RuntimeError('complete_audio_transcription_failed')
+                    failure.returncode=result.returncode
+                    failure.stdout=result.stdout
+                    raise failure
+                take=json.loads(output.read_text(encoding='utf-8'))
+        words=take.get('words',[])
+        if take.get('source')!='asr' or take.get('wav_sha256')!=sha or not isinstance(words,list) or not words:
+            raise ValueError('complete_audio_actual_transcript_mismatch')
+        previous=0
+        for word in words:
+            if not isinstance(word,dict):raise ValueError('complete_audio_word_time_invalid')
+            a,b=word.get('start_seconds'),word.get('end_seconds')
+            if (not isinstance(word.get('text'),str) or not word['text'].strip()
+                    or any(type(t) not in (int,float) or not math.isfinite(t) for t in (a,b))
+                    or a<previous-1/rate or b<=a or b>duration+1/rate):
+                raise ValueError('complete_audio_word_time_invalid')
+            previous=b
+        return take
+    if transcript is not None or worker_limit('MANIMIND_AUDIO_ANALYSIS_MAX_WORKERS', 2) == 1:
+        transcript = transcribe_take()
+        level = measure_loudness(path)
+    else:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            loudness = pool.submit(measure_loudness, path)
+            transcript = transcribe_take()
+            level = loudness.result()
+    words=transcript['words']
     def key(text):
         return ''.join(c for c in unicodedata.normalize('NFKC',text) if c.isalnum())
     actual='';anchors=[]
@@ -426,20 +439,22 @@ def check_complete_take(path: Path, spoken: str, *, transcript: dict | None = No
                 finding('dense_formula_pace',first,last,reading=reading)
             if any(b['start_seconds']-a['end_seconds']>COMPLETE_TAKE_POLICY['formula_pause_warning_seconds'] for a,b in zip(local,local[1:])):
                 finding('fragmented_formula_speech',first,last,reading=reading)
-    blocks=[];first=0
+    ranges=[];first=0
     for index,word in enumerate(words):
         boundary=index==len(words)-1 or words[index+1]['start_seconds']-word['end_seconds']>=.12 or bool(re.search(r'[。！？!?]$',word['text']))
         if boundary:
             a,b=words[first]['start_seconds'],word['end_seconds']
             if b-a>=1.5:
-                blocks.append({'start_seconds':a,'end_seconds':b,**measure_loudness(path,a,b)})
+                ranges.append((a,b))
             first=index+1
+    blocks=bounded_map(lambda span:{'start_seconds':span[0],'end_seconds':span[1],
+                                   **measure_loudness(path,*span)}, ranges,
+                       max_workers=worker_limit('MANIMIND_AUDIO_ANALYSIS_MAX_WORKERS', 2))
     for a,b in zip(blocks,blocks[1:]):
         if a['integrated_lufs']>-70 and b['integrated_lufs']>-70:
             delta=abs(a['integrated_lufs']-b['integrated_lufs'])
             if delta>COMPLETE_TAKE_POLICY['max_adjacent_loudness_lu']:
                 finding('local_loudness_jump',a['start_seconds'],b['end_seconds'],difference_lu=delta,left=a,right=b)
-    level=measure_loudness(path)
     if level['true_peak_dbtp']>COMPLETE_TAKE_POLICY['max_true_peak_dbtp']:
         finding('insufficient_true_peak_headroom',0,duration,**level)
     import numpy as np

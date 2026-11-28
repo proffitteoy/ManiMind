@@ -105,6 +105,28 @@ def test_changed_track_bytes_or_inputs_cannot_reuse_receipt(tmp_path,monkeypatch
     with pytest.raises(ValueError,match='track_stale'):captions.current_caption_track(plan)
 
 
+def test_early_caption_render_reuses_track_and_defers_picture_frames(tmp_path,monkeypatch):
+    data=captions.caption_plan(*inputs())
+    plan=SimpleNamespace(runtime_layout=SimpleNamespace(output_dir=str(tmp_path/'outputs'),
+                                                      session_context_root=str(tmp_path/'sessions')))
+    monkeypatch.setattr(captions,'_inputs',lambda _: (data,'caption-input-identity'))
+    monkeypatch.setattr('manimind.worker_adapters._find_tool',lambda *args:'offline-manim')
+    calls=[]
+    def render(command,**kwargs):
+        calls.append(command)
+        media=Path(command[command.index('--media_dir')+1]);media.mkdir(parents=True)
+        (media/'captions.mov').write_bytes(b'offline caption strip')
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(captions,'run_logged_process',render)
+    monkeypatch.setattr('manimind.post_produce._probe_video_duration',lambda _:data['duration_seconds'])
+    frames=[]
+    monkeypatch.setattr(captions,'_prepare_review_frames',lambda p,r:frames.append(r) or r)
+    early=captions.render_caption_track(plan,'early',prepare_review_frames=False)
+    assert not frames and Path(early['track_path']).read_bytes()==b'offline caption strip'
+    final=captions.render_caption_track(plan,'final')
+    assert len(calls)==1 and frames==[early] and final==early
+
+
 def test_reading_table_reaches_both_api_instructions_and_changes_identity(tmp_path,monkeypatch):
     from manimind import prompt_system
     from manimind.execution_control import digest

@@ -7,6 +7,7 @@ unknown and retains its reservation.  No transport retries outside this module.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import hashlib
@@ -18,6 +19,42 @@ import sqlite3
 import time
 from typing import Any, Callable
 from functools import wraps
+
+
+def worker_limit(name: str, default: int = 3) -> int:
+    try:
+        return max(1, int(os.environ.get(name, str(default))))
+    except ValueError:
+        return default
+
+
+def bounded_map(function, items, *, max_workers: int = 3) -> list:
+    """Keep input order, with only one in-flight item per worker."""
+    items = list(items)
+    if max_workers <= 1 or len(items) <= 1:
+        return [function(item) for item in items]
+    results = [None] * len(items)
+    remaining = iter(enumerate(items))
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(items))) as pool:
+        pending = {}
+        try:
+            for _ in range(min(max_workers, len(items))):
+                index, item = next(remaining)
+                pending[pool.submit(function, item)] = index
+            while pending:
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in done:
+                    results[pending.pop(future)] = future.result()
+                for _ in done:
+                    entry = next(remaining, None)
+                    if entry is not None:
+                        index, item = entry
+                        pending[pool.submit(function, item)] = index
+        except BaseException:
+            for future in pending:
+                future.cancel()
+            raise
+    return results
 
 
 def redact_log(text: str) -> str:
