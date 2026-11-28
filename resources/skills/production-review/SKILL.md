@@ -35,6 +35,8 @@ visual-unit-review只核本批units及其frames/source和实际图片，不要�
 
 HTML 卡片墙按现有 swiss_shot_checks 返回 system、flatness、hierarchy、chart_match 四项具体证据；这些是历史字段名，纸面渐变和金边投影按当前样板判断。缺关键帧或版本不符时不能统一填通过。
 
+chart_match还须核对shot.composition、实际组件与动作是否一致。筛选要看到同一批对象的命中变化，文档要看到条目或结果形成，卡墙要看到对象归入集合；只有组件类名和足够大的容器不能证明这些动作。相邻镜头结合对象与解释任务检查构图是否只是反复大框加文字，不把所有场景都要求成主卡。底部240px的字幕区不得被正文图形或便笺占用。
+
 ## 判定与返修
 
 visual-unit-review 按当前图片批次返回 unit_checks（unit_id、status=ok|block、evidence），卡片墙另给 swiss_shot_checks。尚未看清、证据缺失或不属于本批次的问题不能填通过；此配方的单元状态没有 missing，用 block 说明缺项。不要把全文审核字段塞进逐镜结果。

@@ -26,7 +26,18 @@ description: 为 ManiMind 规划或制作固定卡片墙样式的 HTML 镜头，
 
 ## 内容结构与文字
 
-`markup` 包含 `#head` 和 `#chart.cardFrame`；`#chart` 的第一个子元素为 `.cardInner`，其中放当前图形和少量短标签。
+`markup` 包含 `#head` 和 `#chart` 内容区域。分镜的 `composition` 决定实际场景，不能一律套大金框；只有 `card` 使用 `#chart.cardFrame > .cardInner`。其余场景的 `#chart` 保持开放，组件分别排布。
+
+| composition | 实际必需组件 | 场景组织 |
+| --- | --- | --- |
+| card | `.cardFrame`、`.cardInner` | 单个对象的图形和属性 |
+| workbench | `.mini` | 开放桌面：对象沿操作路径变化、对比或汇聚 |
+| filter | `.mini`、`.tpl-filter`、`.fbtn` | 同一批对象接受筛选，命中与未命中呈不同状态 |
+| document | `.tpl-doc`、`.oli` | 对象汇聚成文档，逐项形成结果；可配便笺或手写 |
+| wall | `.tpl-wall`、`.slot`、`.sc` | 对象逐个归入集合，保留分类与位置关系 |
+| diagram | 开放图解 | 图形直接在纸面展开，适合关系图、点云和坐标图 |
+
+程序校验选型与实际组件，不符合时返回worker修复。相同对象仍需连续；根据解释任务改变布局，而非机械轮换样式。
 
 | 组件 | 用途 |
 | --- | --- |
@@ -51,7 +62,9 @@ description: 为 ManiMind 规划或制作固定卡片墙样式的 HTML 镜头，
 | 一条流程怎样执行 | 物件卡、槽位、局部 SVG 图解 | 对象从输入位移动到处理位并改变，再收纳结果；SVG 负责真实对象形态。 |
 | 已得到什么结果 | `.oli`、小卡汇聚与少量重点贴纸 | 回收前面已经出现的对象，突出本片得到的关系，避免另加一屏长文字总结。 |
 
-原片的筛选器、文档纸、手写、便笺等部分使用固定 ID 样式。借用时给本镜节点加前缀，并把必要规则改为 `#shot-content #本镜ID`；不能直接给自有元素套一个类名后假定固定 ID 的样式也会生效。`.mini` 原尺寸只有 116×156，标签随任务重新布局；`.attr/.ctag/.mini/.oli/.slot/.sc` 的隐藏状态必须在 cue 中显式控制。导出关闭 transition 后，动态改变的 opacity、transform、位置、宽度和 wash 的 scaleX 都应由 `tws` 补间；只切换 class 会瞬间跳到终态。
+原片的固定ID样式已自动提取并装配为组件类：`#filter → .tpl-filter`、`#doc → .tpl-doc`、`#wall → .tpl-wall`、`#sticky → .tpl-sticky`、`#goldZone → .tpl-goldZone`、`#goldw → .tpl-goldw`、`#pen → .tpl-pen`，标题、计数器、飞纸、星爆、主卡和印章同样以`tpl-原ID`调用。后代与状态规则同步转换，例如`.tpl-doc .dh`、`.tpl-wall.show .slot::before`。只需给节点自己的ID加本镜前缀，不必复制整段CSS或保留原片ID。
+
+原尺寸与绝对位置面向原片，需要在本镜CSS中重新排布；默认内容区为1792×660，位于画面(64,166)，底部240px留给字幕。`.mini` 原尺寸只有116×156，标签随任务重新布局；`.attr/.ctag/.mini/.oli/.slot/.sc` 的隐藏状态必须在cue中显式控制。导出关闭transition和keyframes后，opacity、transform、位置、宽度、扫光与wash的scaleX应由`tws`补间，切class只设终态。原片图片、人物、数字和音效不自动带入。
 
 先说明本镜选择的组件怎样帮助理解原句，再写动作。相邻镜头可延续对象，并按内容改变构图与操作；不为“多样性”强塞无关组件，也不把所有镜头做成大金框里几行字。画面底部预留独立字幕区，不把正文标签与来源塞进字幕区域。
 

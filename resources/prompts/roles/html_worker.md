@@ -34,7 +34,7 @@
 3. 使用母版 on/tws 及 eo/ei/eio 控制动画，没有 cnt/after 函数。本镜秒数为 swiss_shot.end_seconds-start_seconds；整段时长仅用于位置核对。
 4. 遵守共享卡片墙规范：暖纸#F0E5C8、深墨#211F1C、金边#E8B93A、红色焦点#D0453E，蓝/紫/绿对应固定类别；沿用原样板渐变与投影。
 5. 标题ZCOOL KuaiLe，西文Baloo 2，少量批注Long Cang，正文Microsoft YaHei；程序已提供本地fonts/fonts.css。
-6. 不注册新 timeline、不修改时钟。导出器已经提供兼容桥接。CSS 每个选择器以 `#shot-content ` 开始，markup 含 #head 和 #chart.cardFrame，后者内部必须有 .cardInner 承载图形，图形分配区域≥55%。
+6. 不注册新 timeline、不修改时钟。导出器已经提供兼容桥接。CSS 每个选择器以 `#shot-content ` 开始，markup 含 #head 和 #chart；按 composition 选择主卡、开放桌面、筛选、文档、卡墙或图解，只有 card 场景套 .cardFrame/.cardInner，图形分配区域≥55%。固定ID组件已经以 tpl-doc/tpl-filter/tpl-wall 等类装配，需实际使用计划所需组件并安排动作，不把不同任务都画成一张大说明卡。
 7. visual_references仅含唯一卡片墙短规范、ADAPTATION、来源、字体路径及内容图型清单，不读其他风格库。复用cardHead/cardName/attr/cardTags/ctag/mini/slot/sc等样板组件。卡片承载当前对象与图解，长解释留在旁白。播放器、原片人物/商标、虚构计数和音效不进入录制画面。
 8. `stage`、`cam`、`hud`、`introZ`、`chap`、`src`、`shot-content` 是母版保留 ID，markup 不得定义，CSS 不得选中；自有节点统一用镜头前缀，例如 `s01-stage`、`s01-source`。CSS 不写 `:root`、`html`、`body`、`@` 规则或 `url(...)`。SVG 不写 xmlns 属性，直接嵌入 HTML 的 `<svg>` 即可。
 9. cue_code 不得使用 `window`、`globalThis`、`document`、`performance`、`eval`、`Function`、`fetch`、`setTimeout`、`setInterval`、`requestAnimationFrame`、`tick`、`DUR`、`t0`、`paused`、`cues`、`__timelines`；局部变量也不要取这些名字。延迟变量用 `startMs`，DOM 选择只用 `$`、`$$`。
