@@ -19,11 +19,14 @@ def entry(duration=90):
 def test_skill_loads_full_workflow_and_selected_type_without_reading_gallery():
     context = skill_context('builtin:flow')
     assert context['skill'] == (SKILL/'SKILL.md').read_text(encoding='utf-8-sig')
-    assert context['references'] == {}
+    css = context['references']['component_css']
+    assert '.mini.dim{' in css and '.attr.fill{' in css and '.ctag.stick{' in css
+    assert '.attr{' in css and '.cardFrame{' in css and '.slot{' in css
+    assert '#stage{' not in css and '<script>' not in css
     assert context['source']['style_id'] == 'ai-animation-card-wall-v1'
     assert context['source']['template_sha256'] == 'b49a44c2477cf9dcab250ed755bff29d58d4e1a9291017ef50d0d81f284f2067'
     assert len(context['font_paths']) == 3
-    assert len(json.dumps(context,ensure_ascii=False)) < 8000
+    assert len(json.dumps(context,ensure_ascii=False)) < 18000
     assert 'template.html' not in context
 
 

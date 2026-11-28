@@ -12,3 +12,5 @@
 字体来自Google Fonts的ZCOOL KuaiLe、Baloo 2和Long Cang，均为OFL 1.1，文本保存在fonts/；不安装系统字体。所选样板的来源、裁剪及许可见SOURCE.json和LICENSE。
 
 2026-11-27 使用本地 skill-creator 整理 SKILL.md：明确规划与制作的输入输出，增加可解析的JSON插槽例子，说明秒/毫秒、逐镜时长、来源角注和CSS作用域。此项只改项目说明；上游模板、字体、导出桥接与许可保持原有版本，未宣称新增渲染验证。实际角色提示词按具体配方加载本skill。
+
+2026-11-28 针对实际成片构图重复，扩充 SKILL.md 的组件用途与动作对照，并由 swiss_production.skill_context 从同一原件提取类组件 CSS 供分镜和 worker 使用。仅公开原件已经包含的组件，说明隐藏状态、固定 ID 和关闭 transition 后的确定性补间；没有引入其他主题或复制底层引擎。母版原字节及 SOURCE.json 中的模板 SHA256 保持不变。
