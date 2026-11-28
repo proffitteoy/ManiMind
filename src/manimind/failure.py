@@ -58,7 +58,8 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
         return FailureCategory.RATE_LIMITED
     if 'output_truncated' in lowered:
         return FailureCategory.OUTPUT_TRUNCATED
-    if 'unknown_or_in_flight' in lowered or 'connection_reset' in lowered or 'incomplete_read' in lowered:
+    if any(value in lowered for value in ('request_result_unknown', 'tool_result_unknown',
+                                          'connection_reset', 'incomplete_read')):
         return FailureCategory.REQUEST_UNKNOWN
     if 'timeout' in lowered:
         return FailureCategory.TIMEOUT
@@ -97,7 +98,7 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         FailureCategory.REQUEST_LIMIT:'当前任务达到请求或输入容量上限；保留已返回结果，等待修复后复用。',
         FailureCategory.REQUEST_BUDGET:'达到项目费用限制，已停止新增请求。',
         FailureCategory.REQUEST_AUTH:'模型认证未通过，请核对当前路由的认证配置。',
-        FailureCategory.REQUEST_UNKNOWN:'上次请求结果未确认，已停止自动重发，避免重复付费。',
+        FailureCategory.REQUEST_UNKNOWN:'上次请求或工具结果未确认，已停止自动重发。请核对原记录；付费请求可通过请求对账明确处置。',
         FailureCategory.OUTPUT_TRUNCATED:'模型服务未返回完整回答，已保存结果与用量；可继续重新请求。',
         FailureCategory.SCHEMA_VALIDATION_FAILED:'模型输出仍未满足数据契约；候选与修复记录已保存。',
         FailureCategory.LLM_JSON_INVALID:'模型输出仍无法解析；原始响应与修复记录已保存。',
@@ -109,6 +110,8 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
     message='已停止本轮执行，合格缓存和检查点已保留。' if stopped else messages.get(category,'这一部分未完成，已保存诊断和可复用结果。')
     if 'interrupted_run' in text:
         message='上次执行已中断；输入继续可恢复，未确认的付费请求不会自动重发。'
+    if 'tool_result_unknown' in text:
+        message='工具执行结果未确认，已停止自动重复执行。请核对原回执和产物；明确需要重做时退回该镜头。'
     if 'work_inputs_changed' in text or 'inputs_changed_during_request' in text:
         message='本轮代码、输入或配置发生变化，已停止执行；请等待修改完成后重新打开终端继续。已有批准与已返回响应保留。'
     if 'tts_complete_narration_unsupported' in text:
@@ -124,7 +127,8 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
     if 'complete_audio_actual_transcript_required' in text:
         message='尚未配置完整音轨的实际转写命令，已停止；TTS返回的文字时间戳不能替代对声音的转写检查。'
     return {'category':category.value,'message':message,
-            'retry_mode':'reconcile_request' if category in {FailureCategory.REQUEST_UNKNOWN,FailureCategory.TIMEOUT}
+            'retry_mode':'inspect_tool_result' if 'tool_result_unknown' in text else
+                'reconcile_request' if category in {FailureCategory.REQUEST_UNKNOWN,FailureCategory.TIMEOUT}
                 else 'local_replay' if 'send_limit' in text else 'resume_after_fix'}
 
 

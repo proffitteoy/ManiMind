@@ -529,9 +529,15 @@ def status(plan) -> dict:
         actions = ['continue','return']
     if state.get('audio_master'):
         actions += ['realign', 'update_timing']
+    busy = state['status'] == 'running' and writer_active(plan)
     if state['status'] == 'running':
-        actions = ['cancel'] if writer_active(plan) else ['continue','cancel','return']
+        actions = ['cancel'] if busy else ['continue','cancel','return']
     if state['status']=='complete':actions=['return']
+    from .execution_control import pending_requests
+    pending = pending_requests(plan)
+    unsettled = pending_requests(plan, costs=True)
+    if (pending or unsettled) and not busy:
+        actions.append('reconcile_request')
     # Build estimates on a detached plan: a read must not rebuild the caller's DAG.
     from copy import deepcopy
     view = deepcopy(plan)
@@ -550,6 +556,8 @@ def status(plan) -> dict:
             'updated_at':saved.created_at if saved else None,
             'current_versions':state.get('versions',{}),
             'current_shots':state.get('media_versions',{}),
+            'pending_requests':pending,
+            'unsettled_requests':unsettled,
             'issues':state.get('warnings',[]) + ([state['failure']] if state.get('failure') else [])
                      + ([{'message':'当前分镜未通过制作校验，继续时会重做；若缺实测时间，请先重新对齐。',
                           'detail':storyboard_issue}] if storyboard_issue else []),
@@ -1188,6 +1196,15 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
             source_manifest='production-command', **payload):
     """All public production commands use optimistic concurrency and one lock."""
     from . import production_graph as graph
+    if action == 'reconcile_request':
+        from .execution_control import reconcile_request
+        required = {'attempt_id', 'operation_id', 'request_hash', 'resolution', 'evidence'}
+        if not required.issubset(payload) or set(payload) - required - {'response', 'accept_duplicate_cost', 'settlement'}:
+            raise ValueError('reconciliation_payload_invalid')
+        with project_lock(plan):
+            _check_command(plan, checkpoint_id, target_version)
+            reconcile_request(plan, session_id, **payload)
+        return status(plan)
     if action=='cancel':
         _check_command(plan,checkpoint_id,target_version)
         root=Path(plan.runtime_layout.project_context_dir)
