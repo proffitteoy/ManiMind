@@ -238,7 +238,7 @@
       "width": 800,
       "height": 240,
       "color": "3",
-      "text": "# production_quality / audio_timeline / review_evidence\n\n完整录音先保存，ASR与声学疑点为提示\nSoundFile解码/librosa重采样 → Whisper数组接口\n分镜使用段落实测范围或核验后的ASR词时间，段落缺口独立保留\n会话ASR报告经SHA/WAV/时间范围校验 → 分镜逐词采样输入\n口播替换 + ASR内容 / 已确认句级时间 → 分镜前及每镜对应门禁\n无对应证据的剩余正文不能挂到尾部；整体试听不替代对齐\n完整正文/WAV覆盖；各媒介节拍≤45秒；旧方案与缓存预览重验\n可信范围继续预览，完整且确认的段落/句级字幕后交付\n真实关键帧与独立图片审核不可跳过"
+      "text": "# production_quality / audio_timeline / review_evidence\n\n完整录音先保存，ASR与声学疑点为提示\nSoundFile解码/librosa重采样 → Whisper数组接口\n分镜使用段落实测范围或核验后的ASR词时间，段落缺口独立保留\n会话ASR报告经SHA/WAV/时间范围校验 → 分镜逐词采样输入\n口播替换 + ASR内容 / 已确认句级时间 → 分镜前及每镜对应门禁\n无对应证据的剩余正文不能挂到尾部；整体试听不替代对齐\n完整正文/WAV覆盖；各媒介节拍≤45秒；旧方案与缓存预览重验\n可信范围继续预览，完整且确认的段落/句级字幕后交付\n真实关键帧与独立图片审核不可跳过\ncaption_track: 原稿+确认句级时间 → Manim透明条 → 合成审核帧\n字幕轨/源码/帧SHA绑定，状态查询只读\n字幕分行保留西文/数值/显式公式；原稿与实测时间不变"
     },
     {
       "id": "node-shared-design",
@@ -268,7 +268,7 @@
       "width": 800,
       "height": 240,
       "color": "4",
-      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / 项目写锁\nSQLite checkpoint · thread_id=project_id\nprepare 冻结 agent_work_refs 后派发\n原会话 slot、输入、路由、资源与版本绑定\n制作节点 → 独立 human interrupt\n当前 checkpoint + 目标版本命令 / 局部返工"
+      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / 项目写锁\nSQLite checkpoint · thread_id=project_id\nprepare 冻结 agent_work_refs 后派发\n原会话 slot、输入、路由、资源与版本绑定\n制作节点 → 独立 human interrupt\n当前 checkpoint + 目标版本命令 / 局部返工\n批次通过 → captions 原稿字幕 → final 独立审核/人工观看\n规划/写稿/编辑/返修/正文审核：原始案例资料全文 → 当前提示词"
     },
     {
       "id": "node-request-control",
