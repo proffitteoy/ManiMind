@@ -417,7 +417,7 @@ def test_terminal_operator_reconciliation_does_not_implicitly_continue(plan, tmp
     receipt.write_text(json.dumps(decision(pending)), encoding='utf-8')
     manifest = tmp_path / 'manifest.json'
     manifest.write_text('{}', encoding='utf-8')
-    monkeypatch.setattr(ui, '_build_plan_model_from_manifest', lambda _: plan)
+    monkeypatch.setattr(ui, 'load_project_plan', lambda _: plan)
     answers = iter(['请求对账 ' + str(receipt), '退出'])
     ui.run_console(manifest, 'operator', read=lambda _: next(answers),
                    open_file=lambda _: pytest.fail('must not open a production review'),

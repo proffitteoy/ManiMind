@@ -17,9 +17,6 @@ from .executor import run_to_review
 from .models import (
     EventType,
     PipelineStage,
-    SegmentModality,
-    SegmentSpec,
-    SourceBundle,
     TaskStatus,
 )
 from .post_produce import finalize_delivery
@@ -34,57 +31,13 @@ from .runtime_store import (
     persist_task_update,
 )
 from .task_board import update_execution_task_status
-from .workflow import build_project_plan
+from .workflow import load_project_plan as _build_plan_model_from_manifest
 
 DEFAULT_SESSION_ID = "manual-session"
 
 
-def _load_manifest(manifest_path: Path) -> dict:
-    # PowerShell `Set-Content -Encoding UTF8` may write a BOM on Windows.
-    # Use `utf-8-sig` so both UTF-8 and UTF-8-with-BOM manifests are accepted.
-    return json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-
-
-def _build_segments(raw_segments: list[dict]) -> list[SegmentSpec]:
-    return [
-        SegmentSpec(
-            id=item["id"],
-            title=item["title"],
-            goal=item["goal"],
-            narration=item["narration"],
-            modality=SegmentModality(item.get("modality", "hybrid")),
-            formulas=item.get("formulas", []),
-            html_motion_notes=item.get("html_motion_notes", []),
-            requires_svg_motion=item.get("requires_svg_motion", False),
-            estimated_seconds=item.get("estimated_seconds", 20),
-        )
-        for item in raw_segments
-    ]
-
-
 def build_plan_from_manifest(manifest_path: Path) -> dict:
-    payload = _load_manifest(manifest_path)
-    source_bundle = SourceBundle(**payload["source_bundle"])
-    segments = _build_segments(payload["segments"])
-    plan = build_project_plan(
-        project_id=payload["project_id"],
-        title=payload["title"],
-        source_bundle=source_bundle,
-        segments=segments,
-    )
-    return plan.to_dict()
-
-
-def _build_plan_model_from_manifest(manifest_path: Path):
-    payload = _load_manifest(manifest_path)
-    source_bundle = SourceBundle(**payload["source_bundle"])
-    segments = _build_segments(payload["segments"])
-    return build_project_plan(
-        project_id=payload["project_id"],
-        title=payload["title"],
-        source_bundle=source_bundle,
-        segments=segments,
-    )
+    return _build_plan_model_from_manifest(manifest_path).to_dict()
 
 
 def _configure_parser() -> argparse.ArgumentParser:

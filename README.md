@@ -3,6 +3,7 @@
 制作现在由本地 SQLite LangGraph 统一管理。`production-status` 与 Web 读取同一进度；旧控制和任务 JSON 仅保留兼容投影。先完整试听整体确认录音，再制作独立镜头；缺失字幕时间可单独补齐，不重新配音。
 
 - [当前架构、版本与状态归属](docs/通用项目架构模板.md)
+- [首批系统重构与验证记录](docs/系统重构实施记录-2026-11-28.md)：统一 manifest、制作命令与原子写入，明确作品绑定和批准迁移的归属。
 - 只读迁移预览：`python -m manimind.main migration-preview configs/your-project.json`
 - 统一命令：`python -m manimind.main production-command configs/your-project.json continue`
 - API：`GET /api/projects/{project_id}/production`、`POST /api/projects/{project_id}/production/commands`；修改命令携带当前 checkpoint 与目标版本，过期返回 409。

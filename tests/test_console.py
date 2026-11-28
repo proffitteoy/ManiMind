@@ -32,6 +32,7 @@ def test_console_mounts_and_dispatches_explicit_continue_without_model_calls(pla
             await pilot.pause()
             assert commands==['run-to-review']
             await pilot.click('#stop')
+            await pilot.pause()
             assert (Path(plan.runtime_layout.project_context_dir)/'stop-requested').exists()
     asyncio.run(exercise())
 

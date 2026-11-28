@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from .bootstrap import build_runtime_layout
 from .models import (
     AgentMode,
@@ -552,3 +555,34 @@ def build_project_plan(
         execution_tasks=build_execution_tasks(project_id, tasks),
         runtime_layout=build_runtime_layout(project_id),
     )
+
+
+def build_project_plan_from_manifest(payload: dict) -> ProjectPlan:
+    """从 manifest 或旧计划快照构建定义，不恢复制作状态。"""
+    source_bundle = SourceBundle(**payload["source_bundle"])
+    segments = [
+        SegmentSpec(
+            id=item["id"],
+            title=item["title"],
+            goal=item["goal"],
+            narration=item["narration"],
+            modality=SegmentModality(item.get("modality", "hybrid")),
+            formulas=item.get("formulas", []),
+            html_motion_notes=item.get("html_motion_notes", []),
+            requires_svg_motion=item.get("requires_svg_motion", False),
+            estimated_seconds=item.get("estimated_seconds", 20),
+        )
+        for item in payload["segments"]
+    ]
+    return build_project_plan(
+        project_id=payload["project_id"],
+        title=payload["title"],
+        source_bundle=source_bundle,
+        segments=segments,
+    )
+
+
+def load_project_plan(manifest_path: Path) -> ProjectPlan:
+    """读取 UTF-8（含 Windows BOM）manifest，不创建运行目录。"""
+    payload = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    return build_project_plan_from_manifest(payload)

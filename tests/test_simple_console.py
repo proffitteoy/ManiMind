@@ -13,7 +13,7 @@ from manimind.runtime_store import _write_json
 def mount(plan, tmp_path, monkeypatch):
     manifest = tmp_path/'manifest.json'
     manifest.write_text('{}', encoding='utf-8')
-    monkeypatch.setattr(ui, '_build_plan_model_from_manifest', lambda path: plan)
+    monkeypatch.setattr(ui, 'load_project_plan', lambda path: plan)
     return manifest
 
 

@@ -12,7 +12,7 @@ import unicodedata
 
 from .audio_timeline import timeline_path, validate_timeline
 from .bootstrap import sanitize_identifier
-from .main import _build_plan_model_from_manifest
+from .workflow import load_project_plan
 from .production_control import (LISTENING_CHECKS, _read, decide, load_control,
                                  project_lock, rework_preview, save_timeline, status)
 from .runtime_store import _write_json
@@ -377,7 +377,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
         open_file = os.startfile if os.name == 'nt' else lambda p: None
     run_part = run_part or _run_part
     manifest = manifest.resolve()
-    plan = _build_plan_model_from_manifest(manifest)
+    plan = load_project_plan(manifest)
     print('ManiMind：做完一部分就停下。输入“继续”往下做，直接打字提出修改，输入“退出”稍后再来。')
     shown = None
     try:

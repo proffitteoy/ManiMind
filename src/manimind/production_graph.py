@@ -146,13 +146,131 @@ def restore_tasks(plan, state):
             setattr(task, name, row.get(name) if row else None)
 
 
+def migrate_approvals(plan, state):
+    """Verify old scope bindings before referencing their exact decisions.
+
+    Original records are retained, including failed or obsolete approvals.
+    Imported decisions point to the old record; no new human approval is made.
+    """
+    from .production_control import _read, checkpoint_binding, _media_valid
+    from .production_assets import (legacy_checkpoint_identity, migrate_shots,
+                                    capture_versions, checkpoint_identity)
+    import hashlib
+    import json
+    from .models import PipelineStage, TaskStatus
+    from .production_quality import require_preproduction, require_audio_timing
+    from copy import deepcopy
+    originals=deepcopy(state.get('approvals',[]))
+    # The old passed reading remains an explicit historical version, even
+    # when a skill now describes a different workflow. This never creates a
+    # listening approval and never applies to changed text or a new take.
+    try:
+        timing=require_audio_timing(plan,_read(plan,'narration.script'),allow_historical_spoken=True)
+    except (ValueError,RuntimeError,OSError,KeyError):
+        pass
+    else:
+        reading=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
+        state['legacy_recording']={'wav_sha256':timing['complete_audio_sha256'],
+            'spoken_sha256':hashlib.sha256(reading.read_bytes()).hexdigest(),
+            'text_sha256':hashlib.sha256(''.join(r['narration'] for r in _read(plan,'narration.script')['script_outline']).encode()).hexdigest()}
+    state['legacy_approvals']=[*state.get('legacy_approvals',[]),*originals]
+    valid=[]
+    for record in originals:
+        checkpoint=record.get('checkpoint')
+        try:
+            targets=None if checkpoint=='storyboard' else record.get('targets') or None
+            if record.get('binding')!=legacy_checkpoint_identity(plan,checkpoint,targets,state):
+                continue
+            if checkpoint=='script':
+                require_preproduction(_read(plan,'narration.script'),plan)
+            if checkpoint=='audio':
+                require_audio_timing(plan,_read(plan,'narration.script'))
+                if not all(record.get('listening_checks',{}).get(k) is True for k in
+                           ('pronunciation','sentence_flow','voice_consistency','prosody')):
+                    continue
+            if checkpoint in {'storyboard','batch','final'}:
+                require_preproduction(_read(plan,'narration.script'),plan)
+                require_audio_timing(plan,_read(plan,'narration.script'))
+            samples=record.get('sample_bindings',{})
+            if any(value!=legacy_checkpoint_identity(plan,'batch',[sid],state) for sid,value in samples.items()
+                   if sid not in record.get('revoked_samples',[])):
+                continue
+            valid.append({**record,'binding':checkpoint_binding(plan,checkpoint,targets,state),
+                          'legacy_binding':record['binding'],'migrated':True})
+        except (ValueError,RuntimeError,OSError,KeyError):
+            continue
+    try:
+        pending_verified=(state.get('status')=='waiting_for_human' and state.get('binding')==
+            legacy_checkpoint_identity(plan,state.get('checkpoint'),state.get('targets') or None,state))
+    except (ValueError,RuntimeError,OSError,KeyError):
+        pending_verified=False
+    converted=False
+    if state.get('versions',{}).get('audio'):
+        try:
+            converted=migrate_shots(plan)
+        except (ValueError,RuntimeError,OSError,KeyError) as exc:
+            if state.get('action') not in {'facts','script','audio'}:
+                valid=[a for a in valid if a['checkpoint'] in {'facts','script','audio'}]
+                state.update(status='ready',action='storyboard',samples_verified=False)
+                state.setdefault('warnings',[]).append('历史分镜需重新审核：'+str(exc))
+    if converted:
+        capture_versions(plan,state)
+        for record in valid:
+            targets=None if record['checkpoint']=='storyboard' else record.get('targets') or None
+            record['binding']=checkpoint_identity(plan,record['checkpoint'],state,targets)
+            if record.get('sample_bindings'):
+                record['sample_bindings']={sid:checkpoint_identity(plan,'batch',state,[sid])
+                                          for sid in record['sample_bindings']}
+        if state.get('checkpoint')=='final' or any(a['checkpoint']=='final' for a in valid):
+            valid=[a for a in valid if a['checkpoint']!='final']
+            state.update(status='ready',action='final')
+    state['approvals']=valid
+    for task in plan.execution_tasks:
+        from .artifact_store import has_output_key
+        if task.stage==PipelineStage.DISPATCH and _media_valid(plan,task.id):
+            task.status=TaskStatus.COMPLETED
+        if (task.stage==PipelineStage.DISPATCH and not _media_valid(plan,task.id)
+                or task.status==TaskStatus.COMPLETED and not all(has_output_key(plan,state.get('session_id','migration'),k)
+                                                              for k in task.required_outputs if '.session.' not in k)):
+            task.status=TaskStatus.PENDING
+    script=_read(plan,'narration.script')
+    if state.get('status')=='waiting_for_human':
+        checkpoint=state.get('checkpoint')
+        try:
+            verified=pending_verified
+        except (ValueError,OSError,KeyError):
+            verified=False
+        if verified:
+            state['binding']=checkpoint_binding(plan,checkpoint,state.get('targets') or None,state)
+        elif checkpoint=='script' and script:
+            # Existing prose enters independent re-review. Never regenerate it
+            # merely because its earlier approval cannot be proved equivalent.
+            state.update(status='ready',action='script',reaudit_script=True)
+        else:
+            state.update(status='ready',action='script' if script else 'facts',reaudit_script=bool(script))
+    approved={a['checkpoint'] for a in valid}
+    if state.get('action') not in {'facts','script'} and 'script' not in approved:
+        state.update(status='ready',action='script',reaudit_script=bool(script))
+    if state.get('action') not in {'facts','script'} and not state.get('versions',{}).get('audio'):
+        timing_path=Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
+        legacy_timing=json.loads(timing_path.read_text(encoding='utf-8')) if timing_path.is_file() else {}
+        state.update(status='ready',action='audio',redo_audio=bool(legacy_timing)
+                     and legacy_timing.get('synthesis_scope')!='complete_narration')
+    if script and (not (Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').is_file()
+                   or not all(_read(plan,key) for key in ('research.summary','glossary','formula.catalog'))):
+        state.update(status='ready',action='facts',reaudit_script=True,rebuild_facts=True)
+    state['migration']={'source_version':2,'model_calls':0,'preserved_approvals':len(originals),
+                        'verified_approvals':len(valid),'status':'complete'}
+
+
+
 def migrate(plan) -> dict:
     """Called only under the project lock; never calls models or approves content."""
     saved = snapshot(plan)
     if saved and saved.values:
         return deepcopy(saved.values['control'])
     from .production_control import _legacy_control, _export_projection
-    from .production_assets import capture_versions, migrate_approvals
+    from .production_assets import capture_versions
     state = _legacy_control(plan)
     old = Path(plan.runtime_layout.project_context_dir) / 'production-control.json'
     import shutil
