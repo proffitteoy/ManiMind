@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import hashlib
 import json
@@ -12,7 +13,7 @@ from functools import wraps
 
 from .artifact_store import output_path_for_key
 from .context_assembly import PromptSectionCache
-from .execution_control import PROFILES, digest, ledger_summary, now, work_input_sha256
+from .execution_control import PROFILES, digest, ledger_summary, now, work_input_sha256, worker_limit
 from .models import PipelineStage, SegmentModality, TaskStatus
 from .runtime_store import _write_json, load_execution_task_snapshot, persist_plan_snapshot
 
@@ -29,7 +30,7 @@ def _legacy_control(plan) -> dict:
     path = state_path(plan)
     state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {
         'version': 2, 'status': 'ready', 'action': 'facts', 'approvals': [],
-        'revisions': {}, 'feedback': [], 'batch_size': 2, 'completed_batches': []}
+        'revisions': {}, 'feedback': [], 'batch_size': 3, 'completed_batches': []}
     if state.get('checkpoint')=='facts' and state['status']=='waiting_for_human':
         state = {**state,'status':'ready','action':'facts','version':2}
     if state.get('version',1)==1 and state.get('action') not in {'facts','script'}:
@@ -152,7 +153,7 @@ def _work_bindings(plan,action: str) -> dict:
                 paths.append(Path(os.environ['MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO']))
     if action in {'storyboard','batch','samples','repair','captions','final'}:
         paths += [project/'audio-timeline.json',project/'timing_manifest.json']
-    if action in {'captions','final'}:
+    if action in {'batch','captions','final'}:
         paths.append(root/'src/manimind/caption_track.py')
     if action in {'batch','samples','repair','final'}:
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.storyboard.master'))
@@ -323,7 +324,7 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
                 if chosen_shot and target != chosen_shot:
                     continue
                 add('dispatch', task.id, task.owner_role.removesuffix('_worker'), target=target)
-    elif action == 'captions':
+    if action in {'batch','captions'}:
         add('post_produce','captions.render','manim',1,'captions')
         rows[-1].update(max_sends=0,estimated_sends=0,max_input_bytes=0,max_output_tokens=0,max_images=0,local_compute=True)
     elif action == 'final':
@@ -883,6 +884,7 @@ def _perform_stage(plan, state):
         persist_plan_snapshot(plan=plan,session_id=session_id,source_manifest=source_manifest)
         return _wait(plan,state,'storyboard','batch')
     if action in {'batch','samples','repair'}:
+        state['batch_size'] = worker_limit('MANIMIND_BATCH_SIZE')
         targets = state.get('targets') or _pending_segments(plan)[:state['batch_size']]
         # Freeze exact targets before workers enter their threads.
         state['active_work'] = work_list(plan,action,targets)
@@ -894,9 +896,23 @@ def _perform_stage(plan, state):
         pending=[sid for sid in targets if any(t.id.startswith('render.'+sid+'.') and t.status!=TaskStatus.COMPLETED
                                              for t in plan.execution_tasks)]
         if pending:
-            ex.run_dispatch_stage(plan=plan,session_id=session_id,segment_ids=pending,
-                                  segment_id=pending[0] if state.get('shot_id') else None,
-                                  shot_id=state.get('shot_id') if action=='repair' else None)
+            from .caption_track import _inputs, render_caption_track
+            caption_ready = False
+            if action=='batch':
+                try:
+                    _inputs(plan)
+                except (ValueError, FileNotFoundError) as exc:
+                    ex._log_progress(session_id,'captions','提前渲染暂缓，最终字幕门禁仍需通过：'+str(exc))
+                else:
+                    caption_ready = True
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                captions = (pool.submit(render_caption_track,plan,session_id,prepare_review_frames=False)
+                            if caption_ready else None)
+                ex.run_dispatch_stage(plan=plan,session_id=session_id,segment_ids=pending,
+                                      segment_id=pending[0] if state.get('shot_id') else None,
+                                      shot_id=state.get('shot_id') if action=='repair' else None)
+                if captions is not None:
+                    captions.result()
         from .post_produce import export_batch_preview
         preview_targets=list(targets)
         if action=='repair':
@@ -1085,6 +1101,7 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
         if checkpoint in {'batch','storyboard'}:
             load_execution_task_snapshot(plan)
             sync_routes(plan)
+            state['batch_size'] = worker_limit('MANIMIND_BATCH_SIZE')
             targets = _pending_segments(plan)[:state['batch_size']]
             state['targets'] = targets
             state['action'] = 'batch' if targets else 'captions'

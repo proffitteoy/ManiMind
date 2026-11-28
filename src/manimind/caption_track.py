@@ -14,6 +14,7 @@ import re
 import subprocess
 
 from .execution_control import digest, run_logged_process
+from .runtime_store import _write_json
 
 ROOT = Path(__file__).resolve().parents[2]
 _WORD_PATTERN = (r"\s+|[A-Za-z0-9_\u0370-\u03ff][A-Za-z0-9_\u0370-\u03ff⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉]*"
@@ -202,7 +203,7 @@ def current_caption_track(plan, *, required=False) -> dict | None:
     return receipt
 
 
-def render_caption_track(plan, session_id: str) -> dict:
+def render_caption_track(plan, session_id: str, *, prepare_review_frames: bool = True) -> dict:
     """Render a silent alpha strip; the complete locked WAV is never rewritten."""
     data, identity = _inputs(plan)
     try:
@@ -210,7 +211,7 @@ def render_caption_track(plan, session_id: str) -> dict:
     except ValueError:
         prior = None
     if prior:
-        return _prepare_review_frames(plan, prior)
+        return _prepare_review_frames(plan, prior) if prepare_review_frames else prior
     from .worker_adapters import _find_tool
     manim = _find_tool('manim', 'MANIMIND_MANIM_PATH')
     if not manim:
@@ -244,8 +245,8 @@ def render_caption_track(plan, session_id: str) -> dict:
                'text_source':data['text_source'], 'timing_source':data['timing_source'],
                'files':{str(p.resolve()):hashlib.sha256(p.read_bytes()).hexdigest()
                         for p in (source, manifest, movie)}}
-    (output.parent/'caption-track.json').write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding='utf-8')
-    return _prepare_review_frames(plan, receipt)
+    _write_json(output.parent/'caption-track.json', receipt)
+    return _prepare_review_frames(plan, receipt) if prepare_review_frames else receipt
 
 
 def _prepare_review_frames(plan, receipt):
@@ -266,7 +267,7 @@ def _prepare_review_frames(plan, receipt):
     receipt['files'].update({str(Path(frame['path']).resolve()):frame['sha256']
                              for unit in units for frame in unit['frames']})
     path = Path(plan.runtime_layout.output_dir)/'subtitles/caption-track.json'
-    path.write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding='utf-8')
+    _write_json(path, receipt)
     return receipt
 
 
