@@ -47,6 +47,10 @@ def load_skill_prompt(name: str) -> str:
     return (SKILL_DIR / name / "SKILL.md").read_text(encoding="utf-8")
 
 
+def video_writing_research() -> str:
+    return (SKILL_DIR/'mathematician-humanizer/references/video-explanation-research.md').read_text(encoding='utf-8')
+
+
 def spoken_reading_instructions() -> tuple[str, str]:
     skill = load_skill_prompt('speech-production')
     readings = (SKILL_DIR/'speech-production/references/mathematical-readings.md').read_text(encoding='utf-8')
@@ -271,10 +275,11 @@ def lead_summary_recipe() -> PromptRecipe:
 def planner_recipe() -> PromptRecipe:
     return PromptRecipe(
         name="planner-brief",
-        focus="把长期事实转成镜头级规划、审查项和风险控制。",
+        focus="从研究事实选择具体问题、贯穿例子与解释顺序。",
         deliverable="结构化规划建议 JSON",
         task_brief=(
-            "给出适合视频编排的段落切分、每段目标、主要媒介、节奏预算和审核检查项。"
+            "先选适合当前受众的具体任务和贯穿例子，说明每步操作、观察与下一步为何需要；"
+            "visual_briefs只记录帮助理解的对象和动作建议，不锁定正式镜头、段数或秒数。"
         ),
         response_contract=(
             "只输出一个 JSON 对象。字段必须包含 "
@@ -283,6 +288,7 @@ def planner_recipe() -> PromptRecipe:
             "must_checks、risk_flags、narrative_arc 均为字符串数组；visual_briefs 为对象数组。"
         ),
         extra_rules=[
+            video_writing_research(),
             "每个 segment 的目标必须清晰可审阅，不能写成泛泛的’介绍背景’。",
             "如果某段数学负荷过高，要主动提出降载或拆段建议。",
             "初始segments只是内容提纲；不要为每段设置独立开场，先提出全片叙事建议。",
@@ -327,7 +333,8 @@ def continuous_script_recipe() -> PromptRecipe:
         deliverable="全片通稿及论证主线 JSON",
         task_brief="从原材料中选一条可解释的主线，连起具体对象、当前障碍、采用的方法和所得结论；通读整篇后再交给分镜阶段。",
         response_contract="JSON 必须含 narrative_contract={central_question,throughline,ending_answer}、full_narration（完整连续口播字符串，按完整论证段落用空行分段）；兼容角色契约的 script_outline=[]、storyboard_master={}、handoff_notes={}。",
-        extra_rules=[(_REPO_ROOT/'resources/skills/mathematician-humanizer/references/video-narration.md').read_text(encoding='utf-8'),
+        extra_rules=[video_writing_research(),
+                     (_REPO_ROOT/'resources/skills/mathematician-humanizer/references/video-narration.md').read_text(encoding='utf-8'),
                      "此阶段不安排每段hook或镜头，不按输入segments的数量分段；它们只提供内容覆盖要求。围绕具体对象和问题说明操作与结果；材料确有障碍时再引入新方法，不为套叙事步骤虚构困难或悬念。",
                      "输入分镜中的旧旁白仅为历史草稿；从研究事实重写全片，不沿用旧稿逐段润色。",
                      "按论证焦点分段，前段建立的对象在后段继续使用；转换主题时解释已有结果如何支持下一步。",
@@ -341,8 +348,8 @@ def humanizer_edit_recipe() -> PromptRecipe:
         name="humanizer-editorial", focus="依据 Mathematician Humanizer v2 通读并改写整片口播。",
         deliverable="修订后的完整讲稿 JSON", task_brief="先读本稿数学审核，再通读整片；修复割裂、抽象空话、拗口术语和重复铺垫，保留数学条件、公式与来源范围。",
         response_contract="返回 full_narration（完整连续正文）、narrative_contract、editorial_changes；script_outline=[]、storyboard_master={}、handoff_notes={}仅作角色载体。不要安排镜头或固定段数。依据humanizer_task的当前数学回执和真实测量编辑，保护公式、条件和归属。",
-        extra_rules=[(root/'references/video-narration.md').read_text(encoding='utf-8'),
-                     "视频适配：按全片论证修订，不逐段制造hook；文章独立公式块预算不限制口播稿。屏幕阅读预算只在后续视觉阶段使用，必要推导不删。",
+        extra_rules=[video_writing_research(),(root/'references/video-narration.md').read_text(encoding='utf-8'),
+                     "视频适配：以受众能理解核心机制为目标，优先修正细节淹没主线和重复防御性表述。内部证明依赖不要求逐项讲出；已选入正文的必要条件与受保护公式保持准确。文章公式块预算不限制口播稿，屏幕预算留在视觉阶段。",
                      "逐句连读全稿，对照统一语言基准修正人称、语体、术语称呼、句法节奏和句尾语气的突然切换；相邻句应像同一个人继续解释。保留必要的强调和自然变化，不把每句改成同一模板。",
                      "正文直接谈对象和因果关系，不把内部字段、审核条目、‘信息互补的可能’式概括当成解释。",
                      "此阶段只编辑完整正文，不安排镜头、visual_beats或屏幕标签；分镜在人工认可正文并锁定配音后制作。"],
@@ -358,7 +365,9 @@ def script_audit_recipe(*, narration_only: bool = False) -> PromptRecipe:
         task_brief="读取humanizer_task并返回humanizer_review={document_id,candidate_sha256,reconstruction_sha256,checks}，SHA取对应原值；checks恰含hypotheses/dependencies/mechanisms/attribution/scope，每项有status=pass|fail|unresolved、候选正文start/end/quote、reason以及原文evidence=[{document_id,start,end,quote}]。candidate_sha256为full_narration UTF8 SHA256，与外层candidate_sha256不同。另返回focus_coverage逐行覆盖production_brief所有非空行，每项path/start_char/end_char/source_quote/status=covered|omitted，covered给narration_quote，omitted给reason。回查原文核对数学、条件与归属，并逐对通读相邻段落；明确指出前段取得什么、后段为何需要承接它，不能仅检查有没有连接词。",
         response_contract="JSON 含 summary、decision=pending_human_confirmation、risk_notes、must_check、candidate_sha256（输入原值）、evidence_checks 和 continuity_pairs、return_recommendation_if_needed。evidence_checks 必须分别有 name="+check_names+"，status=ok|block|missing，evidence=具体核验理由。continuity_pairs 完整覆盖相邻段，每项含 from_segment/to_segment/from_quote/to_quote/reason/status；引文必须逐字来自实际旁白。退回建议含 should_return bool。" + ("必须返回audit_scope=narration，不返回visual_load项。" if narration_only else ''),
         # Keep this in the existing audit, without adding another paid round.
-        extra_rules=["布尔自评、hook/bridge 字段存在和术语重合都不能证明连贯；拿不出正文依据就标 block。",
+        extra_rules=[video_writing_research(),
+                     "布尔自评、hook/bridge 字段存在和术语重合都不能证明连贯；拿不出正文依据就标 block。",
+                     "正文按科普目标选择内容，不以讲完内部证明图、全部参数或全部风险为通过条件。focus_coverage允许omitted并给具体取舍理由；不能把合理省略退回为必须补讲的技术支线。同一范围在相关判断附近已经说清时，不要求各段再次免责声明。",
                      "evidence_checks另须有language_consistency。逐句对照全片语言基准检查人称、语体、术语、句法节奏和句尾语气；language_checks完整覆盖每段，每项含segment_id、status=ok|block、first_quote、last_quote（分别逐字引用本段首句和末句的片段，各不超过80字符）、evidence。证据说明段内及与前后句的具体一致性或跳变；不能只检查段落是否衔接。",
                      "口播要能顺畅连续说出；检查指代不明、抽象名词堆叠、重复开场、孤立边界声明。",
                      ("候选segments仅为按正文段落生成的技术视图，visual_beats是兼容旧协议的占位，不是已制作的分镜。不得因占位、空标签、单段或没有镜头表退回正文，也不要求作者补画面。" if narration_only else "对剪辑友好不等于一屏放满字；检查 visual_beats 每个时段的短标注数量和动作，长解释放在旁白。"),
@@ -374,7 +383,8 @@ def script_repair_recipe() -> PromptRecipe:
         deliverable='修复后的完整脚本、叙事契约与分镜JSON',
         task_brief='逐项处理audit指出的数学、范围、正文承接与屏幕负担；回查原文后通读全片修复，不只添加连接词或免责声明。',
         response_contract='返回full_narration完整修订正文、narrative_contract、repair_notes，并含script_outline=[]、storyboard_master={}、handoff_notes={}。不固定技术段数，保留经核对的公式及事实范围。',
-        extra_rules=[(_REPO_ROOT/'resources/skills/mathematician-humanizer/references/video-narration.md').read_text(encoding='utf-8'),
+        extra_rules=[video_writing_research(),
+                     (_REPO_ROOT/'resources/skills/mathematician-humanizer/references/video-narration.md').read_text(encoding='utf-8'),
                      '旧audit只是返修问题清单，不是新稿通过回执；修复后必须重新审核。',
                      '输入audit_scope=narration时只修完整正文；不补镜头、visual_beats或屏幕标签，分镜留在锁定配音后制作。',
                      '数学错误可依据原文修正公式与条件；不为保留旧稿维持错误。事实不支持的承诺应删除或收缩范围。',

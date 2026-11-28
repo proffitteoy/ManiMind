@@ -74,6 +74,33 @@ def test_workflow_skill_reaches_the_actual_role_prompt(plan,recipe_name,role,sta
         assert prompt_system.load_skill_prompt('delivery') in bundle.system_prompt
 
 
+@pytest.mark.parametrize('recipe_name,role',[
+    ('planner_recipe','planner'),('continuous_script_recipe','coordinator'),
+    ('humanizer_edit_recipe','coordinator'),('script_repair_recipe','coordinator'),
+    ('script_audit_recipe','reviewer')])
+def test_original_video_research_reaches_actual_writing_and_audit_requests(plan,recipe_name,role):
+    from manimind import prompt_system
+    from manimind.models import PipelineStage
+    reference=humanizer.RESOURCES/'references/video-explanation-research.md'
+    bundle=prompt_system.build_prompt_bundle(plan=plan,session_id='offline-video-research',role_id=role,
+        stage=PipelineStage.PLAN,recipe=getattr(prompt_system,recipe_name)(),payload={})
+    assert bundle.system_prompt.count(reference.read_text(encoding='utf-8'))==1
+
+
+def test_changed_or_missing_video_research_invalidates_prompt_inputs(tmp_path,monkeypatch):
+    from manimind import prompt_system
+    from manimind.execution_control import digest
+    root=tmp_path/'mathematician-humanizer/references';root.mkdir(parents=True)
+    path=root/'video-explanation-research.md'
+    path.write_text(prompt_system.video_writing_research(),encoding='utf-8')
+    monkeypatch.setattr(prompt_system,'SKILL_DIR',tmp_path)
+    before=digest(prompt_system.continuous_script_recipe().extra_rules)
+    path.write_text(path.read_text(encoding='utf-8')+'\n新的来源核对记录。',encoding='utf-8')
+    assert digest(prompt_system.continuous_script_recipe().extra_rules)!=before
+    path.unlink()
+    with pytest.raises(FileNotFoundError):prompt_system.planner_recipe()
+
+
 def test_missing_workflow_skill_stops_prompt_assembly(plan,tmp_path,monkeypatch):
     from manimind import prompt_system
     from manimind.models import PipelineStage
