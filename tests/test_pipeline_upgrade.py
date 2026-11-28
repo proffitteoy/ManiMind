@@ -233,7 +233,8 @@ def test_api_spoken_reading_part_audits_exact_replacements_and_reuses_passed_art
         prompt_name='spoken-reading.md' if kwargs['role_id']=='coordinator' else 'spoken-reading-audit.md'
         prompt_path=Path(__file__).resolve().parents[1]/'resources/prompts/shared'/prompt_name
         from manimind.prompt_system import load_skill_prompt
-        assert kwargs['instructions']==load_skill_prompt('speech-production')+'\n\n'+prompt_path.read_text(encoding='utf-8')
+        readings=(Path(__file__).resolve().parents[1]/'resources/skills/speech-production/references/mathematical-readings.md').read_text(encoding='utf-8')
+        assert kwargs['instructions']==load_skill_prompt('speech-production')+'\n\n'+readings+'\n\n'+prompt_path.read_text(encoding='utf-8')
         assert all(tag in kwargs['instructions'] for tag in ('<positive_examples>','<counterexamples>','<worked_example>','JSON'))
         assert payload['full_narration']==source
         assert payload['source_spans']==[{k:r[k] for k in ('start_char','end_char','written')} for r in replacements]

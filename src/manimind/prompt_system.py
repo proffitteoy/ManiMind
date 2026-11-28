@@ -49,7 +49,8 @@ def load_skill_prompt(name: str) -> str:
 
 def spoken_reading_instructions() -> tuple[str, str]:
     skill = load_skill_prompt('speech-production')
-    return tuple(skill+'\n\n'+(SHARED_PROMPT_DIR/name).read_text(encoding='utf-8')
+    readings = (SKILL_DIR/'speech-production/references/mathematical-readings.md').read_text(encoding='utf-8')
+    return tuple(skill+'\n\n'+readings+'\n\n'+(SHARED_PROMPT_DIR/name).read_text(encoding='utf-8')
                  for name in ('spoken-reading.md', 'spoken-reading-audit.md'))
 
 
