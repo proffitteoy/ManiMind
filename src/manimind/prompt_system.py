@@ -418,9 +418,10 @@ def swiss_shot_plan_recipe() -> PromptRecipe:
         name='swiss-shot-plan', focus='执行固定卡片墙第0步，锁定声音，仅做内容与镜头选型',
         deliverable='swiss_shots 分配表',
         task_brief='逐段通读已认可稿件及实测秒数，选择图型并拆成15至45秒的连续镜头；整段短于15秒时只用一镜。不得改动文字、声音或事实。',
-        response_contract='JSON: swiss_shots=[{segment_id,shot_id,title,start_seconds,end_seconds,chart_type,page_class,selection_reason,source,narration_quote,visual_action}]；另返回script_outline:[]、storyboard_master:{}、handoff_notes:{}满足协调角色载体。',
+        response_contract='JSON: swiss_shots=[{segment_id,shot_id,title,start_seconds,end_seconds,chart_type,page_class,composition,selection_reason,source,narration_quote,visual_action}]；另返回script_outline:[]、storyboard_master:{}、handoff_notes:{}满足协调角色载体。',
         extra_rules=['每段从0开始，按顺序连续覆盖duration_seconds；shot_id全局唯一且只含字母数字下划线短横线。',
                      'chart_type只能来自available_chart_types；page_class为A信息动效/B拟真仿真。source写真实短来源或明确示意，narration_quote逐字摘本段原文。',
+                     'composition必须从available_compositions选择card/workbench/filter/document/wall/diagram，决定实际场景结构。selection_reason说明为何选该组合，visual_action写清对象如何操作和改变；图型名称不代替布局。优先沿用前镜对象，在任务改变时调整场景，不把每镜都套进主卡。',
                      '选型理由解释图形如何承载这句内容；相邻镜头继承对象，不能只切换说明卡。遵守完整skill与ADAPTATION，不另改风格。'])
 
 
@@ -449,6 +450,7 @@ def reviewer_recipe() -> PromptRecipe:
             "必须检查配音语速与时长对齐：每段视觉产物时长与 timing_manifest 偏差是否 < 10%。",
             "引用当前旁白检查对象、操作、条件和段间承接；旧hook或bridge字段为空不能单独作为退回理由。",
             "按固定卡片墙审核 swiss_production 逐镜计划、源码和实测帧证据，返回 swiss_shot_checks 数组。保留协议字段system/flatness/hierarchy/chart_match，分别核对组件一致、纸面与金边材质、文字图形层级、内容图型匹配；暖纸渐变与投影符合样板。每项{status:ok|block|missing,evidence:具体依据}。无法从证据判断时填missing，不声称看过未提供的图像。",
+            "chart_match对照shot.composition与实际帧中的对象操作，核对筛选、文档形成、归入集合等动作是否真正发生；结合相邻镜头指出重复大框加文字。组件类名或图形容器面积本身不算动作证据，开放场景不要求套主卡。",
         ],
     )
 
@@ -461,10 +463,11 @@ def html_worker_recipe() -> PromptRecipe:
         task_brief="按swiss_shot分配表与完整skill实现一镜，保留统一底盘、图表优先和口播对齐。程序复制母版，不能输出或重写整份HTML。",
         response_contract=(
             "只输出JSON对象，字段css、markup、cue_code均为字符串；无Markdown。"
-            "markup只含画面层，必须有id=head（eyebrow+h1），以及id=chart且class=cardFrame，内部有class=cardInner承载图形；每条CSS选择器必须以 '#shot-content ' 开始。"
+            "markup只含画面层，必须有id=head（eyebrow+h1）和id=chart内容区域；按swiss_shot.composition实现对应组件组合，仅card使用外层cardFrame/cardInner，其他场景用开放画布。每条CSS选择器必须以 '#shot-content ' 开始。"
         ),
         extra_rules=[
             "版式要适合 16:9 画面预览。",
+            "实际组件CSS已装配：原#doc/#filter/#wall/#sticky/#goldw/#pen等使用tpl-doc/tpl-filter/tpl-wall/tpl-sticky/tpl-goldw/tpl-pen类名，无需复制固定ID样式。用本镜ID定位，按composition.required放入实际组件；按画布重排原件尺寸与位置。底部240px留给字幕，不能只在大框里换标题和箭头。",
             "storyboard_entry 含 duration_seconds 时，以该实测配音时长作为完整动画长度，按该时长安排所有节拍。",
             "避免依赖外部字体、外链脚本和网络资源。",
             "cue_code只用on(ms,callback)、tws.push({t,d,e:eo,f:p=>{...}})及eo/ei/eio；时长为本镜end-start，不是整段时长。没有cnt/after函数。注释逐字引用口播及相对时间。不能重写DUR/tick/时钟，不能setTimeout或CSS自播放。复用卡片墙组件；所有绘制从本镜零时刻起播。",

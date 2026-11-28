@@ -14,7 +14,7 @@ exportStyle.textContent=`
 #shot-content #head{position:absolute;left:64px;top:52px;z-index:20;display:inline-block;background:#211F1C;color:#F7ECD2;border-radius:8px;padding:14px 26px 12px;box-shadow:0 10px 24px rgba(60,45,15,.35);transform:rotate(-1.6deg)}
 #shot-content .h1{font-family:'ZCOOL KuaiLe','Microsoft YaHei',sans-serif;font-size:${exportProfile.sizes_px.title}px;letter-spacing:2px;line-height:1.2}
 #shot-content .eyebrow{font-family:'Baloo 2','Microsoft YaHei',sans-serif;font-size:24px;color:#F4C542;letter-spacing:2px}
-#shot-content #chart{position:absolute;left:96px;top:232px;width:1728px;height:752px}
+#shot-content #chart{position:absolute;left:64px;top:166px;width:1792px;height:660px}
 #shot-content #chart.cardFrame{border-radius:22px;padding:11px;background:linear-gradient(135deg,#F7D774,#E8B93A 28%,#FFF3C4 50%,#D9A441 74%,#F7D774);box-shadow:0 22px 46px rgba(120,85,10,.42)}
 #shot-content .cardInner{font-family:'Microsoft YaHei',sans-serif;font-size:${exportProfile.sizes_px.body}px;color:#211F1C}
 #shot-content .cardName{font-size:${exportProfile.sizes_px.title}px}

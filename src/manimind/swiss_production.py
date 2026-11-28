@@ -14,6 +14,36 @@ CHART_TYPES = [f'builtin:{name}' for name in (
     'counter', 'bars', 'line', 'timeline', 'cycle', 'flow', 'comparison',
     'matrix', 'nested', 'layers', 'geometry', 'scatter')]
 KEY_FRACTIONS = (.02, .5, .75, .96)
+COMPOSITIONS = {
+    'card': {'required':('cardFrame','cardInner'), 'use':'单对象的图形与属性，金框只包对象卡'},
+    'workbench': {'required':('mini',), 'use':'开放桌面上的多个对象，移动、变换或对比'},
+    'filter': {'required':('mini','tpl-filter','fbtn'), 'use':'保留同一批样本，用条件筛选并突出命中对象'},
+    'document': {'required':('tpl-doc','oli'), 'use':'对象汇聚为文档，分层写入结果，配合便笺和手写'},
+    'wall': {'required':('tpl-wall','slot','sc'), 'use':'对象逐个收纳，展示集合、分类或积累'},
+    'diagram': {'required':(), 'use':'开放画布上的图解，适合点云、关系和坐标图'},
+}
+
+
+def _component_css(template: str) -> str:
+    """Reuse original rules, aliasing content IDs into scoped component classes."""
+    ids = {'ribbon','counter','paperFly','flash','burst','db','bigcard','motto',
+           'minis','filter','doc','goldZone','goldw','pen','sticky','wall','anan','finalStamp'}
+    classes = {'cardFrame','cardInner','cardHead','cardArt','cardName','shine',
+               'attr','cardTags','ctag','mini','fbtn','oli','slot','sc'}
+    styles = re.sub(r'/\*.*?\*/', '', re.search(r'<style>(.*?)</style>',template,re.S)[1],flags=re.S)
+    rules = []
+    for selectors, body in re.findall(r'([^{}]+)\{([^{}]*)\}',styles):
+        selected = []
+        for selector in selectors.strip().split(','):
+            selector = selector.strip()
+            first = re.match(r'([.#])([\w-]+)',selector)
+            if not first or first[2] not in (ids if first[1]=='#' else classes):
+                continue
+            selector = re.sub(r'#([\w-]+)',lambda m:'.tpl-'+m[1],selector)
+            selected.append('#shot-content '+selector)
+        if selected:
+            rules.append(','.join(selected)+'{'+body+'}')
+    return '\n'.join(rules)
 
 
 def sha(path: Path) -> str:
@@ -26,18 +56,13 @@ def skill_context(chart_type: str | None = None) -> dict:
     if sha(SKILL/'assets/template.html') != source['template_sha256']:
         raise ValueError('swiss_upstream_template_not_pristine')
     template = (SKILL/'assets/template.html').read_text(encoding='utf-8-sig')
-    styles = re.sub(r'/\*.*?\*/', '', re.search(r'<style>(.*?)</style>', template, re.S)[1], flags=re.S)
-    component_names = {'cardFrame','cardInner','cardHead','cardArt','cardName','attr',
-                       'cardTags','ctag','mini','fbtn','oli','slot','sc'}
-    component_css = '\n'.join(selector.strip()+'{'+body+'}'
-        for selector, body in re.findall(r'([^{}]+)\{([^{}]*)\}', styles)
-        if any(re.match(r'\.'+name+r'\b', selector.strip()) for name in component_names))
+    component_css = _component_css(template)
     context = {'source': source,
                'skill': (SKILL/'SKILL.md').read_text(encoding='utf-8-sig'),
                'adaptation': (SKILL/'ADAPTATION.md').read_text(encoding='utf-8'),
                'font_paths': {p.stem: str(p.resolve()) for p in sorted((SKILL/'fonts').glob('*.ttf'))},
                'references': {'component_css': component_css},
-               'available_chart_types': CHART_TYPES}
+               'available_chart_types': CHART_TYPES, 'available_compositions':COMPOSITIONS}
     if chart_type and chart_type not in CHART_TYPES:
         raise ValueError('swiss_unknown_chart_type')
     return context
@@ -71,6 +96,8 @@ def validate_shot_plan(shots: list[dict], entries: list[dict]) -> None:
             end = stop
             if shot.get('chart_type') not in CHART_TYPES or shot.get('page_class') not in {'A', 'B'}:
                 raise ValueError('swiss_chart_selection_required')
+            if not isinstance(shot.get('composition'),str) or shot['composition'] not in COMPOSITIONS:
+                raise ValueError('swiss_composition_required:'+ident)
             for field in ('title', 'selection_reason', 'source', 'narration_quote', 'visual_action'):
                 if not isinstance(shot.get(field), str) or not shot[field].strip():
                     raise ValueError(f'swiss_shot_missing:{field}')
@@ -95,10 +122,19 @@ def compose_shot(slots: dict, shot: dict) -> str:
         raise ValueError('swiss_head_and_chart_required')
     layer = re.sub(r'<!--[\s\S]*?-->', '', markup)
     chart = re.search(r'<[^>]+\bid=[\"\']chart[\"\'][^>]*>', layer)
-    inner = re.match(r'\s*(<[^>]+>)', layer[chart.end():]) if chart else None
-    if (not chart or not re.search(r'class=[\"\'][^\"\']*\bcardFrame\b', chart[0])
-            or not inner or not re.search(r'class=[\"\'][^\"\']*\bcardInner\b', inner[1])):
-        raise ValueError('card_wall_components_required')
+    composition = shot.get('composition')
+    if not isinstance(composition,str) or composition not in COMPOSITIONS:
+        raise ValueError('swiss_composition_required')
+    classes = {name for value in re.findall(r'\bclass=[\"\']([^\"\']*)[\"\']',layer) for name in value.split()}
+    if composition=='card':
+        inner = re.match(r'\s*(<[^>]+>)', layer[chart.end():]) if chart else None
+        if (not chart or not re.search(r'class=[\"\'][^\"\']*\bcardFrame\b', chart[0])
+                or not inner or not re.search(r'class=[\"\'][^\"\']*\bcardInner\b', inner[1])):
+            raise ValueError('card_wall_components_required')
+    elif not set(COMPOSITIONS[composition]['required']) <= classes:
+        raise ValueError('swiss_composition_components_required:'+composition)
+    elif chart and re.search(r'class=[\"\'][^\"\']*\bcardFrame\b',chart[0]):
+        raise ValueError('swiss_composition_outer_frame_forbidden:'+composition)
     if re.search(r':root|(?:^|[,}\s])(?:body|html)\b|#(?:stage|cam|hud|introZ|chap|src)\b|@|</|url\(', css, re.I):
         raise ValueError('swiss_css_changes_chassis')
     # 检查JS标识符，而不是标签ID或口播注释里的单词（例如 s1-tick-1）。
@@ -118,7 +154,7 @@ def compose_shot(slots: dict, shot: dict) -> str:
     document = re.sub(r'<link\b[^>]*>', '', document)
     document = re.sub(r'<title>.*?</title>', '<title>'+html.escape(shot['title'])+'</title>', document)
     document = document.replace('</head>', '<link rel="stylesheet" href="fonts/fonts.css">'
-                                '<style>'+css+'</style></head>')
+                                '<style>'+_component_css(document)+'\n'+css+'</style></head>')
     marker = '  <div id="cam">'
     start = document.index(marker) + len(marker)
     end = document.index('\n  </div>', start)

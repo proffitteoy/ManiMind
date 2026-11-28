@@ -22,7 +22,7 @@ description: 在 ManiMind 讲稿已确认、音轨锁定后设计分镜，选择
 - audio-visual-plan：正式 Graph 入口。返回 shots、storyboard_master、handoff_notes。每镜包含稳定 shot_id、text_spans=[{start_char,end_char}]（完整正文的 Unicode 半开区间）、start_sample/end_sample（原始完整 WAV 的半开采样区间）、renderer=html|manim|svg、title、reason、formula_refs、visual_beats、worker_instructions。可一段多镜、跨相邻段落；不回写讲稿，不把公式塞进段落。formula_refs 仅引用给定来源目录 ID。
 - coordinator-storyboard：返回 script_outline、storyboard_master、handoff_notes、quality_self_check。每段使用原始 segment_id；有 continuous_script 时切分后必须能逐字还原，不重新改稿。
 - approved-visual-plan：保持 segment_id、narration、formulas 不变，只改 visual_beats、动作、标签和 worker 说明。
-- swiss-shot-plan：返回 swiss_shots，每项含 segment_id、shot_id、title、start_seconds、end_seconds、chart_type、page_class、selection_reason、source、narration_quote、visual_action。兼容字段按配方填写，不混入其他阶段的输出。
+- swiss-shot-plan：返回 swiss_shots，每项含 segment_id、shot_id、title、start_seconds、end_seconds、chart_type、page_class、composition、selection_reason、source、narration_quote、visual_action。composition从available_compositions选择，说明对象在该场景中如何操作；图型类别不替代实际布局。兼容字段按配方填写，不混入其他阶段的输出。
 
 传统兼容配方使用 start_fraction/end_fraction 连续覆盖 0..1。正式 shots 的起止采样数必须来自 measured_sample_markers；有多个 visual_beats 时，每项提供 audio_anchor={sample:实测采样数}，程序计算镜头内的比例。缺口显式保留，不按字数插值。每屏最多四条短标签，总阅读单位不超过 70，单条不超过 26。HTML 外层镜头最长45秒，内层卡片墙计划按原模板契约输出，切点必须属于该镜头允许的边界。chart_type 取输入清单，page_class 为 A/B，narration_quote 必须逐字来自当前镜头引用的正文。
 
