@@ -3,7 +3,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 import pytest
 
-from manimind.executor import _document_payloads, _normalize_role_output
+from manimind.ingest import document_payloads
+from manimind.executor import _normalize_role_output
 from manimind.models import SegmentModality, SegmentSpec
 
 
@@ -38,7 +39,7 @@ def test_source_payload_includes_methods_and_marks_long_document_truncation() ->
     docs = [SimpleNamespace(path="paper.txt", kind="paper", text=methods),
             SimpleNamespace(path="long.txt", kind="note", text="x" * 200001)]
 
-    short, long = _document_payloads(docs)
+    short, long = document_payloads(docs)
 
     assert "METHODS: tau=mT/d" in short["excerpt"]
     assert short["excerpt_truncated"] is False

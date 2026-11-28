@@ -3,8 +3,57 @@ from pathlib import Path
 import pytest
 
 from test_execution_control import plan
-from manimind.executor import _source_chunks,_relevant_documents,_load_sources
+from manimind.ingest import source_chunks,relevant_documents,load_source_context
 from manimind.production_control import work_list
+
+
+def test_source_implementation_change_rebuilds_local_cache_once_and_preserves_old_bytes(plan, monkeypatch):
+    from manimind import ingest
+
+    calls = []
+    extract = ingest.load_source_documents
+    def loader(*args, **kwargs):
+        calls.append(True)
+        return extract(*args, **kwargs)
+    monkeypatch.setattr(ingest, 'load_source_documents', loader)
+    original = load_source_context(plan)
+    root = Path(plan.runtime_layout.project_context_dir).parent.parent / 'cache/source-text'
+    cache = next(root.glob('*.json'))
+    before = cache.read_bytes()
+    implementation = Path(ingest.__file__).resolve()
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: read(path) + (b'\nchanged input implementation' if path == implementation else b''))
+    assert load_source_context(plan) == original
+    assert load_source_context(plan) == original
+    assert calls == [True, True]
+    assert cache.read_bytes() == before and len(list(root.glob('*.json'))) == 2
+
+
+def test_facts_preflight_does_not_import_the_total_executor(plan, monkeypatch):
+    import builtins
+    from manimind.stages.summarize import research_merge_count
+
+    original = builtins.__import__
+    def importing(name, globals=None, locals=None, fromlist=(), level=0):
+        if name in {'manimind.executor', 'executor'} or ('executor' in (fromlist or ()) and name in {'manimind', ''}):
+            pytest.fail('offline source preflight must not depend on the total executor')
+        return original(name, globals, locals, fromlist, level)
+    monkeypatch.setattr(builtins, '__import__', importing)
+    count = len(source_chunks(plan))
+    listing = work_list(plan, 'facts')
+    rows = {row['task_id']: row for row in listing['allowed'] if row['stage'] == 'summarize'}
+    assert rows['explore.references']['planned_operations'] == count
+    assert rows['summarize.research']['planned_operations'] == research_merge_count(count)
+
+
+@pytest.mark.parametrize('text', ['', '可信材料😀。' * 10000])
+def test_source_chunks_preserve_empty_and_multibyte_materials(plan, text):
+    Path(plan.source_bundle.paper_path).write_text(text, encoding='utf-8')
+    chunks = source_chunks(plan)
+    assert chunks and ''.join(chunk['excerpt'] for chunk in chunks) == text
+    assert chunks[0]['start_char'] == 0 and chunks[-1]['end_char'] == len(text)
+    assert all(len(chunk['excerpt'].encode()) <= 72000 for chunk in chunks)
+    assert all(a['end_char'] == b['start_char'] for a, b in zip(chunks, chunks[1:]))
 
 
 @pytest.mark.parametrize('explicit_limit',[False,True])
@@ -54,7 +103,7 @@ def test_research_chunks_cover_every_character_with_frozen_call_count(plan):
     source=Path(plan.source_bundle.paper_path)
     text='可信段落与公式。 alpha beta\n'*18000
     source.write_text(text,encoding='utf-8')
-    chunks=_source_chunks(plan)
+    chunks=source_chunks(plan)
     assert ''.join(c['excerpt'] for c in chunks)==text
     assert all(len(c['excerpt'].encode())<=72000 for c in chunks)
     assert chunks[0]['start_char']==0 and chunks[-1]['end_char']==len(text)
@@ -69,14 +118,14 @@ def test_source_windows_keep_citable_offsets_and_detect_cache_corruption(plan):
     source=Path(plan.source_bundle.paper_path)
     text='a'*10000+'\nMETHOD_UNIQUE_CLAIM: the condition must hold.\n'+'b'*30000
     source.write_text(text,encoding='utf-8')
-    document=_relevant_documents(plan,'METHOD_UNIQUE_CLAIM',max_bytes=8000)[0]
+    document=relevant_documents(plan,'METHOD_UNIQUE_CLAIM',max_bytes=8000)[0]
     assert 'METHOD_UNIQUE_CLAIM' in document['excerpt'] and document['excerpt_truncated'] is True
     assert all(0<=w['start_char']<w['end_char']<=len(text) for w in document['windows'])
     cache_root=Path(plan.runtime_layout.project_context_dir).parent.parent/'cache/source-text'
     cache=next(cache_root.glob('*.json'))
     cached=json.loads(cache.read_text(encoding='utf-8'));cached['documents'][0]['text']='corrupted cached text'
     cache.write_text(json.dumps(cached),encoding='utf-8')
-    assert _load_sources(plan)['docs'][0].text==text
+    assert load_source_context(plan)['docs'][0].text==text
 
 
 def test_extraction_contract_bounds_answer_without_silently_slicing_it():
@@ -97,7 +146,7 @@ def test_source_scan_cache_resumes_without_buying_reads_and_invalidates_changed_
     from manimind.executor import _source_findings_cache
     from manimind.execution_control import digest
     from manimind.runtime_store import _write_json
-    chunks=_source_chunks(plan)
+    chunks=source_chunks(plan)
     path,identity,findings=_source_findings_cache(plan,chunks)
     assert findings is None
     rows=[{key:[] for key in ('document_findings','formula_candidates','glossary_candidates',
@@ -106,7 +155,7 @@ def test_source_scan_cache_resumes_without_buying_reads_and_invalidates_changed_
         'findings':rows,'findings_sha256':digest(rows)})
     assert _source_findings_cache(plan,chunks)[2]==rows
     Path(plan.source_bundle.paper_path).write_text('变更后的原始资料。',encoding='utf-8')
-    assert _source_findings_cache(plan,_source_chunks(plan))[2] is None
+    assert _source_findings_cache(plan,source_chunks(plan))[2] is None
     path.write_text('{corrupt',encoding='utf-8')
     assert _source_findings_cache(plan,chunks)[2] is None
 
@@ -124,7 +173,7 @@ def test_reported_legacy_json_failure_can_reuse_finished_scans_only_with_matchin
     from manimind.models import TaskStatus
     from manimind.runtime_store import _write_json
     from manimind.production_control import state_path
-    chunks=_source_chunks(plan)
+    chunks=source_chunks(plan)
     path,_,_=_source_findings_cache(plan,chunks)
     rows=[{key:[] for key in ('document_findings','formula_candidates','glossary_candidates',
         'story_beats','risk_flags','source_highlights')} for _ in chunks]

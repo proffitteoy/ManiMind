@@ -27,7 +27,8 @@ from .contract_store import (
 from .context_assembly import PromptSectionCache
 from .failure import classify_failure
 from .execution_control import bounded_map, worker_limit
-from .ingest import concatenate_documents, load_source_documents
+from .ingest import (document_payloads, extract_formulas, load_source_context,
+                     relevant_documents, source_chunks)
 from .llm_client import (
     LLMRequestError,
     LLMRuntimeConfig,
@@ -57,65 +58,6 @@ from .stages import audio as audio_stage
 from .task_board import complete_task, update_execution_task_status
 from .trace_store import LLMTrace, persist_llm_trace
 from .worker_adapters import WorkerExecutionError, render_with_worker
-
-
-def _extract_formulas(text: str) -> list[str]:
-    formulas: list[str] = []
-    for match in re.findall(r"\$\$(.+?)\$\$", text, flags=re.DOTALL):
-        value = match.strip()
-        if value:
-            formulas.append(value)
-    if formulas:
-        return formulas[:16]
-
-    for match in re.findall(r"\$(.+?)\$", text):
-        value = match.strip()
-        if value:
-            formulas.append(value)
-    return formulas[:16]
-
-
-def _clean_glossary_candidate(value: str) -> str:
-    candidate = re.sub(r"\s+", " ", value).strip("：:;；,.，。[]()（）{}\"'“”`")
-    if len(candidate) < 2 or len(candidate) > 40:
-        return ""
-    if any(token in candidate for token in ("$$", "\\", "->", "=>")):
-        return ""
-    return candidate
-
-
-def _extract_glossary_seeds(source_text: str) -> list[str]:
-    candidates: list[str] = []
-    normalized = source_text.replace("\r\n", "\n")
-
-    for line in normalized.splitlines():
-        if line.lstrip().startswith("###"):
-            heading = _clean_glossary_candidate(line.lstrip("# ").strip())
-            if heading:
-                candidates.append(heading)
-
-    patterns = [
-        r"[“\"]([^“”\"\n]{2,40})[”\"]",
-        r"\[\[([^\]#]{2,40})(?:#[^\]]*)?\]\]",
-        r"\*\*([^*\n]{2,40})\*\*",
-    ]
-    for pattern in patterns:
-        for match in re.findall(pattern, normalized):
-            candidate = _clean_glossary_candidate(match)
-            if candidate:
-                candidates.append(candidate)
-
-    deduped: list[str] = []
-    seen: set[str] = set()
-    for item in candidates:
-        key = item.replace(" ", "").lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        deduped.append(item)
-        if len(deduped) >= 12:
-            break
-    return deduped
 
 
 def _coerce_str_list(value: Any, *, limit: int) -> list[str]:
@@ -788,14 +730,14 @@ def _call_json_role(
             parsed=require_script_audit(parsed,payload['candidate'],phase='review_protocol',contract_only=True,
                                  narration_only=payload.get('audit_scope')=='narration')['audit']
             parsed['humanizer_review']=humanizer.normalize_review(
-                humanizer.source_documents(_load_sources(plan)['docs']),payload['full_narration'],
+                humanizer.source_documents(load_source_context(plan)['docs']),payload['full_narration'],
                 parsed.get('humanizer_review'),task['reconstruction']['reconstruction_sha256'])
             humanizer.focus_coverage(payload.get('production_brief',[]),parsed.get('focus_coverage',[]),payload['full_narration'])
         if role_id=='coordinator' and recipe.name in {'continuous-script','humanizer-editorial','script-repair'}:
             from . import humanizer
             from .production_quality import validate_script
             text,narrative = parsed.get('full_narration'),parsed.get('narrative_contract')
-            outline = humanizer.text_outline(text,narrative,_extract_formulas(text),[s.id for s in plan.segments])
+            outline = humanizer.text_outline(text,narrative,extract_formulas(text),[s.id for s in plan.segments])
             issues = validate_script(outline,narrative)
             if issues:raise ValueError('script_content_contract_failed:'+json.dumps(issues,ensure_ascii=False))
         if recipe.name=='swiss-shot-plan':
@@ -878,26 +820,6 @@ def _call_json_role(
         raise
 
 
-def _document_payloads(docs: list[Any]) -> list[dict[str, Any]]:
-    payloads: list[dict[str, Any]] = []
-    for item in docs:
-        text = getattr(item, "text", "") or ""
-        excerpt = text[:200000]
-        payloads.append(
-            {
-                "path": getattr(item, "path", ""),
-                "doc_role": getattr(item, 'doc_role', 'raw_material'),
-                "consumer_roles": getattr(item, 'consumer_roles', []),
-                "kind": getattr(item, "kind", ""),
-                "warning": getattr(item, "warning", None),
-                "excerpt": excerpt,
-                "source_chars": len(text),
-                "excerpt_truncated": len(excerpt) < len(text),
-            }
-        )
-    return payloads
-
-
 def _worker_kind_from_role(role_id: str) -> str:
     if not role_id.endswith("_worker"):
         return role_id
@@ -963,115 +885,12 @@ def _get_audio_duration(audio_path: Path) -> float:
     return max(1.0, size / 32000.0)
 
 
-def _load_sources(plan: ProjectPlan) -> dict[str, Any]:
-    from dataclasses import asdict
-    from .ingest import SourceDocument
-    from .execution_control import digest
-    paths = plan.source_bundle.source_paths()
-    identity = {'files':{str(p):hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths},
-                'documents':[d.to_dict() for d in plan.source_bundle.documents],
-                'extractor':hashlib.sha256(Path(__file__).with_name('ingest.py').read_bytes()).hexdigest()}
-    import importlib.metadata
-    try:
-        identity['pdf_runtime']=importlib.metadata.version('pypdf')
-    except importlib.metadata.PackageNotFoundError:
-        identity['pdf_runtime']=None
-    cache = Path(plan.runtime_layout.project_context_dir).parent.parent/'cache/source-text'/f'{digest(identity)}.json'
-    try:
-        cached=json.loads(cache.read_text(encoding='utf-8')) if cache.exists() else {}
-    except (OSError,json.JSONDecodeError):
-        cached={}
-    if not isinstance(cached,dict):cached={}
-    if cached.get('identity')==identity and cached.get('extraction_sha256')==digest(cached.get('documents')):
-        docs = [SourceDocument(**row) for row in cached['documents']]
-    else:
-        docs = load_source_documents(plan.source_bundle, base_dir=Path.cwd())
-        from .runtime_store import _write_json
-        rows=[asdict(doc) for doc in docs]
-        _write_json(cache,{'identity':identity,'documents':rows,'extraction_sha256':digest(rows)})
-    source_text = concatenate_documents(docs)
-    source_excerpt = source_text[:12000] if source_text else ""
-    return {
-        "docs": docs,
-        "source_text": source_text,
-        "source_excerpt": source_excerpt,
-        "seed_formulas": _extract_formulas(source_text),
-        "seed_glossary": _extract_glossary_seeds(source_text),
-    }
-
-
-def _source_chunks(plan: ProjectPlan) -> list[dict]:
-    """Cover every source character once, preserving reproducible offsets."""
-    chunks = []
-    for doc in _load_sources(plan)['docs']:
-        start = 0
-        while start < len(doc.text) or (not doc.text and start==0):
-            low, high = start, len(doc.text)
-            while low < high:
-                middle = (low+high+1)//2
-                if len(doc.text[start:middle].encode('utf-8')) <= 72000:
-                    low=middle
-                else:
-                    high=middle-1
-            end = low
-            if end < len(doc.text):
-                paragraph=doc.text.rfind('\n',start,end)
-                if paragraph > start+(end-start)*.7:
-                    end=paragraph+1
-            text=doc.text[start:end]
-            chunks.append({**doc.to_dict(),'excerpt':text,'source_chars':len(doc.text),
-                           'start_char':start,'end_char':end,'excerpt_truncated':False,
-                           'source_sha256':hashlib.sha256(doc.text.encode()).hexdigest()})
-            if not doc.text:
-                break
-            start=end
-    return chunks
-
-
-def _research_merge_count(count: int) -> int:
-    total=0
-    while count>4:
-        count=math.ceil(count/4);total+=count
-    return total+1
-
-
-def _relevant_documents(plan: ProjectPlan, candidate: Any, max_bytes: int = 72000) -> list[dict]:
-    """Deterministic source windows with offsets; incomplete coverage is explicit."""
-    query=json.dumps(candidate,ensure_ascii=False)
-    terms=set(re.findall(r'[A-Za-z][A-Za-z0-9_-]{2,}',query.lower()))
-    for phrase in re.findall(r'[\u3400-\u9fff]+',query):
-        terms.update(phrase[i:i+2] for i in range(len(phrase)-1))
-    documents=_load_sources(plan)['docs']
-    result=[]
-    allowance=max_bytes//max(1,len(documents))
-    for doc in documents:
-        windows=[]
-        for start in range(0,len(doc.text),2500):
-            text=doc.text[start:start+2500]
-            score=sum(min(3,text.lower().count(term)) for term in terms)
-            windows.append((score,start,text))
-        picked=[];used=0
-        for score,start,text in sorted(windows,key=lambda row:(-row[0],row[1])):
-            size=len(text.encode())
-            if used+size>allowance:
-                continue
-            picked.append((start,text));used+=size
-        result.append({**doc.to_dict(),'source_chars':len(doc.text),
-            'source_sha256':hashlib.sha256(doc.text.encode()).hexdigest(),
-            'windows':[{'start_char':start,'end_char':start+len(text)}
-                       for start,text in sorted(picked)],
-            'excerpt':'\n\n'.join(text for _,text in sorted(picked)),
-            'excerpt_truncated':used<len(doc.text.encode()),
-            'coverage':'selected source windows; mark missing rather than approve claims requiring unseen material'})
-    return result
-
-
 def run_ingest_stage(
     *,
     plan: ProjectPlan,
     session_id: str,
 ) -> dict[str, Any]:
-    bundle = _load_sources(plan)
+    bundle = load_source_context(plan)
     docs = bundle["docs"]
     source_text = bundle["source_text"]
     log_progress(
@@ -1101,7 +920,7 @@ def run_ingest_stage(
         "source_excerpt": bundle["source_excerpt"],
         "seed_formulas": bundle["seed_formulas"],
         "seed_glossary": bundle["seed_glossary"],
-        "documents": _document_payloads(docs),
+        "documents": document_payloads(docs),
     }
 
 
@@ -1165,7 +984,7 @@ def run_summarize_stage(
     cfg: LLMRuntimeConfig,
     prompt_cache: PromptSectionCache,
 ) -> dict[str, Any]:
-    source_bundle = _load_sources(plan)
+    source_bundle = load_source_context(plan)
     docs = source_bundle["docs"]
     from . import humanizer
     from .ingest import production_brief
@@ -1182,12 +1001,12 @@ def run_summarize_stage(
         "audience": plan.source_bundle.audience,
         "style_refs": plan.source_bundle.style_refs,
         "segments": [segment.to_dict() for segment in plan.segments],
-        "documents": _document_payloads(docs),
+        "documents": document_payloads(docs),
         "source_excerpt": source_excerpt,
         "seed_formulas": seed_formulas,
         "seed_glossary": seed_glossary,
     }
-    chunks = _source_chunks(plan)
+    chunks = source_chunks(plan)
     cache_path,cache_identity,findings=_source_findings_cache(plan,chunks)
     explorer_meta={'source':'source_findings_cache','cache_hit':True}
     pending_chunks = chunks if findings is None else []
@@ -1227,7 +1046,7 @@ def run_summarize_stage(
     source_highlights = _coerce_str_list(explorer_findings.get("source_highlights"), limit=12)
     document_findings = explorer_findings.get("document_findings")
     if not isinstance(document_findings, list):
-        document_findings = _document_payloads(docs)
+        document_findings = document_payloads(docs)
 
     persist_agent_message(
         plan=plan,
@@ -1274,7 +1093,7 @@ def run_summarize_stage(
             "source_highlights": source_highlights,
         },
     }
-    lead_payload['documents'] = _relevant_documents(plan,{'explorer_findings':findings})
+    lead_payload['documents'] = relevant_documents(plan,{'explorer_findings':findings})
     level=0
     while len(findings)>4 and not _research_payload_fits(plan,session_id,
             {**lead_payload,'explorer_findings':findings},lead_summary_recipe(),prompt_cache):
@@ -1289,7 +1108,7 @@ def run_summarize_stage(
                              max_workers=worker_limit('MANIMIND_RESEARCH_MAX_WORKERS'))
         level+=1
     lead_payload['explorer_findings'] = findings
-    lead_payload['documents'] = _relevant_documents(plan,{'explorer_findings':findings})
+    lead_payload['documents'] = relevant_documents(plan,{'explorer_findings':findings})
     lead_payload['operation_key'] = digest(['final',[c['source_sha256'] for c in chunks]])
     lead_outputs, lead_meta = _call_json_role(
         cfg=cfg,
@@ -1332,7 +1151,7 @@ def run_summarize_stage(
             # Always include the full primary source. If external sources make
             # the task too large, their selected windows remain explicitly partial.
             if not _research_payload_fits(plan,session_id,retry_payload,lead_summary_recipe(),prompt_cache):
-                selected = _relevant_documents(plan,lead_outputs,max_bytes=18000)
+                selected = relevant_documents(plan,lead_outputs,max_bytes=18000)
                 ranges = humanizer.reading_ranges(papers[:1])
                 for doc in papers[1:]:
                     selection = next((d for d in selected if d['path']==doc['source']), {})
@@ -1513,7 +1332,7 @@ def replan_approved_visuals(*, plan: ProjectPlan, session_id: str, cfg: LLMRunti
         stage=PipelineStage.PLAN, task_id='plan.storyboard', recipe=script_audit_recipe(),
         payload={'candidate':candidate, 'candidate_sha256':fingerprint(candidate),
                  'narration_user_accepted':True,'timing_status':'pending_audio; actual WAV controls rendering',
-                 'documents':_document_payloads(_load_sources(plan)['docs']),
+                 'documents':document_payloads(load_source_context(plan)['docs']),
                  'formula_catalog':context['formula_catalog']}, prompt_cache=prompt_cache)
     try:
         receipt = require_script_audit(audit, candidate, phase='approved_text_visual_recheck')
@@ -1566,7 +1385,7 @@ def reaudit_preserved_script(plan, session_id, cfg):
         accepted=False
     payload={'audit_scope':'narration','candidate':candidate,'candidate_sha256':fingerprint(candidate),
         'narration_user_accepted':accepted,
-        'full_narration':text,'production_brief':brief,'documents':_relevant_documents(plan,candidate),
+        'full_narration':text,'production_brief':brief,'documents':relevant_documents(plan,candidate),
         'humanizer_task':humanizer.stage('mathematical_audit',evidence,baseline=baseline,candidate=text)}
     audit,_=_call_json_role(plan=plan,session_id=session_id,cfg=cfg,role_id='reviewer',
         stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=script_audit_recipe(narration_only=True),
@@ -1604,7 +1423,7 @@ def resume_prepared_audio(*, plan: ProjectPlan, session_id: str, cfg: LLMRuntime
         narration_only = script.get('writing_version')==3
         audit_input={'candidate':candidate,'candidate_sha256':fingerprint(candidate),
             'narration_user_accepted':True,'timing_status':'pending_audio',
-            'documents':_relevant_documents(plan,candidate)}
+            'documents':relevant_documents(plan,candidate)}
         if narration_only:
             from . import humanizer
             evidence=json.loads((Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').read_text(encoding='utf-8'))
@@ -1754,7 +1573,7 @@ def run_script_stage(
     evidence = json.loads((Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').read_text(encoding='utf-8'))
     brief = summarize_context['production_brief']
     source_sha, policy_sha = source_fingerprint(plan), policy_fingerprint()
-    source_documents = _relevant_documents(plan, coordinator_payload)
+    source_documents = relevant_documents(plan, coordinator_payload)
     coordinator_payload.update(production_brief=brief, humanizer_task=humanizer.stage('exposition',evidence))
     treatment, _ = ({'full_narration':draft.get('full_narration') or humanizer.full_text(draft['script_outline']),
                       'narrative_contract':draft['narrative_contract']}, {}) if draft else _call_json_role(
@@ -1765,7 +1584,7 @@ def run_script_stage(
     if not isinstance(narrative,dict):
         raise ValueError('narrative_contract_required')
     baseline_text = continuous
-    storyboard_outline = humanizer.text_outline(continuous,narrative,_extract_formulas(continuous),[s.id for s in plan.segments])
+    storyboard_outline = humanizer.text_outline(continuous,narrative,extract_formulas(continuous),[s.id for s in plan.segments])
     if isinstance((draft or {}).get('revision_request'),dict):
         repaired, _ = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,role_id='coordinator',
             stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=script_repair_recipe(),
@@ -1774,7 +1593,7 @@ def run_script_stage(
             prompt_cache=prompt_cache)
         continuous = repaired.get('full_narration')
         narrative = repaired.get('narrative_contract',narrative)
-        storyboard_outline = humanizer.text_outline(continuous,narrative,_extract_formulas(continuous),[s.id for s in plan.segments])
+        storyboard_outline = humanizer.text_outline(continuous,narrative,extract_formulas(continuous),[s.id for s in plan.segments])
     # Temporary paragraph views exist only to let the existing reviewer quote
     # adjacent prose. No scene count/medium is imposed on the writer or editor.
     from .execution_control import repair_limit
@@ -1805,7 +1624,7 @@ def run_script_stage(
                     'revision_request':(draft or {}).get('revision_request')},prompt_cache=prompt_cache)
             continuous = repaired.get('full_narration')
             narrative = repaired.get('narrative_contract',narrative)
-            storyboard_outline = humanizer.text_outline(continuous,narrative,_extract_formulas(continuous),[s.id for s in plan.segments])
+            storyboard_outline = humanizer.text_outline(continuous,narrative,extract_formulas(continuous),[s.id for s in plan.segments])
     baseline_text = continuous
     edited, editor_meta = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,
         role_id='coordinator',stage=PipelineStage.PLAN,task_id='plan.storyboard',
@@ -1820,7 +1639,7 @@ def run_script_stage(
                 candidate=continuous,audit=upstream_audit)},prompt_cache=prompt_cache)
     full_narration = edited.get('full_narration')
     narrative = edited.get('narrative_contract',narrative)
-    storyboard_outline = humanizer.text_outline(full_narration,narrative,_extract_formulas(full_narration),[s.id for s in plan.segments])
+    storyboard_outline = humanizer.text_outline(full_narration,narrative,extract_formulas(full_narration),[s.id for s in plan.segments])
     humanizer.bind_text(full_narration,storyboard_outline)
     if validate_script(storyboard_outline,narrative):
         raise ValueError('edited_script_contract_failed')
@@ -1828,7 +1647,7 @@ def run_script_stage(
     for final_attempt in range(1+correction_limit):
         final_input={**audit_input,'candidate':candidate,'baseline':baseline,'mathematical_audit':math_receipt,
             'candidate_sha256':fingerprint(candidate),'full_narration':full_narration,
-            'documents':_relevant_documents(plan,candidate),
+            'documents':relevant_documents(plan,candidate),
             'humanizer_task':humanizer.stage('mathematical_audit',evidence,
                 baseline=baseline_text,candidate=full_narration)}
         final_audit, _ = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,
@@ -1849,7 +1668,7 @@ def run_script_stage(
                 payload={**final_input,'audit':final_audit,'local_validation_error':failure_feedback(exc),
                          'protected_baseline':baseline_text},prompt_cache=prompt_cache)
             full_narration=edited['full_narration'];narrative=edited['narrative_contract']
-            storyboard_outline=humanizer.text_outline(full_narration,narrative,_extract_formulas(full_narration),[s.id for s in plan.segments])
+            storyboard_outline=humanizer.text_outline(full_narration,narrative,extract_formulas(full_narration),[s.id for s in plan.segments])
             humanizer.bind_text(full_narration,storyboard_outline)
             if validate_script(storyboard_outline,narrative):
                 raise ValueError('repaired_script_contract_failed')

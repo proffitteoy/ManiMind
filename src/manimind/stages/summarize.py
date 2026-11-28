@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+import math
+
 from ..failure import classify_failure
 from ..models import PipelineStage
 from . import StageInput, StageOutput
+
+
+def research_merge_count(count: int) -> int:
+    total=0
+    while count>4:
+        count=math.ceil(count/4);total+=count
+    return total+1
 
 
 class SummarizeRunner:
