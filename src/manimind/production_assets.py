@@ -7,7 +7,24 @@ from pathlib import Path
 import wave
 
 from .execution_control import digest
-from .runtime_store import _write_json
+from .artifact_store import (
+    read_project_output as _read,
+    write_project_output as _write,
+    write_json as _write_json,
+)
+
+
+def source_bindings(plan) -> dict:
+    paths = plan.source_bundle.source_paths()
+    return {str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths}
+
+
+def visual_bindings() -> dict:
+    from .swiss_production import SKILL
+    root=Path(__file__).resolve().parents[2]
+    paths=[root/'configs/visual-style.json',*[p for p in SKILL.rglob('*') if p.is_file()]]
+    return {str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+
 
 
 def version(plan, kind, payload):
@@ -49,7 +66,6 @@ def shot_view(plan, shots, *, require_complete=False):
     Renderers keep their existing input protocol while the graph owns progress.
     """
     from .models import ShotSpec
-    from .production_control import _read
     from .audio_timeline import measured_markers, validate_timeline
     import re
     script = _read(plan, 'narration.script')
@@ -140,7 +156,6 @@ def shot_view(plan, shots, *, require_complete=False):
 
 def resolve_shots(plan, segment_id=None, shot_id=None):
     """--segment addresses manuscript blocks; --shot addresses a stable shot."""
-    from .production_control import _read
     board = _read(plan, 'storyboard.master')
     shots = board.get('shots', [])
     if not shots:
@@ -169,7 +184,6 @@ def resolve_shots(plan, segment_id=None, shot_id=None):
 
 def migrate_shots(plan):
     """Equivalent legacy paragraph scenes become explicit measured shot refs."""
-    from .production_control import _read,_write
     from .audio_timeline import validate_timeline,build_timeline
     board=_read(plan,'storyboard.master')
     if not board or board.get('shots'):return False
@@ -207,7 +221,6 @@ def migrate_shots(plan):
 
 
 def capture_versions(plan, state):
-    from .production_control import _read
     state.setdefault('versions', {})
     script = _read(plan, 'narration.script')
     if script:
@@ -248,9 +261,8 @@ def capture_versions(plan, state):
         state['versions']['alignment'] = version(plan, 'alignment', json.loads(timeline.read_text(encoding='utf-8')))
     board = _read(plan, 'storyboard.master')
     if board.get('shots') and state.get('action') not in {'facts','script','audio'}:
-        from .production_control import _visual_bindings
         state['versions']['storyboard'] = version(plan, 'storyboard', {
-            'shots': board['shots'], 'visual_rules': _visual_bindings()})
+            'shots': board['shots'], 'visual_rules': visual_bindings()})
     # Keep prior source/media bytes available even when an existing renderer
     # writes its next candidate into a conventional scene path.
     import shutil
@@ -292,16 +304,15 @@ def capture_versions(plan, state):
 
 def checkpoint_identity(plan, checkpoint, state, targets=None):
     """Audio listening is independent of alignment and all visual fields."""
-    from .production_control import _read, _sources, _visual_bindings
     script = _read(plan, 'narration.script')
     text = script.get('full_narration') or ''.join(r['narration'] for r in script.get('script_outline', []))
-    identity = {'sources': _sources(plan), 'facts': [_read(plan, k) for k in
+    identity = {'sources': source_bindings(plan), 'facts': [_read(plan, k) for k in
                 ('research.summary', 'glossary', 'formula.catalog')], 'text': text,
                 'narrative_contract': script.get('narrative_contract'),
                 'audits': {k: script.get('production_quality', {}).get(k)
                            for k in ('source_sha256', 'policy_sha256', 'mathematical_audit', 'final_audit')}}
     if checkpoint == 'facts':
-        identity = {'sources': _sources(plan), 'facts': [_read(plan, k) for k in
+        identity = {'sources': source_bindings(plan), 'facts': [_read(plan, k) for k in
                     ('research.summary', 'glossary', 'formula.catalog')]}
     if checkpoint in {'audio', 'storyboard', 'batch', 'final'}:
         if checkpoint=='audio':
@@ -331,7 +342,7 @@ def checkpoint_identity(plan, checkpoint, state, targets=None):
                               'media_choices': [s for s in board.get('media_choices', []) if s['segment_id'] in targets],
                               'swiss_shots': [s for s in board.get('swiss_shots', []) if s['segment_id'] in targets]}
                             if checkpoint == 'batch' and targets and board.get('shots') else board)
-        identity['rules'] = _visual_bindings()
+        identity['rules'] = visual_bindings()
     if checkpoint in {'batch', 'final'} or (checkpoint == 'storyboard' and targets):
         entries = _read(plan, 'review.evidence').get('render_evidence', [])
         identity['media'] = {p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
@@ -345,10 +356,9 @@ def checkpoint_identity(plan, checkpoint, state, targets=None):
 
 
 def legacy_checkpoint_identity(plan, checkpoint: str, targets: list[str] | None = None, control: dict | None = None) -> str:
-    from .production_control import _read, _sources, _visual_bindings
     from .audio_timeline import narration_identity, timeline_path
     facts = {key: _read(plan, key) for key in ('research.summary', 'glossary', 'formula.catalog')}
-    value: dict[str, Any] = {'sources': _sources(plan), 'facts': facts}
+    value: dict[str, Any] = {'sources': source_bindings(plan), 'facts': facts}
     if checkpoint != 'facts':
         script = _read(plan, 'narration.script')
         value['text'] = narration_identity(script)
@@ -368,7 +378,7 @@ def legacy_checkpoint_identity(plan, checkpoint: str, targets: list[str] | None 
             value['audio_master'] = hashlib.sha256(Path(master).read_bytes()).hexdigest()
     if checkpoint in {'storyboard', 'batch', 'final'}:
         value['storyboard'] = _read(plan, 'storyboard.master')
-        value['visual_rules']=_visual_bindings()
+        value['visual_rules']=visual_bindings()
     if checkpoint in {'batch', 'final'} or (checkpoint=='storyboard' and targets):
         evidence = _read(plan, 'review.evidence').get('render_evidence', [])
         selected = [e for e in evidence if targets is None or e.get('segment_id') in targets]
@@ -379,117 +389,3 @@ def legacy_checkpoint_identity(plan, checkpoint: str, targets: list[str] | None 
         from .artifact_store import review_input_bindings
         value['review'] = review_input_bindings(plan, control.get('session_id', 'manual-session'))
     return digest(value)
-
-
-
-def migrate_approvals(plan, state):
-    """Verify old scope bindings before referencing their exact decisions.
-
-    Original records are retained, including failed or obsolete approvals.
-    Imported decisions point to the old record; no new human approval is made.
-    """
-    from .production_control import _read, checkpoint_binding, _media_valid
-    from .models import PipelineStage, TaskStatus
-    from .production_quality import require_preproduction, require_audio_timing
-    from copy import deepcopy
-    originals=deepcopy(state.get('approvals',[]))
-    # The old passed reading remains an explicit historical version, even
-    # when a skill now describes a different workflow. This never creates a
-    # listening approval and never applies to changed text or a new take.
-    try:
-        timing=require_audio_timing(plan,_read(plan,'narration.script'),allow_historical_spoken=True)
-    except (ValueError,RuntimeError,OSError,KeyError):
-        pass
-    else:
-        reading=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
-        state['legacy_recording']={'wav_sha256':timing['complete_audio_sha256'],
-            'spoken_sha256':hashlib.sha256(reading.read_bytes()).hexdigest(),
-            'text_sha256':hashlib.sha256(''.join(r['narration'] for r in _read(plan,'narration.script')['script_outline']).encode()).hexdigest()}
-    state['legacy_approvals']=[*state.get('legacy_approvals',[]),*originals]
-    valid=[]
-    for record in originals:
-        checkpoint=record.get('checkpoint')
-        try:
-            targets=None if checkpoint=='storyboard' else record.get('targets') or None
-            if record.get('binding')!=legacy_checkpoint_identity(plan,checkpoint,targets,state):
-                continue
-            if checkpoint=='script':
-                require_preproduction(_read(plan,'narration.script'),plan)
-            if checkpoint=='audio':
-                require_audio_timing(plan,_read(plan,'narration.script'))
-                if not all(record.get('listening_checks',{}).get(k) is True for k in
-                           ('pronunciation','sentence_flow','voice_consistency','prosody')):
-                    continue
-            if checkpoint in {'storyboard','batch','final'}:
-                require_preproduction(_read(plan,'narration.script'),plan)
-                require_audio_timing(plan,_read(plan,'narration.script'))
-            samples=record.get('sample_bindings',{})
-            if any(value!=legacy_checkpoint_identity(plan,'batch',[sid],state) for sid,value in samples.items()
-                   if sid not in record.get('revoked_samples',[])):
-                continue
-            valid.append({**record,'binding':checkpoint_binding(plan,checkpoint,targets,state),
-                          'legacy_binding':record['binding'],'migrated':True})
-        except (ValueError,RuntimeError,OSError,KeyError):
-            continue
-    try:
-        pending_verified=(state.get('status')=='waiting_for_human' and state.get('binding')==
-            legacy_checkpoint_identity(plan,state.get('checkpoint'),state.get('targets') or None,state))
-    except (ValueError,RuntimeError,OSError,KeyError):
-        pending_verified=False
-    converted=False
-    if state.get('versions',{}).get('audio'):
-        try:
-            converted=migrate_shots(plan)
-        except (ValueError,RuntimeError,OSError,KeyError) as exc:
-            if state.get('action') not in {'facts','script','audio'}:
-                valid=[a for a in valid if a['checkpoint'] in {'facts','script','audio'}]
-                state.update(status='ready',action='storyboard',samples_verified=False)
-                state.setdefault('warnings',[]).append('历史分镜需重新审核：'+str(exc))
-    if converted:
-        capture_versions(plan,state)
-        for record in valid:
-            targets=None if record['checkpoint']=='storyboard' else record.get('targets') or None
-            record['binding']=checkpoint_identity(plan,record['checkpoint'],state,targets)
-            if record.get('sample_bindings'):
-                record['sample_bindings']={sid:checkpoint_identity(plan,'batch',state,[sid])
-                                          for sid in record['sample_bindings']}
-        if state.get('checkpoint')=='final' or any(a['checkpoint']=='final' for a in valid):
-            valid=[a for a in valid if a['checkpoint']!='final']
-            state.update(status='ready',action='final')
-    state['approvals']=valid
-    for task in plan.execution_tasks:
-        from .artifact_store import has_output_key
-        if task.stage==PipelineStage.DISPATCH and _media_valid(plan,task.id):
-            task.status=TaskStatus.COMPLETED
-        if (task.stage==PipelineStage.DISPATCH and not _media_valid(plan,task.id)
-                or task.status==TaskStatus.COMPLETED and not all(has_output_key(plan,state.get('session_id','migration'),k)
-                                                              for k in task.required_outputs if '.session.' not in k)):
-            task.status=TaskStatus.PENDING
-    script=_read(plan,'narration.script')
-    if state.get('status')=='waiting_for_human':
-        checkpoint=state.get('checkpoint')
-        try:
-            verified=pending_verified
-        except (ValueError,OSError,KeyError):
-            verified=False
-        if verified:
-            state['binding']=checkpoint_binding(plan,checkpoint,state.get('targets') or None,state)
-        elif checkpoint=='script' and script:
-            # Existing prose enters independent re-review. Never regenerate it
-            # merely because its earlier approval cannot be proved equivalent.
-            state.update(status='ready',action='script',reaudit_script=True)
-        else:
-            state.update(status='ready',action='script' if script else 'facts',reaudit_script=bool(script))
-    approved={a['checkpoint'] for a in valid}
-    if state.get('action') not in {'facts','script'} and 'script' not in approved:
-        state.update(status='ready',action='script',reaudit_script=bool(script))
-    if state.get('action') not in {'facts','script'} and not state.get('versions',{}).get('audio'):
-        timing_path=Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
-        legacy_timing=json.loads(timing_path.read_text(encoding='utf-8')) if timing_path.is_file() else {}
-        state.update(status='ready',action='audio',redo_audio=bool(legacy_timing)
-                     and legacy_timing.get('synthesis_scope')!='complete_narration')
-    if script and (not (Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').is_file()
-                   or not all(_read(plan,key) for key in ('research.summary','glossary','formula.catalog'))):
-        state.update(status='ready',action='facts',reaudit_script=True,rebuild_facts=True)
-    state['migration']={'source_version':2,'model_calls':0,'preserved_approvals':len(originals),
-                        'verified_approvals':len(valid),'status':'complete'}

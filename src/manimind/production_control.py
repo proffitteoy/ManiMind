@@ -10,10 +10,12 @@ from pathlib import Path
 from typing import Any
 from functools import wraps
 
-from .artifact_store import output_path_for_key
+from .artifact_store import (output_path_for_key, read_project_output as _read,
+                             write_project_output as _write)
 from .context_assembly import PromptSectionCache
 from .execution_control import PROFILES, digest, ledger_summary, now, work_input_sha256
 from .models import PipelineStage, SegmentModality, TaskStatus
+from .production_assets import source_bindings as _sources, visual_bindings as _visual_bindings
 from .runtime_store import _write_json, load_execution_task_snapshot, persist_plan_snapshot
 
 CHECKPOINTS = ('facts', 'script', 'audio', 'storyboard', 'batch', 'final')
@@ -102,27 +104,6 @@ def project_lock(plan):
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(handle, fcntl.LOCK_UN)
-
-
-def _read(plan, name: str) -> dict:
-    path = output_path_for_key(plan, 'unused', f'{plan.project_id}.{name}')
-    return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-
-
-def _write(plan, name: str, payload: dict) -> None:
-    _write_json(output_path_for_key(plan, 'unused', f'{plan.project_id}.{name}'), payload)
-
-
-def _sources(plan) -> dict:
-    paths = plan.source_bundle.source_paths()
-    return {str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths}
-
-
-def _visual_bindings() -> dict:
-    from .swiss_production import SKILL
-    root=Path(__file__).resolve().parents[2]
-    paths=[root/'configs/visual-style.json',*[p for p in SKILL.rglob('*') if p.is_file()]]
-    return {str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
 def _work_bindings(plan,action: str) -> dict:
