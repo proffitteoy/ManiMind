@@ -548,13 +548,13 @@ def test_legacy_unknown_speech_cannot_be_bypassed_with_full_take_identity(plan):
 
 
 def test_tool_result_reuse_revalidates_source_media_and_quality(plan,monkeypatch):
-    from manimind.execution_control import controlled_worker
+    from manimind.worker_adapters import _controlled_worker
     from manimind import executor
     _install_executor_stubs(monkeypatch)
     renderer=executor.render_with_worker;calls=[]
     def underlying(**kwargs):
         calls.append(1);return renderer(**kwargs)
-    worker=controlled_worker(underlying)
+    worker=_controlled_worker(underlying)
     segment=plan.segments[1]
     task=next(t for t in plan.execution_tasks if t.id=='render.s2.manim')
     args=dict(plan=plan,segment=segment,task=task,session_id='tool-one',

@@ -94,6 +94,61 @@ def _task(task_id: str, role: str) -> ExecutionTask:
     )
 
 
+@pytest.mark.parametrize('kind', ['manim', 'svg'])
+def test_worker_cache_rechecks_media_and_keeps_the_original_rework_source(tmp_path, monkeypatch, kind):
+    from manimind import execution_control as requests, production_control as control
+    from manimind.worker_adapters import _controlled_worker, WorkerRunResult
+
+    plan = _plan(tmp_path)
+    paper = tmp_path / 'paper.md'
+    paper.write_text('same verified input', encoding='utf-8')
+    plan.source_bundle.paper_path = str(paper)
+    segment = plan.segments[0]
+    task = _task('render.seg-1.' + kind, kind + '_worker')
+    row = {'stage': 'dispatch', 'task_id': task.id, 'targets': [segment.id], 'profile': kind,
+        'resources': dict(requests.PROFILES[kind]), 'route': {'name': 'fixture', 'model': 'offline',
+            'endpoint': 'https://fixture.invalid/v1/responses'}}
+    work = {'allowed': [row], 'bindings': {str(paper): requests.work_input_sha256(str(paper))}}
+    work['work_id'] = requests.digest(work)
+    state = {'status': 'running', 'action': 'batch', 'session_id': 'origin',
+        'revisions': {segment.id: 1}, 'active_work': work}
+    control.prepare_agent_work_refs(plan, state)
+    plan.production_context = state
+    previous = Path(plan.runtime_layout.output_dir) / kind / segment.id / ('scene.py' if kind == 'manim' else 'scene.svg')
+    previous.parent.mkdir(parents=True)
+    previous.write_text('original approved source', encoding='utf-8')
+    artifact = previous.parent / 'media.bin'
+    starting_sources, validations = [], []
+    monkeypatch.setattr('manimind.production_quality.require_media_quality', lambda rows: validations.append(rows))
+
+    @_controlled_worker
+    def render(**kwargs):
+        starting_sources.append(kwargs['shared_context']['_previous_source'])
+        previous.write_text('current generated candidate', encoding='utf-8')
+        artifact.write_bytes(b'verified fixture media')
+        return WorkerRunResult(task.owner_role, segment.id, 'complete', [str(artifact)], {'attempts': 1})
+
+    shared = {'storyboard_outline': [{'segment_id': segment.id}]}
+    try:
+        render(plan=plan, segment=segment, task=task, session_id='origin', shared_context=shared)
+        reopened = render(plan=plan, segment=segment, task=task, session_id='reopened', shared_context=shared)
+        assert reopened.metadata['tool_cache_hit'] is True
+        assert starting_sources == ['original approved source']
+        artifact.write_bytes(b'changed since validation')
+        regenerated = render(plan=plan, segment=segment, task=task, session_id='reopened', shared_context=shared)
+        assert not regenerated.metadata.get('tool_cache_hit')
+        assert starting_sources == ['original approved source', 'original approved source']
+        assert len(validations) == 3
+        assert '_previous_source' not in shared
+        origin = next(iter(state['agent_work_refs'].values()))
+        assert origin['origin_session'] == 'origin'
+        assert json.loads(Path(origin['path'], 'initial-source.json').read_text(encoding='utf-8')) == {
+            'source': 'original approved source'}
+        assert not (Path(plan.runtime_layout.session_context_root) / 'reopened' / 'agent-work').exists()
+    finally:
+        plan.production_context = None
+
+
 def _shared_context() -> dict:
     context = {
         "research_summary": "summary",

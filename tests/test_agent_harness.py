@@ -270,10 +270,9 @@ def test_new_console_resumes_original_short_term_work_without_repeating_render(w
 
 @pytest.mark.parametrize('rework', [False, True])
 def test_real_worker_prompt_resumes_after_progress_and_rework_source_changes(worker, monkeypatch, rework):
-    from manimind.execution_control import controlled_worker
     from manimind.models import PipelineStage, TaskStatus
     from manimind.prompt_system import build_prompt_bundle, manim_generate_recipe
-    from manimind.worker_adapters import ManimWorkerAdapter, WorkerRunResult
+    from manimind.worker_adapters import ManimWorkerAdapter, WorkerRunResult, _controlled_worker
 
     plan = worker['plan']
     task = next(item for item in plan.execution_tasks if item.id == 'render.s2.manim')
@@ -288,7 +287,7 @@ def test_real_worker_prompt_resumes_after_progress_and_rework_source_changes(wor
     prompts, previous_sources = [], []
     monkeypatch.setattr('manimind.production_quality.require_media_quality', lambda evidence: None)
 
-    @controlled_worker
+    @_controlled_worker
     def actual_worker(*, plan, segment, task, session_id, shared_context):
         payload = adapter._scene_payload(plan=plan, segment=segment, task=task,
                                          scene_class='SegmentS2Scene', shared_context=shared_context)
