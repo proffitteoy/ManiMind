@@ -39,7 +39,7 @@ HTML 卡片墙已固定，不接受批量 HTML 同步。Manim 只有显式传入
 | 讲解顺序与内容取舍 | [narrative-planning](skills/narrative-planning/SKILL.md) | planner-brief |
 | 数学理解、完整讲稿、编辑与返修 | [mathematician-humanizer](skills/mathematician-humanizer/SKILL.md) 与[视频讲解说明](skills/mathematician-humanizer/references/video-narration.md) | continuous-script、humanizer-editorial、script-repair；上游运行库核验数学证据 |
 | 口播转换、独立读法审核、完整配音与试听准备 | [speech-production](skills/speech-production/SKILL.md) | stages/audio 的两条专用文字请求实际加载；TTS/ASR及声学检查由既有适配器执行 |
-| 锁定音轨后的分镜和媒介选择 | [storyboard](skills/storyboard/SKILL.md) | 主控audio-visual-plan、swiss-shot-plan；兼容coordinator-storyboard、approved-visual-plan |
+| 锁定音轨后的分镜和媒介选择 | [storyboard](skills/storyboard/SKILL.md) | stages/storyboard 的 audio-visual-plan、swiss-shot-plan；兼容coordinator-storyboard、approved-visual-plan |
 | HTML卡片墙 | [html-animation](skills/html-animation/SKILL.md) | html-worker；母版仍由程序装配 |
 | 数学动画 | [manim](skills/manim/SKILL.md) | manim-generate、manim-repair |
 | SVG图形动效 | [svg-animation](skills/svg-animation/SKILL.md) | svg-worker |
