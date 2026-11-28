@@ -9,9 +9,12 @@ import os
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from threading import Lock
 
 from .bootstrap import sanitize_identifier
 from .models import FailureCategory, ProjectPlan
+
+_SUMMARY_WRITE_LOCK = Lock()
 
 
 def _utc_now() -> str:
@@ -91,7 +94,8 @@ def persist_llm_trace(
     trace_dir = _session_trace_dir(plan, session_id)
     trace_path = trace_dir / _trace_file_name(trace)
     _write_json(trace_path, {'project_id':plan.project_id,**trace.to_dict()})
-    _update_trace_summary(plan, session_id, trace)
+    with _SUMMARY_WRITE_LOCK:
+        _update_trace_summary(plan, session_id, trace)
     return str(trace_path)
 
 
