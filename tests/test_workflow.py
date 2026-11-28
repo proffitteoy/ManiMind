@@ -1,7 +1,11 @@
 """工作流任务分发规则测试。"""
 
+import json
+
+import pytest
+
 from manimind.models import AgentMode, SegmentModality, SegmentSpec, SourceBundle, WorkerKind
-from manimind.workflow import build_project_plan
+from manimind.workflow import build_project_plan, build_project_plan_from_manifest, load_project_plan
 
 
 def test_hybrid_segment_dispatches_all_expected_workers() -> None:
@@ -102,3 +106,86 @@ def test_project_plan_includes_verification_gate_and_agent_profiles() -> None:
             "runtime/projects/demo-project"
         )
     )
+
+
+@pytest.fixture
+def manifest_payload():
+    return {
+        "project_id": "manifest-test",
+        "title": "构建计划",
+        "source_bundle": {"paper_path": "legacy.md"},
+        "segments": [{"id": "s1", "title": "one", "goal": "解释", "narration": "原稿。"}],
+    }
+
+
+@pytest.mark.parametrize("modality,workers", [
+    ("html", {WorkerKind.HTML}),
+    ("manim", {WorkerKind.MANIM}),
+    ("svg", {WorkerKind.SVG}),
+    ("hybrid", {WorkerKind.HTML, WorkerKind.MANIM, WorkerKind.SVG}),
+])
+def test_manifest_media_preserves_worker_routes(manifest_payload, modality, workers):
+    manifest_payload["segments"][0]["modality"] = modality
+    plan = build_project_plan_from_manifest(manifest_payload)
+    assert {task.worker for task in plan.tasks} == workers
+    assert plan.segments[0].narration == "原稿。"
+
+
+def test_manifest_defaults_and_documents_do_not_restore_snapshot_state(manifest_payload):
+    manifest_payload["source_bundle"]["documents"] = [
+        {"path": "paper.md", "role": "raw_material"},
+        {"path": "notes.md", "role": "focus_points", "consumer_roles": ["lead"]},
+    ]
+    manifest_payload.update(current_stage="done", production_context={"action": "delivery"},
+                            execution_tasks=[], runtime_layout={})
+    manifest_payload["segments"][0]["unused_snapshot_field"] = "ignored"
+    plan = build_project_plan_from_manifest(manifest_payload)
+    assert plan.source_bundle.source_paths() == ["paper.md", "notes.md"]
+    assert plan.source_bundle.documents[1].consumer_roles == ["lead"]
+    assert plan.segments[0].modality == SegmentModality.HYBRID
+    assert plan.segments[0].estimated_seconds == 20
+    assert plan.current_stage.value == "prestart" and plan.production_context is None
+    assert next(task for task in plan.execution_tasks if task.id == "review.outputs").verification_required
+
+
+def test_manifest_cli_and_api_accept_the_same_plan_without_runtime_writes(manifest_payload, tmp_path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from backend.api.common import build_plan_from_manifest_payload
+    from manimind import workflow
+    from manimind.bootstrap import build_runtime_layout
+    from manimind.main import build_plan_from_manifest
+
+    monkeypatch.setattr(workflow, "build_runtime_layout", lambda project: build_runtime_layout(project, root=tmp_path))
+    manifest = tmp_path / "project.json"
+    manifest.write_text(json.dumps(manifest_payload, ensure_ascii=False), encoding="utf-8-sig")
+    original = manifest.read_bytes()
+    expected = build_project_plan_from_manifest(manifest_payload).to_dict()
+    assert load_project_plan(manifest).to_dict() == expected
+    assert build_plan_from_manifest(manifest) == expected
+    assert build_plan_from_manifest_payload(manifest_payload).to_dict() == expected
+    assert manifest.read_bytes() == original
+    assert [path.name for path in tmp_path.iterdir()] == ["project.json"]
+
+
+@pytest.mark.parametrize("change,message", [
+    ("missing_title", "title"),
+    ("missing_narration", "narration"),
+    ("invalid_modality", "not a valid SegmentModality"),
+    ("invalid_source", "unexpected keyword argument"),
+])
+def test_manifest_api_keeps_invalid_payload_errors(manifest_payload, change, message):
+    fastapi = pytest.importorskip("fastapi")
+    from backend.api.common import build_plan_from_manifest_payload
+
+    if change == "missing_title":
+        manifest_payload.pop("title")
+    elif change == "missing_narration":
+        manifest_payload["segments"][0].pop("narration")
+    elif change == "invalid_modality":
+        manifest_payload["segments"][0]["modality"] = "video"
+    else:
+        manifest_payload["source_bundle"]["unsupported"] = True
+    with pytest.raises(fastapi.HTTPException) as error:
+        build_plan_from_manifest_payload(manifest_payload)
+    assert error.value.status_code == 400
+    assert error.value.detail.startswith("invalid_manifest:") and message in error.value.detail

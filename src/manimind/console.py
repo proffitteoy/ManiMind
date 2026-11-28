@@ -13,7 +13,7 @@ from textual.app import App, ComposeResult
 from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Button, Checkbox, Footer, Header, Input, Select, Static, TextArea
 
-from .main import _build_plan_model_from_manifest
+from .workflow import load_project_plan
 from .production_control import status, load_control, rework_preview, command as submit_command
 
 
@@ -35,7 +35,7 @@ class ProductionConsole(App):
     def __init__(self, manifest: Path, session_id: str):
         super().__init__()
         self.manifest, self.session_id = manifest.resolve(), session_id
-        self.plan = _build_plan_model_from_manifest(manifest)
+        self.plan = load_project_plan(manifest)
         self.process: subprocess.Popen | None = None
         self.log_handle = None
         self.last_state = None
