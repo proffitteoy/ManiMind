@@ -12,6 +12,12 @@ import socket
 from typing import Any
 from urllib import error, request
 
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from pydantic import PrivateAttr
+
 
 class LLMRequestError(RuntimeError):
     """模型请求失败。"""
@@ -737,3 +743,231 @@ def generate_text_for_role(
     if not text:
         raise LLMRequestError('empty_output_text',metadata=meta.get('request',{}))
     return text,meta
+
+
+def _agent_content(content, *, responses=False, assistant=False):
+    if isinstance(content, str):
+        if not responses:
+            return content
+        return [{'type':'output_text' if assistant else 'input_text', 'text':content}]
+    blocks = []
+    for block in content:
+        if not isinstance(block, dict):
+            raise LLMRequestError('unsupported_agent_content')
+        kind = block.get('type')
+        if kind in {'text', 'input_text', 'output_text'}:
+            blocks.append({'type':('output_text' if assistant else 'input_text') if responses else 'text',
+                           'text':block['text']})
+        elif kind in {'image_url', 'input_image'}:
+            url = block.get('image_url')
+            detail = block.get('detail')
+            if isinstance(url, dict):
+                detail, url = url.get('detail', detail), url['url']
+            blocks.append({'type':'input_image', 'image_url':url, **({'detail':detail} if detail else {})}
+                          if responses else {'type':'image_url', 'image_url':{'url':url, **({'detail':detail} if detail else {})}})
+        else:
+            raise LLMRequestError('unsupported_agent_content:'+str(kind))
+    return blocks
+
+
+def _agent_tool_calls(calls):
+    valid, invalid, seen = [], [], set()
+    if not isinstance(calls,list):
+        raise LLMRequestError('invalid_tool_call_shape')
+    for call in calls:
+        if not isinstance(call,dict):
+            raise LLMRequestError('invalid_tool_call_shape')
+        function = call.get('function', call)
+        if not isinstance(function,dict):
+            raise LLMRequestError('invalid_tool_call_shape')
+        call_id = call.get('call_id') or call.get('id')
+        name = function.get('name')
+        if not isinstance(call_id,str) or not call_id or call_id in seen or not isinstance(name,str) or not name:
+            raise LLMRequestError('invalid_tool_call_identity')
+        seen.add(call_id)
+        arguments = function.get('arguments', '')
+        try:
+            def constant(value):
+                raise ValueError('non_finite_tool_argument:'+value)
+            def pairs(items):
+                result = {}
+                for key,value in items:
+                    if key in result:
+                        raise ValueError('duplicate_tool_argument:'+key)
+                    result[key] = value
+                return result
+            def floating(value):
+                result = float(value)
+                if not math.isfinite(result):
+                    raise ValueError('non_finite_tool_argument:'+value)
+                return result
+            if not isinstance(arguments,str):
+                raise ValueError('tool_arguments_must_be_json_text')
+            args = json.loads(arguments, parse_constant=constant, object_pairs_hook=pairs, parse_float=floating)
+            if not isinstance(args,dict):
+                raise ValueError('tool_arguments_must_be_object')
+        except (ValueError, TypeError) as exc:
+            invalid.append({'id':call_id,'name':name,'args':arguments if isinstance(arguments,str) else str(arguments),
+                            'error':str(exc),'type':'invalid_tool_call'})
+        else:
+            valid.append({'id':call_id,'name':name,'args':args,'type':'tool_call'})
+    return valid,invalid
+
+
+class ControlledChatModel(BaseChatModel):
+    """LangChain message adapter over the project's existing controlled HTTP path."""
+
+    role_id: str
+    _cfg: LLMRuntimeConfig = PrivateAttr()
+
+    def __init__(self, *, cfg: LLMRuntimeConfig, role_id: str, **kwargs):
+        super().__init__(role_id=role_id, **kwargs)
+        self._cfg = cfg
+
+    @property
+    def _llm_type(self):
+        return 'manimind-controlled'
+
+    @property
+    def _identifying_params(self):
+        route = self._cfg.route_for_role(self.role_id)
+        return {'role_id':self.role_id,'route':route.route_name,'model':route.model,'wire_api':route.wire_api}
+
+    def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+        definitions = [convert_to_openai_tool(tool) for tool in tools]
+        json.dumps(definitions, allow_nan=False)
+        if tool_choice is not None:
+            kwargs['tool_choice'] = tool_choice
+        return self.bind(tools=definitions, **kwargs)
+
+    def _generate(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs):
+        from .execution_control import current_task, normalize_usage, request_size, response_truncated
+
+        scope = current_task()
+        if scope is None:
+            from .execution_control import RequestBlocked
+            raise RequestBlocked('request_task_context_required')
+        route = self._cfg.route_for_role(self.role_id)
+        resources = scope['profile']
+        responses = route.wire_api == 'responses'
+        if route.wire_api not in {'responses','chat_completions'}:
+            raise LLMRequestError('unsupported_wire_api:'+route.wire_api)
+        history = []
+        for message in messages:
+            if responses and isinstance(message,AIMessage) and 'provider_items' in message.additional_kwargs:
+                history.extend(message.additional_kwargs['provider_items'])
+                continue
+            if responses and isinstance(message,ToolMessage):
+                history.append({'type':'function_call_output','call_id':message.tool_call_id,
+                                'output':message.content if isinstance(message.content,str) else _agent_content(message.content,responses=True)})
+                continue
+            role = {'human':'user','ai':'assistant','system':'system','tool':'tool'}.get(message.type)
+            if role is None:
+                role = getattr(message,'role',None)
+            if role == 'system':
+                role = message.additional_kwargs.get('__openai_role__',role)
+            if role not in {'user','assistant','system','developer','tool'}:
+                raise LLMRequestError('unsupported_agent_role:'+str(role))
+            row = {'role':role,'content':_agent_content(message.content,responses=responses,assistant=role=='assistant')}
+            if not responses:
+                if message.name:
+                    row['name'] = message.name
+                if isinstance(message,ToolMessage):
+                    row['tool_call_id'] = message.tool_call_id
+                if isinstance(message,AIMessage):
+                    if 'reasoning_content' in message.additional_kwargs:
+                        row['reasoning_content'] = message.additional_kwargs['reasoning_content']
+                    calls = message.additional_kwargs.get('tool_calls')
+                    if calls is None:
+                        calls = [{'id':call['id'],'type':'function','function':{'name':call['name'],
+                            'arguments':json.dumps(call['args'],ensure_ascii=False,allow_nan=False)}} for call in message.tool_calls]
+                        calls += [{'id':call['id'],'type':'function','function':{'name':call['name'],'arguments':call['args']}}
+                                  for call in message.invalid_tool_calls]
+                    if calls:
+                        row['tool_calls'] = calls
+                        row['content'] = row['content'] or None
+            if row['content'] or not responses or role != 'assistant':
+                history.append(row)
+            if responses and isinstance(message,AIMessage):
+                for call in message.tool_calls:
+                    history.append({'type':'function_call','call_id':call['id'],'name':call['name'],
+                                    'arguments':json.dumps(call['args'],ensure_ascii=False,allow_nan=False)})
+
+        payload = {'model':route.model,'input' if responses else 'messages':history}
+        tools = kwargs.get('tools')
+        if tools:
+            if not responses and any(tool.get('type')!='function' for tool in tools):
+                raise LLMRequestError('unsupported_chat_tool_type')
+            payload['tools'] = [({'type':'function',**tool['function']} if tool.get('type')=='function' else tool)
+                                for tool in tools] if responses else tools
+        for name in ('tool_choice','parallel_tool_calls','response_format'):
+            if name in kwargs:
+                value = kwargs[name]
+                if responses and name == 'tool_choice' and isinstance(value,dict) and 'function' in value:
+                    value = {'type':'function','name':value['function']['name']}
+                if responses and name == 'response_format':
+                    if isinstance(value,dict) and 'json_schema' in value:
+                        value = {'type':'json_schema',**value['json_schema']}
+                    payload['text'] = {'format':value}
+                else:
+                    payload[name] = value
+        if stop:
+            if responses:
+                raise LLMRequestError('responses_stop_not_supported')
+            payload['stop'] = stop
+        if responses:
+            payload['store'] = not route.disable_response_storage
+            # Stateless continuation requires encrypted reasoning items, including
+            # on routes which do not expose a readable reasoning summary.
+            payload['include'] = ['reasoning.encrypted_content']
+            if resources['effort'] is not None:
+                payload['reasoning'] = {'effort':resources['effort']}
+                if route.supports_reasoning_summaries:
+                    payload['reasoning']['summary'] = 'auto'
+            if resources['output_tokens'] is not None:
+                payload['max_output_tokens'] = resources['output_tokens']
+        else:
+            payload['reasoning_effort'] = resources['effort']
+            if route.model.startswith('deepseek'):
+                payload['thinking'] = {'type':'enabled' if resources['effort'] else 'disabled'}
+            if resources['output_tokens'] is not None:
+                payload['max_tokens'] = resources['output_tokens']
+        if request_size(payload)['images'] and not route.supports_images:
+            raise LLMRequestError('model_route_does_not_support_images',rejected=True)
+        response = _post_json(url=route.base_url+('/responses' if responses else '/chat/completions'),
+                              api_key=route.api_key,payload=payload,timeout_seconds=route.timeout_seconds,
+                              route_name=route.route_name)
+        metadata = response.get('_control',{})
+        if response.get('error'):
+            raise LLMRequestError('provider_error:'+str(response['error'])[:600],metadata=metadata)
+        if response_truncated(response):
+            raise LLMRequestError('output_truncated',metadata=metadata)
+        usage = metadata.get('usage') or normalize_usage(response.get('usage'))
+        meta = {**self._identifying_params,'endpoint':route.wire_api,'provider':route.provider_name,
+                'request':metadata,'token_usage':{key:value for key,value in usage.items() if type(value) is int}}
+        try:
+            if responses:
+                items = response.get('output')
+                if not isinstance(items,list) or any(not isinstance(item,dict) for item in items):
+                    raise LLMRequestError('invalid_response_shape')
+                text = _extract_text_from_responses(response)
+                calls, invalid = _agent_tool_calls([item for item in items if item.get('type')=='function_call'])
+                additional = {'provider_items':items}
+            else:
+                message = response['choices'][0]['message']
+                text = message.get('content') or ''
+                calls,invalid = _agent_tool_calls(message.get('tool_calls') or [])
+                additional = {key:message[key] for key in ('reasoning_content','tool_calls') if key in message}
+            if not text and not calls and not invalid:
+                raise LLMRequestError('empty_output_text')
+            ai = AIMessage(content=text,tool_calls=calls,invalid_tool_calls=invalid,
+                           additional_kwargs=additional,response_metadata=meta)
+        except (KeyError,IndexError,TypeError) as exc:
+            raise LLMRequestError('invalid_response_shape',metadata=metadata) from exc
+        except LLMRequestError as exc:
+            exc.metadata = metadata
+            raise
+        if usage.get('valid') and type(usage.get('input_tokens')) is int and type(usage.get('output_tokens')) is int:
+            ai.usage_metadata = {'input_tokens':usage['input_tokens'],'output_tokens':usage['output_tokens'],
+                                 'total_tokens':usage.get('total_tokens') or usage['input_tokens']+usage['output_tokens']}
+        return ChatResult(generations=[ChatGeneration(message=ai)])
