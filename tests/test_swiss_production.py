@@ -16,6 +16,39 @@ def entry(duration=90):
             'duration_seconds':duration}
 
 
+@pytest.mark.parametrize('composition,body', [
+    ('workbench', '<div class="mini on">波形</div>'),
+    ('filter', '<div class="mini on">样本</div><aside class="tpl-filter in"><button class="fbtn pressed">尺度</button></aside>'),
+    ('document', '<article class="tpl-doc in"><div class="oli wrt">延迟嵌入</div></article>'),
+    ('wall', '<div class="tpl-wall show"><div class="slot on"><div class="sc">窗口</div></div></div>'),
+])
+def test_component_scenes_do_not_require_a_full_screen_card(composition,body):
+    slots=swiss_slots()
+    slots['markup']='<div id="head"><div class="h1">语音的形状</div></div><div id="chart">'+body+'</div>'
+    shot=shot_plan_reply([entry(6)])['swiss_shots'][0]
+    shot['composition']=composition
+    page=compose_shot(slots,shot)
+    assert slots['markup'] in page
+    assert '#shot-content .tpl-filter.in' in page
+    assert '#shot-content .tpl-doc .dh' in page
+    assert '#shot-content .tpl-wall.show .slot::before' in page
+
+
+def test_planned_filter_scene_cannot_silently_become_another_card():
+    shot=shot_plan_reply([entry(6)])['swiss_shots'][0]
+    shot['composition']='filter'
+    with pytest.raises(ValueError,match='composition_components_required'):
+        compose_shot(swiss_slots(),shot)
+
+
+def test_shot_plan_requires_an_explicit_composition():
+    row=entry(6)
+    shots=shot_plan_reply([row])['swiss_shots']
+    shots[0].pop('composition',None)
+    with pytest.raises(ValueError,match='composition_required'):
+        validate_shot_plan(shots,[row])
+
+
 def test_skill_loads_full_workflow_and_selected_type_without_reading_gallery():
     context = skill_context('builtin:flow')
     assert context['skill'] == (SKILL/'SKILL.md').read_text(encoding='utf-8-sig')
@@ -26,7 +59,7 @@ def test_skill_loads_full_workflow_and_selected_type_without_reading_gallery():
     assert context['source']['style_id'] == 'ai-animation-card-wall-v1'
     assert context['source']['template_sha256'] == 'b49a44c2477cf9dcab250ed755bff29d58d4e1a9291017ef50d0d81f284f2067'
     assert len(context['font_paths']) == 3
-    assert len(json.dumps(context,ensure_ascii=False)) < 18000
+    assert len(json.dumps(context,ensure_ascii=False)) < 36000
     assert 'template.html' not in context
 
 

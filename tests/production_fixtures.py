@@ -30,7 +30,7 @@ def shot_plan_reply(entries):
             shots.append({'segment_id':entry['segment_id'], 'shot_id':entry['segment_id']+f'-{i+1}',
                 'title':'对象的变化', 'start_seconds':entry['duration_seconds']*i/count,
                 'end_seconds':entry['duration_seconds']*(i+1)/count, 'chart_type':'builtin:geometry',
-                'page_class':'A','selection_reason':'通过几何对象展示构造', 'source':'测试示意',
+                'page_class':'A','composition':'card','selection_reason':'通过几何对象展示构造', 'source':'测试示意',
                 'narration_quote':entry['narration'],'visual_action':'移动焦点并保持对象'})
     return {'swiss_shots':shots, 'script_outline':[], 'storyboard_master':{}, 'handoff_notes':{}}
 
