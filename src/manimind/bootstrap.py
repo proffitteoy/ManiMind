@@ -19,7 +19,6 @@ WORKSPACE_DIRECTORIES = [
     "tests",
     "resources/skills/html-animation",
     "resources/skills/manim",
-    "resources/references/hyperframes",
     "runtime/projects",
     "runtime/sessions",
     "runtime/cache",
@@ -31,7 +30,6 @@ EXTERNAL_PATHS = {
     "card_wall_skill": "resources/skills/html-animation/SKILL.md",
     "card_wall_template": "resources/skills/html-animation/assets/template.html",
     "html_skill_root": "resources/skills/html-animation",
-    "hyperframes_root": "resources/references/hyperframes",
     "manim_skill_file": "resources/skills/manim/SKILL.md",
     "pdf_skill_root": "pdf",
     "docs_root": "docs",
@@ -186,9 +184,4 @@ def check_tools() -> dict[str, bool]:
         "xelatex": which("xelatex") is not None,
         "humanizer": humanizer_ok,
         "dvisvgm": which("dvisvgm") is not None,
-        "hyperframes": _tool_available(
-            "npx",
-            env_var="MANIMIND_NPX_PATH",
-            extra_candidates=[],
-        ),
     }

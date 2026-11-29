@@ -29,29 +29,17 @@ def test_repo_includes_html_worker_reference_assets() -> None:
     capability_paths = check_external_paths(root)
 
     assert capability_paths["html_skill_root"] is True
-    assert capability_paths["hyperframes_root"] is True
+    assert "hyperframes_root" not in capability_paths
     assert capability_paths['card_wall_skill'] is True
     assert capability_paths['card_wall_template'] is True
     assert (
         root / "resources" / "skills" / "html-animation" / "SKILL.md"
     ).is_file()
     assert (
-        root
-        / "resources"
-        / "references"
-        / "hyperframes"
-        / "skills"
-        / "hyperframes"
-        / "SKILL.md"
+        root / "resources" / "skills" / "html-animation" / "assets" / "template.html"
     ).is_file()
     assert (
-        root
-        / "resources"
-        / "references"
-        / "hyperframes"
-        / "docs"
-        / "reference"
-        / "html-schema.mdx"
+        root / "resources" / "skills" / "html-animation" / "export-bridge.js"
     ).is_file()
 
 

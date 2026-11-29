@@ -25,7 +25,6 @@ def test_build_runtime_layout_uses_repo_conventions(tmp_path) -> None:
 
 def test_check_external_paths_matches_real_repo_layout(tmp_path) -> None:
     (tmp_path / "resources" / "skills" / "html-animation").mkdir(parents=True)
-    (tmp_path / "resources" / "references" / "hyperframes").mkdir(parents=True)
     (tmp_path / "resources" / "skills" / "manim").mkdir(parents=True)
     (tmp_path / "docs").mkdir()
     (tmp_path / "pdf").mkdir()
@@ -37,7 +36,6 @@ def test_check_external_paths_matches_real_repo_layout(tmp_path) -> None:
         "card_wall_skill": False,
         "card_wall_template": False,
         "html_skill_root": True,
-        "hyperframes_root": True,
         "manim_skill_file": True,
         "pdf_skill_root": True,
         "docs_root": True,
@@ -63,6 +61,7 @@ def test_ensure_workspace_returns_required_and_optional_checks(tmp_path) -> None
     workspace = ensure_workspace(tmp_path)
     assert "external_paths" in workspace
     assert "reference_archives" in workspace
+    assert not (tmp_path / "resources" / "references" / "hyperframes").exists()
 
 
 def test_doctor_checks_selected_manimgl_backend(monkeypatch) -> None:
@@ -73,3 +72,4 @@ def test_doctor_checks_selected_manimgl_backend(monkeypatch) -> None:
     tools = check_tools()
     assert manim_backend() == "manimgl"
     assert tools["manim"] is True and tools["manimgl"] is True
+    assert "hyperframes" not in tools

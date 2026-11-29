@@ -1,168 +1,38 @@
 <#
 .SYNOPSIS
-按白名单同步第三方仓库中的可复用资产到 resources 目录。
+同步显式指定的 Manim skill，并核对固定 HTML 卡片墙资源。
 
 .DESCRIPTION
-该脚本只复制项目已批准的子目录，避免把完整上游仓库直接暴露在项目根目录。
+HTML 模板和字体由 SOURCE.json 固定，不接受批量同步。
 #>
 
+[CmdletBinding()]
 param(
     [string]$Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
     [string]$HtmlSkillSource = "",
-    [string]$HyperframesSource = "",
     [string]$ManimSkillSource = "",
     [switch]$DryRun
 )
+
+$ErrorActionPreference = "Stop"
 
 if (-not [string]::IsNullOrWhiteSpace($HtmlSkillSource)) {
     throw "HTML style is pinned. Update resources/skills/html-animation/SOURCE.json manually; bulk HTML sync is disabled."
 }
 
-if ([string]::IsNullOrWhiteSpace($HyperframesSource)) {
-    $hyperframesDefaultRoot = Join-Path $Root "hyperframes-main"
-    $hyperframesNestedRoot = Join-Path $hyperframesDefaultRoot "hyperframes-main"
-    if (Test-Path -LiteralPath $hyperframesNestedRoot) {
-        $HyperframesSource = $hyperframesNestedRoot
-    }
-    else {
-        $HyperframesSource = $hyperframesDefaultRoot
-    }
-}
-
 $htmlTarget = Join-Path $Root "resources\skills\html-animation"
-$hyperframesTarget = Join-Path $Root "resources\references\hyperframes"
 $manimSkillTarget = Join-Path $Root "resources\skills\manim\SKILL.md"
-
-$hyperframesAllowlist = @(
-    "LICENSE",
-    "skills\gsap",
-    "skills\hyperframes\data-in-motion.md",
-    "skills\hyperframes\patterns.md",
-    "skills\hyperframes\references",
-    "skills\hyperframes-cli",
-    "skills\hyperframes-registry",
-    "docs\guides\common-mistakes.mdx",
-    "docs\guides\gsap-animation.mdx",
-    "docs\guides\rendering.mdx",
-    "docs\reference\html-schema.mdx",
-    "docs\schema",
-    "registry\blocks\flowchart",
-    "registry\blocks\data-chart",
-    "registry\blocks\transitions-dissolve",
-    "registry\blocks\transitions-cover",
-    "registry\blocks\transitions-scale",
-    "registry\blocks\whip-pan",
-    "registry\blocks\ui-3d-reveal",
-    "registry\components\grain-overlay",
-    "registry\components\grid-pixelate-wipe",
-    "registry\components\shimmer-sweep"
-)
-
-function Copy-AllowlistedItems {
-    param(
-        [string]$SourceRoot,
-        [string]$TargetRoot,
-        [string[]]$Allowlist
-    )
-
-    if ([string]::IsNullOrWhiteSpace($SourceRoot)) {
-        return [ordered]@{
-            source_exists = $false
-            copied = @()
-            missing = $Allowlist
-        }
-    }
-
-    if (-not (Test-Path -LiteralPath $SourceRoot)) {
-        return [ordered]@{
-            source_exists = $false
-            copied = @()
-            missing = $Allowlist
-        }
-    }
-
-    if (-not $DryRun -and -not (Test-Path -LiteralPath $TargetRoot)) {
-        New-Item -ItemType Directory -Path $TargetRoot -Force | Out-Null
-    }
-
-    $copied = @()
-    $missing = @()
-
-    foreach ($relativePath in $Allowlist) {
-        $sourcePath = Join-Path $SourceRoot $relativePath
-        $targetPath = Join-Path $TargetRoot $relativePath
-
-        if (-not (Test-Path -LiteralPath $sourcePath)) {
-            $missing += $relativePath
-            continue
-        }
-
-        $targetParent = Split-Path -Parent $targetPath
-        if (-not $DryRun -and -not (Test-Path -LiteralPath $targetParent)) {
-            New-Item -ItemType Directory -Path $targetParent -Force | Out-Null
-        }
-
-        if (-not $DryRun) {
-            Copy-Item -LiteralPath $sourcePath -Destination $targetPath -Recurse -Force
-        }
-        $copied += $relativePath
-    }
-
-    return [ordered]@{
-        source_exists = $true
-        copied = $copied
-        missing = $missing
-    }
-}
-
-function Resolve-SourceRoot {
-    param(
-        [string]$SourceRoot,
-        [string[]]$ProbePaths
-    )
-
-    if ([string]::IsNullOrWhiteSpace($SourceRoot)) {
-        return $null
-    }
-
-    if (-not (Test-Path -LiteralPath $SourceRoot)) {
-        return $SourceRoot
-    }
-
-    foreach ($probe in $ProbePaths) {
-        $candidate = Join-Path $SourceRoot $probe
-        if (Test-Path -LiteralPath $candidate) {
-            return $SourceRoot
-        }
-    }
-
-    $children = @(Get-ChildItem -LiteralPath $SourceRoot -Directory -ErrorAction SilentlyContinue)
-    if ($children.Count -eq 1) {
-        $nested = $children[0].FullName
-        foreach ($probe in $ProbePaths) {
-            $candidate = Join-Path $nested $probe
-            if (Test-Path -LiteralPath $candidate) {
-                return $nested
-            }
-        }
-    }
-
-    return $SourceRoot
-}
-
-if (-not $DryRun -and -not (Test-Path -LiteralPath (Split-Path -Parent $manimSkillTarget))) {
-    New-Item -ItemType Directory -Path (Split-Path -Parent $manimSkillTarget) -Force | Out-Null
-}
-
 $manimCopied = $false
-if (-not $DryRun -and -not [string]::IsNullOrWhiteSpace($ManimSkillSource) -and (Test-Path -LiteralPath $ManimSkillSource)) {
-    Copy-Item -LiteralPath $ManimSkillSource -Destination $manimSkillTarget -Force
-    $manimCopied = $true
+if (-not [string]::IsNullOrWhiteSpace($ManimSkillSource)) {
+    if (-not (Test-Path -LiteralPath $ManimSkillSource -PathType Leaf)) {
+        throw "manim_skill_source_not_found: $ManimSkillSource"
+    }
+    if (-not $DryRun) {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $manimSkillTarget) -Force | Out-Null
+        Copy-Item -LiteralPath $ManimSkillSource -Destination $manimSkillTarget -Force
+        $manimCopied = $true
+    }
 }
-
-$resolvedHyperframesSource = Resolve-SourceRoot -SourceRoot $HyperframesSource -ProbePaths @("LICENSE", "skills\hyperframes")
-
-$hyperframesResult = Copy-AllowlistedItems -SourceRoot $resolvedHyperframesSource -TargetRoot $hyperframesTarget -Allowlist $hyperframesAllowlist
 
 $report = [ordered]@{
     root = $Root
@@ -175,19 +45,12 @@ $report = [ordered]@{
         skill_exists = (Test-Path -LiteralPath (Join-Path $htmlTarget "SKILL.md"))
         template_exists = (Test-Path -LiteralPath (Join-Path $htmlTarget "assets/template.html"))
     }
-    hyperframes = [ordered]@{
-        source = $resolvedHyperframesSource
-        target = $hyperframesTarget
-        source_exists = $hyperframesResult.source_exists
-        copied = $hyperframesResult.copied
-        missing = $hyperframesResult.missing
-    }
     manim_skill = [ordered]@{
         source = $ManimSkillSource
         target = $manimSkillTarget
         copied = $manimCopied
     }
-    # 固定生产skill不在本脚本的清空/同步目标中；升级按SOURCE.json手工白名单核对。
+    # 固定生产 skill 的升级按 SOURCE.json 手工白名单核对。
     frozen_production_skills = [ordered]@{
         card_wall_source = "resources/skills/html-animation/SOURCE.json"
         card_wall_style = "ai-animation-card-wall-v1"
@@ -197,13 +60,13 @@ $report = [ordered]@{
 
 $reportPath = Join-Path $Root "runtime\thirdparty-sync-report.json"
 if (-not $DryRun) {
-    $report | ConvertTo-Json -Depth 6 | Set-Content -Path $reportPath -Encoding UTF8
+    New-Item -ItemType Directory -Path (Split-Path -Parent $reportPath) -Force | Out-Null
+    $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $reportPath -Encoding UTF8
 }
 
 Write-Host "Third-party asset sync finished."
 Write-Host "HTML style: pinned card wall (not modified)"
-Write-Host ("HyperFrames source path: " + $resolvedHyperframesSource)
-Write-Host ("HyperFrames source exists: " + $hyperframesResult.source_exists)
+Write-Host ("Manim skill copied: " + $manimCopied)
 if (-not $DryRun) {
     Write-Host ("Report: " + $reportPath)
 }
