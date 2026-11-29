@@ -1,9 +1,7 @@
 """历史执行入口兼容导出；正式业务由 role_executor、ingest 与 stages 持有。"""
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Any
 
 from .contract_store import (default_storyboard_outline as _default_storyboard_outline,
                              normalize_role_output as _normalize_role_output,
@@ -14,6 +12,13 @@ from .production_control import advance as run_to_review
 from .role_executor import call_json_role as _call_json_role
 from .stages.plan import (reaudit_preserved_script, replan_approved_visuals,
                           resume_prepared_audio, run_script_stage)
+
+__all__ = [
+    '_default_storyboard_outline', '_normalize_role_output', '_normalize_segment_priorities',
+    '_normalize_storyboard_outline', 'run_ingest_stage', 'run_to_review', '_call_json_role',
+    'reaudit_preserved_script', 'replan_approved_visuals', 'resume_prepared_audio', 'run_script_stage',
+    '_get_audio_duration',
+]
 
 
 # Historical duration fallback for import compatibility only. Production audio
@@ -49,8 +54,3 @@ def _get_audio_duration(audio_path: Path) -> float:
     # 假设 16kHz 16bit mono = 32000 bytes/sec
     size = audio_path.stat().st_size
     return max(1.0, size / 32000.0)
-
-
-
-def load_manifest_payload(manifest_path: Path) -> dict[str, Any]:
-    return json.loads(manifest_path.read_text(encoding="utf-8"))

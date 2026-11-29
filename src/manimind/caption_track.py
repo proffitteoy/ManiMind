@@ -10,7 +10,6 @@ import json
 import math
 import os
 from pathlib import Path
-import re
 import subprocess
 
 from .execution_control import digest, run_logged_process

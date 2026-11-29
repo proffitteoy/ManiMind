@@ -6,16 +6,14 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import unicodedata
 
-from .audio_timeline import timeline_path, validate_timeline
+from .audio_timeline import timeline_path
 from .bootstrap import sanitize_identifier
 from .workflow import load_project_plan
-from .production_control import (LISTENING_CHECKS, _read, decide, load_control,
+from .production_control import (_read, decide, load_control,
                                  project_lock, rework_preview, save_timeline, status)
-from .runtime_store import _write_json
 
 PARTS = {'facts': '资料理解与方向', 'script': '完整讲稿', 'spoken-reading':'数学与英文口播转换', 'audio': '完整配音',
          'storyboard': '分镜与代表样片', 'batch': '本批画面', 'final': '最终成片',

@@ -13,13 +13,11 @@ from ..artifact_store import (
 )
 from ..contract_store import coerce_str_list, required_fields_for_role
 from ..context_assembly import PromptSectionCache
-from ..failure import classify_failure
 from ..llm_client import LLMRequestError, LLMRuntimeConfig
 from ..models import EventType, PipelineStage, ProjectPlan, TaskStatus
 from ..prompt_system import reviewer_recipe
 from ..runtime_store import persist_agent_message, persist_task_update
 from ..task_board import update_execution_task_status
-from . import StageInput, StageOutput
 
 
 def _field_has_value(value: Any) -> bool:
@@ -179,7 +177,6 @@ def run_review_stage(
     call_role,
 ) -> dict[str, Any]:
     from ..production_quality import require_current_production
-    from ..swiss_production import skill_context, shot_review_evidence
     require_current_production(plan, session_id)
     summarize_context = load_summarize_context(plan, session_id)
     plan_context = load_plan_context(plan, session_id)
@@ -288,30 +285,3 @@ def run_review_stage(
         "review_status": review_task.to_status,
         "review_evidence": str(output_path_for_key(plan, session_id, f"{plan.project_id}.review.evidence")),
     }
-
-
-class ReviewRunner:
-    name = "review"
-    stage = PipelineStage.REVIEW
-    task_ids = ("review.outputs",)
-
-    def run(self, stage_input: StageInput) -> StageOutput:
-        from .. import role_executor
-
-        try:
-            data = run_review_stage(
-                plan=stage_input.plan,
-                session_id=stage_input.session_id,
-                cfg=stage_input.cfg,
-                prompt_cache=stage_input.prompt_cache,
-                call_role=role_executor.call_json_role,
-            )
-            return StageOutput(stage=self.stage, success=True, data=data)
-        except Exception as exc:  # pragma: no cover - defensive fallback
-            return StageOutput(
-                stage=self.stage,
-                success=False,
-                error=classify_failure(exc),
-                detail=str(exc),
-            )
-

@@ -15,14 +15,12 @@ from ..contract_store import (coerce_formula_catalog, coerce_str_list,
                               coerce_summary_text, validate_role_output)
 from ..context_assembly import PromptSectionCache
 from ..execution_control import bounded_map, worker_limit
-from ..failure import classify_failure
 from ..ingest import document_payloads, load_source_context, relevant_documents, source_chunks
 from ..llm_client import LLMRuntimeConfig
 from ..models import EventType, PipelineStage, ProjectPlan, TaskStatus
 from ..prompt_system import build_prompt_bundle, explorer_recipe, lead_summary_recipe
 from ..runtime_store import log_progress, persist_agent_message
 from ..task_board import complete_task
-from . import StageInput, StageOutput
 
 
 def research_merge_count(count: int) -> int:
@@ -391,30 +389,3 @@ def run_summarize_stage(
         "explorer_risk_flags": explorer_risk_flags,
         "source_highlights": source_highlights,
     }
-
-
-class SummarizeRunner:
-    name = "summarize"
-    stage = PipelineStage.SUMMARIZE
-    task_ids = ("explore.references", "summarize.research")
-
-    def run(self, stage_input: StageInput) -> StageOutput:
-        from .. import role_executor
-
-        try:
-            data = run_summarize_stage(
-                plan=stage_input.plan,
-                session_id=stage_input.session_id,
-                cfg=stage_input.cfg,
-                prompt_cache=stage_input.prompt_cache,
-                call_role=role_executor.call_json_role,
-            )
-            return StageOutput(stage=self.stage, success=True, data=data)
-        except Exception as exc:  # pragma: no cover - defensive fallback
-            return StageOutput(
-                stage=self.stage,
-                success=False,
-                error=classify_failure(exc),
-                detail=str(exc),
-            )
-

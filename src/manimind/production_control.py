@@ -7,8 +7,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Any
-from functools import wraps
 
 from .artifact_store import (output_path_for_key, read_project_output as _read,
                              write_project_output as _write)
@@ -291,7 +289,7 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
             recipes=['continuous-script', 'coordinator-storyboard', 'script-repair', 'humanizer-editorial'])
         add('plan', 'plan.storyboard', 'text_audit', 2+2*corrections, recipes=['script-preflight'])
     elif action == 'audio':
-        script = _read(plan, 'narration.script')
+        _read(plan, 'narration.script')
         timing_path = Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
         provider = os.environ.get('MANIMIND_TTS_PROVIDER','powershell_sapi')
         if provider not in {'pocket_tts','f5_tts'}:
@@ -638,12 +636,6 @@ def ensure_control(plan) -> None:
         migrate(plan)
 
 
-def locked_delivery(function):
-    @wraps(function)
-    def call(plan,*args,**kwargs):
-        with project_lock(plan):
-            return function(plan,*args,**kwargs)
-    return call
 
 
 def require_prior_approvals(plan, state: dict) -> None:
@@ -874,7 +866,6 @@ def validate_decision(plan,state,answer):
 def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkpoint: str | None = None,
            reason: str = '', segment_id: str | None = None, shot_id: str | None = None,
            binding: str | None = None, timing_only: bool = False, listening_checks: dict | None = None) -> dict:
-    from .audio_timeline import validate_timeline
     current = state.get('checkpoint')
     checkpoint = checkpoint or current
     if checkpoint not in CHECKPOINTS:

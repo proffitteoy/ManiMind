@@ -18,7 +18,7 @@ RESOURCES = Path(__file__).resolve().parents[2]/'resources/skills/mathematician-
 
 def runtime_identity() -> dict:
     try:
-        from math_exposition import workflow
+        importlib.import_module('math_exposition.workflow')
     except ImportError as exc:
         raise RuntimeError('humanizer_runtime_missing:install_manimind_dependencies') from exc
     source = json.loads((RESOURCES/'SOURCE.json').read_text(encoding='utf-8'))

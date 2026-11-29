@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from .production_control import advance as run_all
 
+__all__ = ['run_all', 'rerun']
+
 
 def rerun(*, plan, session_id: str, source_manifest: str, runner_name: str,
           segment_id: str | None = None, shot_id: str | None = None,

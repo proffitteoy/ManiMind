@@ -94,14 +94,6 @@ def _formula_catalog(shared_context: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
-def _ensure_html_document(text: str) -> str:
-    candidate = _strip_markdown_fences(text)
-    lowered = candidate.lower()
-    if "<html" not in lowered or "<body" not in lowered:
-        raise WorkerExecutionError("html_output_not_document")
-    if "<!doctype html" not in lowered:
-        raise WorkerExecutionError("html_missing_doctype")
-    return candidate + ("\n" if not candidate.endswith("\n") else "")
 
 
 def _ensure_svg_document(text: str) -> str:

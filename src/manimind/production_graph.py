@@ -34,7 +34,7 @@ def execute_stage(plan, state):
     from . import production_control as control, role_executor, ingest
     from .artifact_store import read_project_output
     from .context_assembly import PromptSectionCache
-    from .models import PipelineStage, TaskStatus
+    from .models import TaskStatus
     from .stages import audio, summarize, plan as planning, storyboard, dispatch, review, package
     from .task_board import complete_task
 
