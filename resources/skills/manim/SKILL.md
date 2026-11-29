@@ -35,6 +35,12 @@ text is bundled in this instruction file.
 
 ## Build the scene
 
+For CE, the supplied [component guide](references/components.md) and
+[scene functions](components.py) cover glyph mapping, indexed arrays and directed
+path highlighting. Copy only the needed functions into the current scene file;
+use native objects for GL. The existing worker still renders and reviews the
+scene. Do not import a complete upstream plugin or install dependencies.
+
 1. Verify the mathematical objects, equations and transformations against the
    approved source references. Keep object names and meanings consistent across
    visual beats; do not change the approved narration to fit a drawing.

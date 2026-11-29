@@ -34,6 +34,7 @@ HTML 卡片墙已固定，Manim 说明已改为项目原创；`-HtmlSkillSource`
 | 锁定音轨后的分镜和媒介选择 | [storyboard](skills/storyboard/SKILL.md) | stages/storyboard 的 audio-visual-plan、swiss-shot-plan；兼容coordinator-storyboard、approved-visual-plan |
 | HTML卡片墙 | [html-animation](skills/html-animation/SKILL.md) | html-worker；母版仍由程序装配 |
 | 数学动画 | [manim](skills/manim/SKILL.md) | manim-generate、manim-repair |
+| Manim组件片段 | [选型与示例](skills/manim/references/components.md)、[原生场景函数](skills/manim/components.py) | 分镜读取说明；生成/修复额外读取源码，只将所需函数写入原场景 |
 | SVG图形动效 | [svg-animation](skills/svg-animation/SKILL.md) | svg-worker |
 | 正文、分镜和实际媒体审核 | [production-review](skills/production-review/SKILL.md) | script-preflight、逐镜图片visual-unit-review、汇总review-draft，按当前范围检查 |
 | 审阅片、正式交付和恢复 | [delivery](skills/delivery/SKILL.md) | review-draft加载门禁说明；实际导出仍由production_control/review_workflow/post_produce执行，不新增模型调用 |
@@ -45,6 +46,8 @@ HyperFrames 参考目录、注册与同步入口于 2026-11-29 退役；来源�
 所有操作沿用现有长期/会话路径、请求账本和审核流程。相关skill参与请求身份，逐镜缓存绑定审核说明、角色规则、装配规则和共享样式；已通过口播保存instruction_sha256，复用音轨前核对现行指令。缺少该字段的旧口播不能视作按新规则通过，后续正式继续时须重验。此次不改写已有项目产物。
 
 ## 来源与改编（2026-11-27）
+
+Manim 组件片段的来源与裁剪单独记录在 `skills/manim/SOURCE.json` 和 `licenses/`：MF-Tools 的公式字形映射逻辑裁成一个函数，数组/有向图示例使用原生 Manim 对象；只扩充 skill 与提示词资源。
 
 流程 skill `paper-research`、`narrative-planning`、`speech-production`、`storyboard`、`svg-animation`、`production-review`、`delivery` 为 ManiMind 原创，由本地 `skill-creator` 指导整理，依据本仓库实际配方、JSON契约与执行器编写。
 
