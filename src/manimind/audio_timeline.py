@@ -61,7 +61,7 @@ def split_complete_audio(path: Path, outline: list[dict], *, transcript: dict | 
     elif transcript is not None and len(outline)>1:
         import unicodedata
         def key(value):
-            return ''.join(c for c in unicodedata.normalize('NFKC',value) if c.isalnum())
+            return ''.join(c for c in unicodedata.normalize('NFKC',value).casefold() if c.isalnum())
         if transcript.get('source')!='asr' or transcript.get('wav_sha256')!=master_sha:
             raise ValueError('complete_audio_asr_binding_mismatch')
         actual, word_starts, previous = '', {}, 0.0

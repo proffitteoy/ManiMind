@@ -160,7 +160,7 @@ def transcribe(model_dir: Path, audio: Path, output: Path) -> None:
     # This process starts after the TTS worker exits and releases its RAM.
     model = WhisperModel(str(model_dir), device='cpu', compute_type='int8',
                          cpu_threads=min(8,os.cpu_count() or 1), local_files_only=True)
-    segments, info = model.transcribe(signal, language='zh', word_timestamps=True,
+    segments, info = model.transcribe(signal, language=None, multilingual=True, word_timestamps=True,
         beam_size=5, condition_on_previous_text=False, vad_filter=False)
     words = [{'text':word.word, 'start_seconds':word.start, 'end_seconds':word.end}
              for segment in segments for word in (segment.words or [])]

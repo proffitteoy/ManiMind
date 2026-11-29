@@ -34,6 +34,20 @@ def _take_transcript(tmp_path,text,step=.25):
         'words':[{'text':char,'start_seconds':i*step,'end_seconds':(i+1)*step} for i,char in enumerate(text)]}
 
 
+def test_english_take_ignores_asr_capitalization_and_measures_sentences(tmp_path,monkeypatch):
+    import hashlib
+    from manimind.audio_quality import check_complete_take
+    path=Path(write_voice(tmp_path/'english.wav','We read x. Then we stop.',duration=4))
+    transcript={'source':'asr','wav_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'words':[
+        {'text':'WE READ X.','start_seconds':0,'end_seconds':1.8},
+        {'text':'THEN WE STOP.','start_seconds':1.85,'end_seconds':3.8}]}
+    monkeypatch.setattr('manimind.audio_quality.measure_loudness',lambda *a,**k:{
+        'integrated_lufs':-18.,'true_peak_dbtp':-3.})
+    report=check_complete_take(path,'We read x. Then we stop.',transcript=transcript)
+    assert not {'transcript_coverage_unreliable','suspected_speech_omission'} & set(report['issues'])
+    assert [(b['start_seconds'],b['end_seconds']) for b in report['local_loudness']]==[(0,1.8),(1.85,3.8)]
+
+
 def test_complete_take_detects_asr_repetition_without_treating_homophones_as_wrong_pronunciation(tmp_path,monkeypatch):
     from manimind.audio_quality import check_complete_take
     monkeypatch.setattr('manimind.audio_quality.measure_loudness',lambda *a,**k:{'integrated_lufs':-18.,'true_peak_dbtp':-3.})

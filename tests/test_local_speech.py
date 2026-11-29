@@ -33,9 +33,13 @@ def local_runtime(tmp_path,monkeypatch):
 
 
 @pytest.mark.parametrize('failure',[False,True])
-def test_adapter_runs_one_whole_take_and_never_retries_or_replaces_failed_audio(local_runtime,tmp_path,monkeypatch,failure):
+@pytest.mark.parametrize('text',[
+    '第一部分完整讲解。\n第二部分包括公式英文读法。',
+    'We use Transformer.\nLet x equal two.',
+    '使用 GRU。\n令 x equals two。',
+])
+def test_adapter_runs_one_whole_take_and_never_retries_or_replaces_failed_audio(local_runtime,tmp_path,monkeypatch,failure,text):
     calls=[]
-    text='第一部分完整讲解。\n第二部分包括公式中文读法。'
     def run(command,**kwargs):
         calls.append(command)
         assert Path(command[command.index('--text')+1]).read_text(encoding='utf-8') == text
@@ -197,12 +201,14 @@ def test_worker_uses_actual_context_and_preserves_truncated_candidate(tmp_path,m
 
 
 @pytest.mark.parametrize('rate,channels',[(16000,1),(24000,1),(24000,2)])
-def test_local_asr_reads_wave_without_manuscript_or_tts_prompt(local_runtime,tmp_path,monkeypatch,rate,channels):
+@pytest.mark.parametrize('language,word_texts',[
+    ('zh',['实际听到','的内容。']),('en',['Actual',' words.']),('zh',['实际听到',' English words.'])])
+def test_local_asr_reads_wave_without_manuscript_or_tts_prompt(local_runtime,tmp_path,monkeypatch,rate,channels,language,word_texts):
     calls=[]
     def transcribe(path,**kwargs):
         calls.append((path,kwargs))
-        words=[SimpleNamespace(word='实际听到',start=.1,end=.8),SimpleNamespace(word='的内容。',start=.8,end=1.2)]
-        return iter([SimpleNamespace(words=words)]),SimpleNamespace(language='zh')
+        words=[SimpleNamespace(word=word_texts[0],start=.1,end=.8),SimpleNamespace(word=word_texts[1],start=.8,end=1.2)]
+        return iter([SimpleNamespace(words=words)]),SimpleNamespace(language=language)
     monkeypatch.setitem(sys.modules,'faster_whisper',SimpleNamespace(WhisperModel=lambda *a,**kw:SimpleNamespace(transcribe=transcribe)))
     audio=tmp_path/'voice.wav'
     signal=np.linspace(-.1,.1,rate,dtype=np.float32)
@@ -213,12 +219,13 @@ def test_local_asr_reads_wave_without_manuscript_or_tts_prompt(local_runtime,tmp
     local_speech.transcribe(local_runtime,audio,output)
     result=json.loads(output.read_text(encoding='utf-8'))
     assert result['source']=='asr' and result['wav_sha256']==hashlib.sha256(audio.read_bytes()).hexdigest()
-    assert [w['text'] for w in result['words']]==['实际听到','的内容。']
+    assert [w['text'] for w in result['words']]==word_texts and result['language']==language
     decoded=calls[0][0]
     assert isinstance(decoded,np.ndarray) and decoded.dtype==np.float32 and decoded.shape==(16000,)
     assert np.isfinite(decoded).all() and np.max(np.abs(decoded))>0
     assert audio.read_bytes()==before
     assert calls[0][1]['word_timestamps'] and not calls[0][1]['condition_on_previous_text']
+    assert calls[0][1]['language'] is None and calls[0][1]['multilingual']
     assert 'initial_prompt' not in calls[0][1] and 'prefix' not in calls[0][1]
 
 
@@ -253,9 +260,13 @@ def test_builtin_asr_process_does_not_inherit_console_dependencies(tmp_path,monk
 
 
 @pytest.mark.parametrize('failure',[None,'ambiguous','inside_word','bad_sha','bad_time'])
-def test_asr_alignment_uses_only_unique_word_boundaries_and_keeps_pcm(tmp_path,failure):
+@pytest.mark.parametrize('first,second',[
+    ('声音在这里形成完整结构。','随后我们继续观察变化。'),
+    ('We observe the structure.','Then we change the distance.'),
+    ('我们观察 structure。','Then we继续观察变化。'),
+])
+def test_asr_alignment_uses_only_unique_word_boundaries_and_keeps_pcm(tmp_path,failure,first,second):
     from manimind.audio_timeline import split_complete_audio
-    first='声音在这里形成完整结构。'; second='随后我们继续观察变化。'
     path=Path(write_voice(tmp_path/'complete.wav',first+second,duration=4))
     before=path.read_bytes()
     transcript={'source':'asr','wav_sha256':hashlib.sha256(before).hexdigest(),'words':[
@@ -269,6 +280,8 @@ def test_asr_alignment_uses_only_unique_word_boundaries_and_keeps_pcm(tmp_path,f
         transcript['words']=[{'text':first+second,'start_seconds':.1,'end_seconds':3.9}]
     elif failure=='bad_sha': transcript['wav_sha256']='changed'
     elif failure=='bad_time': transcript['words'][1]['end_seconds']=float('nan')
+    for word in transcript['words']:
+        word['text']=word['text'].lower()
     outline=[{'segment_id':'one','narration':first},{'segment_id':'two','narration':second}]
     if failure:
         with pytest.raises(ValueError,match='complete_audio_asr_'):
