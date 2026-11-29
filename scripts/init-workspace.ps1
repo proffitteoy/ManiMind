@@ -17,8 +17,6 @@ $workspaceDirs = @(
     "resources\skills",
     "resources\skills\html-animation",
     "resources\skills\manim",
-    "resources\references",
-    "resources\references\hyperframes",
     "runtime",
     "runtime\projects",
     "runtime\sessions",
@@ -30,8 +28,7 @@ $workspaceDirs = @(
 $requiredPaths = @(
     "docs",
     "resources\skills\html-animation",
-    "resources\skills\manim\SKILL.md",
-    "resources\references\hyperframes"
+    "resources\skills\manim\SKILL.md"
 )
 
 $created = @()

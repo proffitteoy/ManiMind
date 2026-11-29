@@ -1,5 +1,7 @@
 # html_worker 验证记录（待审阅）
 
+> 历史记录（2026-11-29 整理）：本文保留当时的设计或验收快照，不作为当前启动、资源或状态推进规范。旧 HyperFrames 参考、独立 Manim POC、逐阶段自动推进和 F5 finalize 启动器已退役；当前实现见 [项目架构](通用项目架构模板.md)与[根 README](../README.md)。
+
 ## 1. 目标
 
 基于仓库内已经并入的两类现有能力，先完成 `html_worker` 的编排层验证，并形成可复跑、可审阅的记录：
@@ -110,10 +112,10 @@ $env:PYTHONPATH='src'
 
 项目级证据文件：
 
-- [state.json](../runtime/projects/html-worker-validation/state.json)
-- [context-records.json](../runtime/projects/html-worker-validation/context-records.json)
-- [execution-tasks.json](../runtime/projects/html-worker-validation/execution-tasks.json)
-- [project-plan.json](../runtime/projects/html-worker-validation/project-plan.json)
+- `state.json`（历史本机路径：`../runtime/projects/html-worker-validation/state.json`，当前工作区未保留）
+- `context-records.json`（历史本机路径：`../runtime/projects/html-worker-validation/context-records.json`，当前工作区未保留）
+- `execution-tasks.json`（历史本机路径：`../runtime/projects/html-worker-validation/execution-tasks.json`，当前工作区未保留）
+- `project-plan.json`（历史本机路径：`../runtime/projects/html-worker-validation/project-plan.json`，当前工作区未保留）
 
 ### 6.2 html_worker 上下文包
 
@@ -145,8 +147,8 @@ $env:PYTHONPATH='src'
 
 会话级证据文件：
 
-- [context-pack-latest.json](../runtime/sessions/html-worker-validation/context-pack-latest.json)
-- [20260510T020655Z-html_worker-dispatch.json](../runtime/sessions/html-worker-validation/context-packets/20260510T020655Z-html_worker-dispatch.json)
+- `context-pack-latest.json`（历史本机路径：`../runtime/sessions/html-worker-validation/context-pack-latest.json`，当前工作区未保留）
+- `20260510T020655Z-html_worker-dispatch.json`（历史本机路径：`../runtime/sessions/html-worker-validation/context-packets/20260510T020655Z-html_worker-dispatch.json`，当前工作区未保留）
 
 ### 6.3 最小任务推进链路
 
@@ -168,9 +170,9 @@ $env:PYTHONPATH='src'
 
 对应证据：
 
-- [state.json](../runtime/projects/html-worker-validation/state.json)
-- [events.jsonl](../runtime/projects/html-worker-validation/events.jsonl)
-- [task-update-latest.json](../runtime/sessions/html-worker-validation/task-update-latest.json)
+- `state.json`（历史本机路径：`../runtime/projects/html-worker-validation/state.json`，当前工作区未保留）
+- `events.jsonl`（历史本机路径：`../runtime/projects/html-worker-validation/events.jsonl`，当前工作区未保留）
+- `task-update-latest.json`（历史本机路径：`../runtime/sessions/html-worker-validation/task-update-latest.json`，当前工作区未保留）
 
 ## 7. 当前结论
 

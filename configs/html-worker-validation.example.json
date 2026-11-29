@@ -8,7 +8,7 @@
     ],
     "audience": "科普视频观众",
     "style_refs": [
-      "优先复用现有 HTML 模板与开源组件",
+      "复用固定的 HTML 卡片墙模板与组件",
       "保持审阅友好的最小验证范围"
     ]
   },
@@ -20,8 +20,8 @@
       "narration": "该片段仅用于验证 HTML worker 的派发、上下文与审核前状态推进。",
       "modality": "html",
       "html_motion_notes": [
-        "优先参考 html-animation 模板",
-        "必要时引用 HyperFrames 规则作为实现约束"
+        "使用 html-animation 的固定卡片墙模板",
+        "通过模板自带的 cue/tws 编排确定性动画"
       ],
       "estimated_seconds": 12
     }

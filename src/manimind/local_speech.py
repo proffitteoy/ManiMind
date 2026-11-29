@@ -104,9 +104,9 @@ def install(cache: Path) -> None:
 
 def check(tts: Path, asr: Path) -> dict:
     # Import class definitions and native dependencies, never from_pretrained.
-    from transformers import AutoProcessor, AutoModelForTextToWaveform, VibeVoiceForConditionalGeneration
-    from faster_whisper import WhisperModel
-    import diffusers
+    from transformers import AutoProcessor, AutoModelForTextToWaveform, VibeVoiceForConditionalGeneration  # noqa: F401 -- dependency probe
+    from faster_whisper import WhisperModel  # noqa: F401 -- dependency probe
+    import diffusers  # noqa: F401 -- dependency probe
     return {'tts':model_identity(tts), 'asr':model_identity(asr),
             'packages':{name:importlib.metadata.version(name) for name in PACKAGES},
             'inference_executed':False, 'device':'cpu', 'synthesis_scope':'complete_narration'}

@@ -10,15 +10,263 @@ from manimind.context_assembly import PromptSectionCache
 from manimind.models import PipelineStage, ProjectPlan, TaskStatus
 from manimind.runtime import derive_current_stage
 from manimind.runtime_store import load_execution_task_snapshot, persist_plan_snapshot
-from manimind.stages import StageInput, StageRunner
-from manimind.stages.dispatch import DispatchRunner
-from manimind.stages.ingest import IngestRunner
-from manimind.stages.package import PackageRunner
-from manimind.stages.plan import PlanRunner
-from manimind.stages.post_produce import PostProduceRunner
-from manimind.stages.review import ReviewRunner
-from manimind.stages.summarize import SummarizeRunner
 
+
+from manimind.failure import classify_failure
+from dataclasses import field
+from typing import Protocol
+
+from manimind.llm_client import LLMRuntimeConfig
+from manimind.models import FailureCategory
+
+
+@dataclass(slots=True)
+class StageInput:
+    plan: ProjectPlan
+    session_id: str
+    cfg: LLMRuntimeConfig
+    prompt_cache: PromptSectionCache
+    source_manifest: str
+    segment_id: str | None = None
+    force: bool = False
+    script_only: bool = False
+    script_draft: str | None = None
+    use_prepared_script: bool = False
+    replan_visuals: bool = False
+
+
+@dataclass(slots=True)
+class StageOutput:
+    stage: PipelineStage
+    success: bool
+    error: FailureCategory | None = None
+    detail: str | None = None
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+class StageRunner(Protocol):
+    name: str
+    stage: PipelineStage
+    task_ids: tuple[str, ...]
+
+    def run(self, stage_input: StageInput) -> StageOutput:
+        ...
+
+
+
+class IngestRunner:
+    name = "ingest"
+    stage = PipelineStage.INGEST
+    task_ids = ("ingest.sources",)
+
+    def run(self, stage_input: StageInput) -> StageOutput:
+        from manimind.ingest import run_ingest_stage
+
+        try:
+            data = run_ingest_stage(
+                plan=stage_input.plan,
+                session_id=stage_input.session_id,
+            )
+            return StageOutput(stage=self.stage, success=True, data=data)
+        except Exception as exc:  # pragma: no cover - defensive fallback
+            return StageOutput(
+                stage=self.stage,
+                success=False,
+                error=classify_failure(exc),
+                detail=str(exc),
+            )
+
+class SummarizeRunner:
+    name = "summarize"
+    stage = PipelineStage.SUMMARIZE
+    task_ids = ("explore.references", "summarize.research")
+
+    def run(self, stage_input: StageInput) -> StageOutput:
+        from manimind.stages.summarize import run_summarize_stage
+        from manimind import role_executor
+
+        try:
+            data = run_summarize_stage(
+                plan=stage_input.plan,
+                session_id=stage_input.session_id,
+                cfg=stage_input.cfg,
+                prompt_cache=stage_input.prompt_cache,
+                call_role=role_executor.call_json_role,
+            )
+            return StageOutput(stage=self.stage, success=True, data=data)
+        except Exception as exc:  # pragma: no cover - defensive fallback
+            return StageOutput(
+                stage=self.stage,
+                success=False,
+                error=classify_failure(exc),
+                detail=str(exc),
+            )
+
+class PlanRunner:
+    name = "plan"
+    stage = PipelineStage.PLAN
+    task_ids = ("plan.research_brief", "plan.storyboard")
+
+    def run(self, stage_input: StageInput) -> StageOutput:
+        import json
+        from pathlib import Path
+        from manimind.stages import audio as audio_stage
+        from manimind.stages.plan import replan_approved_visuals, resume_prepared_audio, run_script_stage
+        from manimind.task_board import complete_task
+        try:
+            if stage_input.replan_visuals:
+                data = replan_approved_visuals(plan=stage_input.plan, session_id=stage_input.session_id,
+                    cfg=stage_input.cfg, prompt_cache=stage_input.prompt_cache)
+                if not stage_input.script_only:
+                    data = resume_prepared_audio(plan=stage_input.plan, session_id=stage_input.session_id,
+                                                          cfg=stage_input.cfg)
+                return StageOutput(stage=self.stage, success=True, data=data)
+            if stage_input.use_prepared_script:
+                if stage_input.script_draft or stage_input.script_only:
+                    raise ValueError('prepared_script_requires_audio_without_draft')
+                data = resume_prepared_audio(plan=stage_input.plan, session_id=stage_input.session_id,
+                                                      cfg=stage_input.cfg)
+                return StageOutput(stage=self.stage, success=True, data=data)
+            prepared = run_script_stage(
+                plan=stage_input.plan,
+                session_id=stage_input.session_id,
+                cfg=stage_input.cfg,
+                prompt_cache=stage_input.prompt_cache,
+                script_draft=stage_input.script_draft,
+            )
+            if stage_input.script_only:
+                data = {key: prepared[key] for key in (
+                    "script_prepared", "audio_pending", "script_sha256", "narrative_contract")}
+                return StageOutput(stage=self.stage, success=True, data=data)
+            plan = stage_input.plan
+            session_id = stage_input.session_id
+            cfg = stage_input.cfg
+            planner_brief = prepared["planner_brief"]
+            storyboard_outline = prepared["storyboard_outline"]
+            handoff_notes = prepared["handoff_notes"]
+            timing_manifest = audio_stage.synthesize_and_build_timing(
+                plan=plan,
+                session_id=session_id,
+                storyboard_outline=storyboard_outline,
+                handoff_notes=handoff_notes,
+                cfg=cfg,
+            )
+            timing_manifest["script_sha256"] = prepared["script_sha256"]
+            timing_path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
+            timing_path.write_text(json.dumps(timing_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+            if timing_manifest:
+                for seg_id, seg_timing in timing_manifest.get("segments", {}).items():
+                    if seg_id in handoff_notes:
+                        handoff_notes[seg_id]["duration_seconds"] = seg_timing["duration_seconds"]
+            complete_task(plan, session_id, "plan.storyboard", "coordinator")
+            data = {
+                "planner_brief": planner_brief,
+                "storyboard_outline": storyboard_outline,
+                "handoff_notes": handoff_notes,
+            }
+            return StageOutput(stage=self.stage, success=True, data=data)
+        except Exception as exc:  # pragma: no cover - defensive fallback
+            return StageOutput(
+                stage=self.stage,
+                success=False,
+                error=classify_failure(exc),
+                detail=str(exc),
+            )
+
+class DispatchRunner:
+    name = "dispatch"
+    stage = PipelineStage.DISPATCH
+    task_ids = ()
+
+    def run(self, stage_input: StageInput) -> StageOutput:
+        from manimind.stages.dispatch import run_dispatch_stage
+        from manimind import role_executor
+
+        try:
+            data = run_dispatch_stage(
+                plan=stage_input.plan,
+                session_id=stage_input.session_id,
+                call_role=role_executor.call_json_role,
+                segment_id=stage_input.segment_id,
+            )
+            return StageOutput(stage=self.stage, success=True, data=data)
+        except Exception as exc:  # pragma: no cover - defensive fallback
+            return StageOutput(
+                stage=self.stage,
+                success=False,
+                error=classify_failure(exc),
+                detail=str(exc),
+            )
+
+class ReviewRunner:
+    name = "review"
+    stage = PipelineStage.REVIEW
+    task_ids = ("review.outputs",)
+
+    def run(self, stage_input: StageInput) -> StageOutput:
+        from manimind.stages.review import run_review_stage
+        from manimind import role_executor
+
+        try:
+            data = run_review_stage(
+                plan=stage_input.plan,
+                session_id=stage_input.session_id,
+                cfg=stage_input.cfg,
+                prompt_cache=stage_input.prompt_cache,
+                call_role=role_executor.call_json_role,
+            )
+            return StageOutput(stage=self.stage, success=True, data=data)
+        except Exception as exc:  # pragma: no cover - defensive fallback
+            return StageOutput(
+                stage=self.stage,
+                success=False,
+                error=classify_failure(exc),
+                detail=str(exc),
+            )
+
+class PostProduceRunner:
+    name = "post_produce"
+    stage = PipelineStage.POST_PRODUCE
+    task_ids = ("post_produce.outputs",)
+
+    def run(self, stage_input: StageInput) -> StageOutput:
+        from manimind.post_produce import finalize_delivery
+        try:
+            data = finalize_delivery(
+                plan=stage_input.plan,
+                session_id=stage_input.session_id,
+            )
+            return StageOutput(stage=self.stage, success=True, data=data)
+        except Exception as exc:  # pragma: no cover - defensive fallback
+            return StageOutput(
+                stage=self.stage,
+                success=False,
+                error=classify_failure(exc),
+                detail=str(exc),
+            )
+
+class PackageRunner:
+    """保留旧组件协议；正式生产由 Graph 调用 run_delivery_stage。"""
+
+    name = "package"
+    stage = PipelineStage.PACKAGE
+    task_ids = ("package.delivery",)
+
+    def run(self, stage_input: StageInput) -> StageOutput:
+        from manimind.post_produce import finalize_delivery
+        try:
+            data = finalize_delivery(
+                plan=stage_input.plan,
+                session_id=stage_input.session_id,
+            )
+            return StageOutput(stage=self.stage, success=True, data=data)
+        except Exception as exc:  # pragma: no cover - defensive fallback
+            return StageOutput(
+                stage=self.stage,
+                success=False,
+                error=classify_failure(exc),
+                detail=str(exc),
+            )
 
 @dataclass(slots=True)
 class OrchestratorResult:
@@ -49,40 +297,8 @@ _RUNNERS: list[StageRunner] = [
 ]
 
 
-def run_all(*, plan, session_id: str, source_manifest: str) -> dict:
-    from manimind.production_control import advance
-    return advance(plan, session_id, source_manifest)
 
 
-def rerun(*, plan, session_id: str, source_manifest: str, runner_name: str,
-          segment_id: str | None = None, shot_id: str | None = None,
-          script_only: bool = False, script_draft: str | None = None,
-          use_prepared_script: bool = False, replan_visuals: bool = False) -> dict:
-    from manimind.production_control import load_control, state_path, status, project_lock, advance
-    from manimind.production_graph import update
-    with project_lock(plan):
-        state = load_control(plan)
-        if state['status'] in {'waiting_for_human','complete'}:
-            return status(plan)
-        # The project lock excludes a live writer; stale running state resumes
-        # with the same ledger and still cannot replay an unknown request.
-        if runner_name=='plan':
-            action='storyboard' if replan_visuals else 'audio' if use_prepared_script else 'script'
-            if state['action']!=action:return status(plan)
-            if script_draft:
-                state['script_draft']=script_draft
-                update(plan,state)
-        elif runner_name in {'dispatch','html_worker','manim_worker','svg_worker'}:
-            if state['action'] not in {'repair','batch','samples'}:return status(plan)
-            if segment_id and segment_id not in state.get('targets',[]):
-                raise ValueError('rerun_target_not_in_authorized_work')
-            if shot_id and shot_id!=state.get('shot_id'):
-                raise ValueError('rerun_shot_not_in_authorized_work')
-        elif runner_name=='review':
-            if state['action']!='final':return status(plan)
-        else:
-            raise ValueError('unknown_runner:'+runner_name)
-    return advance(plan,session_id,source_manifest)
 
 
 def _runner_by_name(name: str) -> StageRunner:

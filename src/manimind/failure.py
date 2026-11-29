@@ -130,11 +130,3 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
             'retry_mode':'inspect_tool_result' if 'tool_result_unknown' in text else
                 'reconcile_request' if category in {FailureCategory.REQUEST_UNKNOWN,FailureCategory.TIMEOUT}
                 else 'local_replay' if 'send_limit' in text else 'resume_after_fix'}
-
-
-def failure_payload(category: FailureCategory, detail: str | None = None) -> dict[str, Any]:
-    payload: dict[str, Any] = {"category": category.value}
-    if detail:
-        payload["detail"] = detail
-    return payload
-

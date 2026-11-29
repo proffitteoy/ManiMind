@@ -13,8 +13,8 @@
 ## 仓库边界
 
 - `resources/skills/html-animation/`：HTML 动画 skill 与模板资产（白名单并入）。
-- `resources/references/hyperframes/`：HyperFrames 参考与精选 registry 片段（白名单并入）。
 - `resources/skills/manim/SKILL.md`：Manim skill 文档副本。
+- `scripts/html_to_video.js` 与卡片墙 `export-bridge.js`：当前 HTML / SVG 帧导出适配；所需浏览器与 FFmpeg 显式检测。
 - 编排逻辑统一放在 `src/manimind/`。
 
 ## 修改原则

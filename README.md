@@ -49,12 +49,10 @@ ManiMind/
 ├─ scripts/
 ├─ pdf/
 ├─ src/manimind/
-├─ manim-worker-pov/
 ├─ tests/
 ├─ resources/
 │  ├─ skills/html-animation/
-│  ├─ skills/manim/
-│  └─ references/hyperframes/
+│  └─ skills/manim/
 ├─ runtime/
 ├─ outputs/
 └─ logs/
@@ -94,13 +92,13 @@ python -m pytest -q -ra
 powershell -ExecutionPolicy Bypass -File .\scripts\init-workspace.ps1
 ```
 
-2. 第三方同步只刷新 HyperFrames 工具白名单与显式指定的 Manim skill：
+2. 检查固定 HTML 资源；如需更新 Manim skill，仅接受显式指定的源文件：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\sync-thirdparty-assets.ps1 -DryRun
 ```
 
-卡片墙模板、短规范、字体与来源已经固定，脚本不会清空或覆盖 `resources/skills/html-animation/`，也不会恢复其他主题。更新该风格须按 `SOURCE.json` 手工核对来源与原件 SHA256。HyperFrames 按白名单更新渲染参考，保留项目适配的风格规则；刷新前先 DryRun 核对。
+卡片墙模板、短规范、字体与来源已经固定，脚本不会清空或覆盖 `resources/skills/html-animation/`，也不会恢复其他主题。更新该风格须按 `SOURCE.json` 手工核对来源与原件 SHA256。更新 Manim 文档时使用 `-ManimSkillSource <SKILL.md>`，先加 `-DryRun` 核对；未给源文件时只报告固定资源。第三方来源与退役记录见 [第三方整合](docs/第三方整合.md)。
 
 3. 检查依赖：
 
@@ -161,52 +159,22 @@ Humanizer引文位置由本地精确计算；汇总证据不合格时，流程�
 - 原始资料按哈希缓存，研究按原文偏移分块完整覆盖；稿件复核取相关原文窗口并标记覆盖限制。最终审核发送真实关键帧、必要源码与事实，复用未变化镜头审核，不装入整篇论文或重复母版。
 - 产物变化或缺失会使相应批准失效并阻断推进；显式退回后，只重做目标及直接依赖，不能自动扩大付费工作范围。
 - `rerun <manifest.json> <runner_name> [--segment <segment_id>] [--shot <shot_id>]`：续跑当前已授权工作并复用结果；要修改已批准产物，先用有范围的`human-review return`提交反馈，不因重复命令购买新一轮生成。
-- `rerun <manifest.json> plan --use-prepared-script`：核验并配音，保持已认可稿件不变。
-- `rerun <manifest.json> plan --replan-visuals --script-only`：只重排视觉并复审，锁定旁白与公式。
+- `rerun <manifest.json> plan --use-prepared-script`：仅当当前已授权工作为录音时续跑；保持已认可稿件不变。
+- `rerun <manifest.json> plan --replan-visuals`：仅当当前已授权工作为分镜时续跑；修改已批准画面前须先指定范围退回。
 - `review-video <manifest.json> --session-id <session>`：AI门禁通过后导出完整审阅MP4与SRT，不记录人工批准。
-- `rerun <manifest.json> plan --script-only`：只运行全片通稿、分镜、数学审查、Humanizer 编辑与当前稿复核；停在配音前，不标记分镜生产完成。
+- 旧 `--script-only` 不改变当前 Graph 的工作范围；新调用优先使用 `production-command ... continue`。讲稿、录音与分镜分别执行并停等确认。
 - 分发中个别片段失败时，成功片段与失败原因仍写入审核证据；修复后可按片段重跑，失败证据不能用于放行。
 - `trace <manifest.json> --session-id <session_id> [--stage] [--role] [--failed-only]`：查询会话级 LLM trace。
 - `human-review <manifest.json> approve|return`：人工审核放行或打回。
 - 人工批准必须基于当前会话成功生成的 AI 审核草案；输入论文、计划、脚本、渲染记录或媒体变化后，需重新执行审核，旧批准不能用于新版本。
 - 审核草案保留脚本质量与退回建议；`evidence_checks` 核验已有结构化证据，人工听审与完整播放列入 `must_check`，交由 `human_reviewer` 最终确认。
-- `finalize <manifest.json> --tts-provider powershell_sapi|command|f5_tts|noop`：审核通过后执行后处理并完成打包。
+- `finalize <manifest.json>`：最终审阅批准后继续交付，复用已锁定的完整 WAV。配音后端在录音阶段由 `MANIMIND_TTS_PROVIDER` 选择；旧 `--tts-provider` / API `tts_provider` 已退役，显式传值会在加载项目或迁移前拒绝，不重新生成或切换录音。
 - 生产字幕使用确认后的句级时间轴，不按字数分配时间。视觉节拍从可信句子或关键词标记导出；缺标记时阻断，不伪造对齐。最终交付复用锁定WAV，不降级重新配音。
-- `finalize` 会按分镜顺序读取每段的编排路由（`primary_worker_path`），对 HTML/Manim 代码对应片段渲染并合成视频：先输出媒介轨道（如 `html-segments-merged.mp4`、`manim-segments-merged.mp4`），再生成总片 `outputs/<project_id>/video/segments-merged.mp4`；若有真实 wav 配音会继续生成 `final-with-audio.mp4`。
+- 画面渲染发生在已授权的样片、批次或返工节点。最终独立审核后先导出带字幕审阅片，人工观看批准后再打包交付；`finalize` 不启动新一轮画面或声音生成。
 - 若某个分镜在其路由媒介上无法得到视频片段，`finalize` 会显式报错 `missing_segment_videos:*`，不会静默跳过该段。
 - `context-pack` 默认会阻断角色非法阶段请求；需要显式放行时使用 `--allow-disallowed-stage`。
 - 三个命令支持 `--session-id`，并会把状态与事件日志落盘到 `runtime/projects/<project_id>/` 与 `runtime/sessions/<session_id>/`。
 - 进度日志默认开启（stderr 输出），可用 `MANIMIND_PROGRESS_LOG=0` 关闭。
-- F5-TTS 子进程日志默认实时透传（前缀 `[f5_tts]`）；可用 `MANIMIND_F5_LIVE_LOG=0` 关闭。
-
-### F5-TTS 固定参考音频（项目内缓存）
-
-默认约定把参考音频放在：
-
-- `runtime/projects/<project_id>/voice/selena_reference.m4a`
-
-这样参考音频不会暴露在仓库根目录。模型缓存也固定在项目内：
-
-- `runtime/projects/<project_id>/voice/hf-cache/`
-
-使用一键脚本触发 `finalize + f5-tts`：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\finalize-with-f5-tts.ps1 `
-  -Manifest configs/max-function-review-demo.json `
-  -ProjectId max-function-review-demo `
-  -RemoveSilence
-```
-
-可选参数：
-
-- `-ReferenceAudio`：覆盖默认参考音频路径
-- `-ReferenceText`：提供参考音频文本（不填则自动转写）
-- `-RefMinSeconds`：参考音频有效时长下限（默认 `28` 秒，不足会自动补静音）
-- `-MaxTotalSeconds`：单次 batch 的参考+生成总时长预算（默认 `30` 秒）
-- `-SessionId`：指定会话 ID
-- `-HfCacheRoot`：指定已有 HuggingFace 缓存根目录（可复用本地已下载权重）
-- `-PythonExe` / `-FfmpegExe`：覆盖本机工具路径
 
 ### 可选 ManimGL 环境
 
@@ -234,7 +202,7 @@ $env:MANIMIND_SPEECH_VOICE = 'Uncle_Fu'
 python -m manimind.main run-to-review configs/pipeline.example.json --session-id remote-voice
 ```
 
-客户端按不超过 600 字的片段请求 `/v1/audio/speech`，校验 SHA256 和非空单声道 PCM16 WAV；长讲稿拼回完整音频。`finalize` 也接受 `--tts-provider remote_speech`；显式选择远程声音后，服务失败会阻断流程，不以估时或无声成片冒充成功。可选配置有 `MANIMIND_SPEECH_MODEL`、`MANIMIND_SPEECH_INSTRUCTIONS`、`MANIMIND_SPEECH_TIMEOUT`（秒，默认 600）。
+客户端请求 `/v1/audio/speech`，校验 SHA256 和非空单声道 PCM16 WAV。当前服务只支持不超过 600 字的整稿；超过上限在请求前阻断，不拆块拼成正式录音。显式选择远程声音后，服务失败会阻断流程。可选配置有 `MANIMIND_SPEECH_MODEL`、`MANIMIND_SPEECH_INSTRUCTIONS`、`MANIMIND_SPEECH_TIMEOUT`（秒，默认 600）；交付复用录音阶段选定的音轨。
 
 GPU 机器可在独立环境安装 `-e '.[speech-server]'`，准备兼容 CUDA 的 PyTorch、Qwen3-TTS 1.7B CustomVoice 本地权重，以及至少 32 字符且无空白的私有 token 文件，再启动：
 
@@ -268,7 +236,7 @@ ASR仅在整轨检查通过后为视觉分段提供可精确匹配的真实词�
 
 启动前设置 `MANIMIND_TTS_PROVIDER=elevenlabs`、`ELEVENLABS_API_KEY` 和 `ELEVENLABS_VOICE_ID`。声音 ID 从账户可用声音中选择，配音密钥与 LLM 密钥分开。默认模型 `ELEVENLABS_MODEL=eleven_multilingual_v2`，语速 `ELEVENLABS_SPEED=0.95`（允许 0.7–1.2），请求超时 `ELEVENLABS_TIMEOUT=600` 秒。根目录 `.env.example` 提供字段示例；Python CLI 不自动加载 `.env`，需导出变量或由启动脚本显式读取。
 
-每个请求最多 10000 字，取得单声道 24kHz PCM 后封装为 WAV。音频和不含密钥的回执缓存到 `outputs/<project_id>/audio/elevenlabs/`；相同请求复用校验通过的缓存，避免重跑重复生成。更改文字、声音、模型、语速或 `ELEVENLABS_CACHE_VERSION` 会生成新请求。API 失败会阻断视觉制作或交付；生成成功仍需人工听审。`finalize` 可指定 `--tts-provider elevenlabs`，审核绑定沿用现有音频与回执机制。
+每个请求最多 10000 字，取得单声道 24kHz PCM 后封装为 WAV。音频和不含密钥的回执缓存到 `outputs/<project_id>/audio/elevenlabs/`；相同请求复用校验通过的缓存，避免重跑重复生成。更改文字、声音、模型、语速或 `ELEVENLABS_CACHE_VERSION` 会生成新请求。API 失败会阻断视觉制作或交付；生成成功仍需人工听审。应在录音阶段前选择 `MANIMIND_TTS_PROVIDER=elevenlabs`，交付复用通过审核的音轨与回执。
 
 ### LLM 配置（Responses / Chat Completions）
 
@@ -354,12 +322,5 @@ npm run dev
 - [docs/上下文与状态设计.md](./docs/上下文与状态设计.md)
 - [docs/第三方整合.md](./docs/第三方整合.md)
 - [docs/ClaudeCode抽取清单.md](./docs/ClaudeCode抽取清单.md)
-
-## 独立 POV（新增）
-
-- `manim-worker-pov/`：Manim Worker 最小验证闭环（固定 spec -> 代码生成 -> 渲染 -> 日志修复）。
-- 当前定位是独立 POC，用于验证 worker 侧协议与渲染修复，不视为 `src/manimind/` 已接入的正式执行器。
-
-
 
 模型输出长度默认由服务端决定，客户端不发送max_tokens/max_output_tokens。服务端截断保留实际用量并允许手动继续；预算与长度限制只有显式配置后才生效，未知费用不伪装成确定上界。

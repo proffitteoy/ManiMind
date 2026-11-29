@@ -187,11 +187,9 @@ def synthesize_and_build_timing(
     from ..tts import TTSJob, build_tts_adapter
     from ..production_quality import NARRATION_PROFILE
     from ..production_control import load_control, active_feedback
-    from ..audio_timeline import split_complete_audio, narration_identity
-    from ..audio_quality import check_production_audio, check_complete_take
+    from ..audio_timeline import narration_identity
     from ..execution_control import digest, request_task
     from ..runtime_store import _write_json
-    from ..bootstrap import sanitize_identifier
     from datetime import datetime
 
     provider = os.environ.get('MANIMIND_TTS_PROVIDER', 'powershell_sapi').strip()

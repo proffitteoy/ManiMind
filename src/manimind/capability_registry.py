@@ -57,20 +57,6 @@ CAPABILITY_DEFINITIONS: list[dict[str, object]] = [
         ),
     },
     {
-        "name": "hyperframes_reference",
-        "rel_path": "resources/references/hyperframes",
-        "roles": ["explorer", "planner", "coordinator", "html_worker", "svg_worker"],
-        "stages": ["summarize", "plan", "dispatch"],
-        "purpose": "Video composition framework with GSAP timelines and transitions",
-        "summary": (
-            "HyperFrames 视频合成框架参考，包含 GSAP 时间线、过渡动画、"
-            "字幕系统和音频响应视觉。"
-            "docs/ 提供渲染指南和 HTML schema；"
-            "registry/ 提供 blocks（data-chart, flowchart, transitions）"
-            "和 components（grain-overlay, shimmer-sweep 等）。"
-        ),
-    },
-    {
         "name": "manim_skill",
         "rel_path": "resources/skills/manim",
         "roles": ["explorer", "planner", "coordinator", "manim_worker"],

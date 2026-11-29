@@ -230,22 +230,7 @@ def _extract_scene_class_name(scene_file: Path) -> str | None:
     return class_defs[0]
 
 
-def _locate_manim_rendered_video(media_dir: Path, scene_class: str) -> Path | None:
-    exact_matches = sorted(
-        media_dir.rglob(f"{scene_class}.mp4"),
-        key=lambda item: item.stat().st_mtime,
-        reverse=True,
-    )
-    if exact_matches:
-        return exact_matches[0]
-    any_matches = sorted(
-        media_dir.rglob("*.mp4"),
-        key=lambda item: item.stat().st_mtime,
-        reverse=True,
-    )
-    if any_matches:
-        return any_matches[0]
-    return None
+from .worker_adapters import _locate_rendered_video as _locate_manim_rendered_video
 
 
 def _render_manim_segment_video(
@@ -550,51 +535,6 @@ def _is_real_wav(path: str | None) -> bool:
     return header == b"RIFF"
 
 
-def align_video_to_audio(video_path: Path, target_duration: float) -> Path:
-    """兜底微调：仅处理 < 5% 的时长偏差。超过 5% 应在 review 阶段被拦住。"""
-    ffmpeg = _resolve_ffmpeg_path()
-    if not ffmpeg or not video_path.exists():
-        return video_path
-
-    probe_cmd = [
-        "ffprobe", "-v", "quiet", "-show_entries", "format=duration",
-        "-of", "csv=p=0", str(video_path),
-    ]
-    try:
-        result = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=10)
-        if result.returncode != 0 or not result.stdout.strip():
-            return video_path
-        actual = float(result.stdout.strip())
-    except (FileNotFoundError, subprocess.TimeoutExpired, ValueError):
-        return video_path
-
-    if target_duration <= 0 or abs(actual - target_duration) < 0.5:
-        return video_path
-
-    ratio = actual / target_duration
-    output = video_path.with_stem(video_path.stem + "-aligned")
-
-    if 0.95 <= ratio <= 1.05:
-        speed = actual / target_duration
-        subprocess.run(
-            [ffmpeg, "-y", "-i", str(video_path), "-filter:v", f"setpts={1/speed}*PTS", "-an", str(output)],
-            capture_output=True, text=True,
-        )
-    elif ratio < 0.95:
-        # 视频太短，末尾补静帧
-        pad_duration = target_duration - actual
-        subprocess.run(
-            [ffmpeg, "-y", "-i", str(video_path), "-vf", f"tpad=stop_mode=clone:stop_duration={pad_duration:.2f}", str(output)],
-            capture_output=True, text=True,
-        )
-    else:
-        # 视频太长，裁剪
-        subprocess.run(
-            [ffmpeg, "-y", "-i", str(video_path), "-t", f"{target_duration:.2f}", "-c", "copy", str(output)],
-            capture_output=True, text=True,
-        )
-
-    return output if output.exists() else video_path
 
 
 def _build_final_video(
@@ -859,7 +799,7 @@ def export_review_video(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     draft = require_current_review_draft(plan, session_id)
     output = Path(plan.runtime_layout.output_dir)/'review-cut'/sanitize_identifier(session_id)
     output.mkdir(parents=True, exist_ok=True)
-    timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
+    json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
     narration=_join_locked_audio(plan,[s.id for s in plan.segments],output/'narration.wav')
     records = _collect_approved_records(plan)
     video, error = _build_final_video(plan=plan,session_id=session_id,output_dir=output,
@@ -1161,8 +1101,10 @@ def _finalize_delivery(
     }
 
 
-def finalize_delivery(plan, session_id, *, tts_provider='powershell_sapi'):
+def finalize_delivery(plan, session_id, *, tts_provider=None):
     """Legacy public entry forwards to the same current graph command."""
+    if tts_provider is not None:
+        raise ValueError('finalize_tts_provider_retired:交付复用锁定音轨；请在音频阶段前配置 MANIMIND_TTS_PROVIDER')
     from .production_control import load_control,advance,ensure_control,require_delivery_approval
     ensure_control(plan)
     state=load_control(plan)

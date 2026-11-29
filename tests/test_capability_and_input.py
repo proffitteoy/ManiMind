@@ -22,6 +22,7 @@ class TestCapabilityRegistry:
     def test_resolve_capabilities_returns_all_definitions(self, tmp_path):
         (tmp_path / "pdf").mkdir()
         (tmp_path / "resources" / "skills" / "html-animation").mkdir(parents=True)
+        # 旧检出目录仍在磁盘时，也不能重新注册已退役能力。
         (tmp_path / "resources" / "references" / "hyperframes").mkdir(parents=True)
         (tmp_path / "resources" / "skills" / "manim").mkdir(parents=True)
 
@@ -30,7 +31,7 @@ class TestCapabilityRegistry:
         names = {c.name for c in caps}
         assert "pdf_ingest_skill" in names
         assert "html_animation_skill" in names
-        assert "hyperframes_reference" in names
+        assert "hyperframes_reference" not in names
         assert "manim_skill" in names
 
     def test_resolve_capabilities_marks_availability(self, tmp_path):
@@ -44,13 +45,11 @@ class TestCapabilityRegistry:
     def test_capabilities_for_role_filters_correctly(self, tmp_path):
         (tmp_path / "pdf").mkdir()
         (tmp_path / "resources" / "skills" / "html-animation").mkdir(parents=True)
-        (tmp_path / "resources" / "references" / "hyperframes").mkdir(parents=True)
         (tmp_path / "resources" / "skills" / "manim").mkdir(parents=True)
 
         html_caps = capabilities_for_role("html_worker", "dispatch", tmp_path)
         cap_names = {c.name for c in html_caps}
-        assert "html_animation_skill" in cap_names
-        assert "hyperframes_reference" in cap_names
+        assert cap_names == {"html_animation_skill"}
         assert "pdf_ingest_skill" not in cap_names
 
     def test_capabilities_for_role_lead_ingest(self, tmp_path):
@@ -67,7 +66,6 @@ class TestCapabilityRegistry:
 
     def test_build_capability_summaries_worker_gets_detail(self, tmp_path):
         (tmp_path / "resources" / "skills" / "html-animation").mkdir(parents=True)
-        (tmp_path / "resources" / "references" / "hyperframes").mkdir(parents=True)
         text = build_capability_summaries("html_worker", "dispatch", tmp_path)
         assert "可用能力资源" in text
         assert "路径：" in text
@@ -75,7 +73,6 @@ class TestCapabilityRegistry:
 
     def test_build_capability_summaries_planner_gets_index(self, tmp_path):
         (tmp_path / "resources" / "skills" / "html-animation").mkdir(parents=True)
-        (tmp_path / "resources" / "references" / "hyperframes").mkdir(parents=True)
         (tmp_path / "resources" / "skills" / "manim").mkdir(parents=True)
         text = build_capability_summaries("planner", "plan", tmp_path)
         assert "可用能力资源" in text

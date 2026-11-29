@@ -165,14 +165,14 @@ def _configure_parser() -> argparse.ArgumentParser:
 
     rerun_parser = subparsers.add_parser(
         "rerun",
-        help="按 runner 名称重跑单阶段（可选指定 segment）",
+        help="续跑当前 Graph 已授权工作（可选指定镜头）",
     )
     preview_parser = subparsers.add_parser('review-video', help='AI审核通过后导出可播放视频，不记录人工批准')
     preview_parser.add_argument('manifest',type=Path)
     preview_parser.add_argument('--session-id',type=str,default=DEFAULT_SESSION_ID)
     rerun_parser.add_argument("manifest", type=Path)
     rerun_parser.add_argument("runner_name", type=str)
-    rerun_parser.add_argument("--script-only", action="store_true",help="仅 plan：完成通稿、数学审核、Humanizer 与复核，停在配音之前")
+    rerun_parser.add_argument("--script-only", action="store_true",help="旧兼容参数；制作始终按 Graph 人工停点推进")
     rerun_parser.add_argument('--script-draft', type=str, default=None, help='仅plan：以未审JSON草稿继续；仍须数学审查、编辑与复核')
     rerun_parser.add_argument('--use-prepared-script', action='store_true', help='仅plan：核验现有正式稿并配音，不重写已认可的文字')
     rerun_parser.add_argument('--replan-visuals', action='store_true', help='仅plan：锁定已认可旁白，只重排视觉并复审')
@@ -248,13 +248,13 @@ def _configure_parser() -> argparse.ArgumentParser:
     finalize_parser.add_argument(
         "--tts-provider",
         type=str,
-        default="powershell_sapi",
-        help="TTS provider: powershell_sapi | command | f5_tts | remote_speech | elevenlabs | vibevoice | pocket_tts | noop",
+        default=None,
+        help="已退役，显式传值会拒绝；请在音频阶段前配置 MANIMIND_TTS_PROVIDER。原 TTS provider: powershell_sapi | command | f5_tts | remote_speech | elevenlabs | vibevoice | pocket_tts | noop",
     )
 
     role_exec_parser = subparsers.add_parser(
         "role-exec",
-        help="单独执行某个角色（调试用）",
+        help="预览角色提示词（需 --preview-only）；实际执行使用 production-command",
     )
     role_exec_parser.add_argument("manifest", type=Path)
     role_exec_parser.add_argument("role_id", type=str)
@@ -586,6 +586,8 @@ def main() -> None:
         return
 
     if args.command == "finalize":
+        if args.tts_provider is not None:
+            raise SystemExit("finalize_tts_provider_retired:交付复用锁定音轨；请在音频阶段前配置 MANIMIND_TTS_PROVIDER")
         plan = _build_plan_model_from_manifest(args.manifest)
         from .production_control import ensure_control, status
         ensure_control(plan)
@@ -610,7 +612,8 @@ def main() -> None:
         return
 
     if args.command == "role-exec":
-        from .context_assembly import PromptSectionCache  # noqa: F811
+        if not args.preview_only:
+            raise SystemExit("role-exec 仅支持 --preview-only；执行请使用 production-command，由 Graph 冻结工作后推进。")
         from .role_executor import RoleExecutor
 
         plan = _build_plan_model_from_manifest(args.manifest)
@@ -648,28 +651,6 @@ def main() -> None:
             )
             return
 
-        from .production_control import ensure_control
-        ensure_control(plan)
-        result = executor.execute(
-            plan=plan,
-            session_id=args.session_id,
-            stage=stage,
-            payload=payload,
-        )
-        print(
-            json.dumps(
-                {
-                    "role_id": result.role_id,
-                    "stage": result.stage,
-                    "duration_ms": result.duration_ms,
-                    "output": result.output,
-                    "llm_meta": result.llm_meta,
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
-        return
 
 
 if __name__ == "__main__":

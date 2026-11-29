@@ -372,8 +372,6 @@ def _post_json(
             "Content-Type": "application/json",
         },
     )
-    from .execution_control import execute_request
-
     def send():
         try:
             with request.urlopen(req, timeout=timeout_seconds) as resp:

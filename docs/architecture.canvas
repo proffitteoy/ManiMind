@@ -139,7 +139,7 @@
       "y": -340,
       "width": 340,
       "height": 540,
-      "text": "# workflow / ingest / stages\n\nworkflow：CLI/API/终端唯一 manifest 构建\ningest：摄取 / 提取缓存 / 分块及原文窗口\nstages/summarize：研究扫描 / 归并 / Humanizer\nstages/plan：讲稿 / 双审 / 迁移稿复核 / 原稿保护\nstages/audio：口播双审 → 整轨录音 → 实测分析\nstages/storyboard：独立镜头 / HTML方案与验证\ncontrol.commit_storyboard：路由与直接依赖失效\nstages/dispatch：字幕/画面组合 / 路由 / 有序提交\n局部返工保留其他镜头，失败前先保存成功证据\nstages/review：逐镜 / 汇总 / 输入复核 / 草案\nstages/package：正式交付 timing/provider 与 producer\n显式 call_role → role_executor 唯一执行核心\n生产/独立各一个受控scope，保留各自校验与trace\ncontract_store：raw schema 后规范化，再内容验证\nexecutor 仅为兼容导出，run_to_review=advance\n旧 StageRunner 只作组件兼容，正式 Graph 直接调阶段\n调用字典/Future 退出释放，不新增持久状态",
+      "text": "# workflow / ingest / stages\n\nworkflow：CLI/API/终端唯一 manifest 构建\ningest：摄取 / 提取缓存 / 分块及原文窗口\nstages/summarize：研究扫描 / 归并 / Humanizer\nstages/plan：讲稿 / 双审 / 迁移稿复核 / 原稿保护\nstages/audio：口播双审 → 整轨录音 → 实测分析\nstages/storyboard：独立镜头 / HTML方案与验证\ncontrol.commit_storyboard：路由与直接依赖失效\nstages/dispatch：字幕/画面组合 / 路由 / 有序提交\n局部返工保留其他镜头，失败前先保存成功证据\nstages/review：逐镜 / 汇总 / 输入复核 / 草案\nstages/package：正式交付 timing/provider 与 producer\n显式 call_role → role_executor 唯一执行核心\n生产/独立各一个受控scope，保留各自校验与trace\ncontract_store：raw schema 后规范化，再内容验证\nexecutor 仅为兼容导出，run_to_review=advance\n旧 StageRunner 仅在 tests/legacy_stage_harness.py，正式 Graph 直接调阶段业务\n调用字典/Future 退出释放，不新增持久状态",
       "color": "4"
     },
     {
@@ -227,7 +227,7 @@
       "y": -300,
       "width": 320,
       "height": 540,
-      "text": "# 外部与可选执行能力\n\n- `pdf/` -> ingest 增强\n- `resources/skills/html-animation/`\n- `resources/references/hyperframes/`\n- `resources/skills/manim/SKILL.md`\n- 隔离 ManimGL -> worker_adapters\n- 独立 GPU speech_service -> tts\n- ElevenLabs 官方 HTTPS TTS -> tts.py\n- 旧Pocket音轨/回执仅兼容复查；环境与权重退役\n- VibeVoice HF整稿 + 独立CPU worker -> local_speech.py\n- TTS退出后独立Whisper ASR -> 整轨检查 -> 唯一实测词边界\n- setup-local-speech只安装/下载，start-local-speech离线准入\n- 新整稿仅做只读测量；旧Pocket增益记录只作历史证据\n- 旧Pocket分组诊断仅兼容读取，不再安装或启动旧模型\n- 本地参考音频 + 文件指纹 -> 音频缓存\n- WAV + 回执 -> timing / review / finalize\n- HTTPS 或维护者已有私有隧道\n\n只调用外部引擎；凭据、主机与权重不入仓库",
+      "text": "# 外部与可选执行能力\n\n- `pdf/` -> ingest 增强\n- `resources/skills/html-animation/`\n- `resources/skills/manim/SKILL.md`\n- 隔离 ManimGL -> worker_adapters\n- 独立 GPU speech_service -> tts\n- ElevenLabs 官方 HTTPS TTS -> tts.py\n- 旧Pocket音轨/回执仅兼容复查；环境与权重退役\n- VibeVoice HF整稿 + 独立CPU worker -> local_speech.py\n- TTS退出后独立Whisper ASR -> 整轨检查 -> 唯一实测词边界\n- setup-local-speech只安装/下载，start-local-speech离线准入\n- 新整稿仅做只读测量；旧Pocket增益记录只作历史证据\n- 旧Pocket分组诊断仅兼容读取，不再安装或启动旧模型\n- 本地参考音频 + 文件指纹 -> 音频缓存\n- WAV + 回执 -> timing / review / finalize\n- HTTPS 或维护者已有私有隧道\n\n只调用外部引擎；凭据、主机与权重不入仓库\n\nHyperFrames 参考已退役；固定 HTML / SVG 继续由项目桥接、浏览器和 FFmpeg 导出。",
       "color": "5"
     },
     {

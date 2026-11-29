@@ -1,5 +1,7 @@
 # ClaudeCode 抽取清单
 
+> 历史记录（2026-11-29 整理）：本文保留当时的设计或验收快照，不作为当前启动、资源或状态推进规范。旧 HyperFrames 参考、独立 Manim POC、逐阶段自动推进和 F5 finalize 启动器已退役；当前实现见 [项目架构](通用项目架构模板.md)与[根 README](../README.md)。
+
 本文记录从 `ClaudeCode/` 参考源码中抽取到 ManiMind 编排层的可复用设计，便于后续移除 `ClaudeCode/` 目录后持续维护。
 
 ## 一、角色编排（已落地）

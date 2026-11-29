@@ -19,14 +19,12 @@ from ..artifact_store import (
 from ..bootstrap import sanitize_identifier
 from ..context_assembly import PromptSectionCache
 from ..execution_control import worker_limit
-from ..failure import classify_failure
 from ..llm_client import load_llm_runtime_config
 from ..models import EventType, ExecutionTask, PipelineStage, ProjectPlan
 from ..ownership import ensure_role_can_write_key
 from ..runtime_store import log_progress, persist_agent_message
 from ..task_board import complete_skipped_task, complete_task
 from ..worker_adapters import WorkerExecutionError, render_with_worker
-from . import StageInput, StageOutput
 
 
 def _segment_id_from_task(task: ExecutionTask) -> str:
@@ -394,29 +392,3 @@ def run_dispatch_batch(*, plan, session_id, action, pending, shot_id, call_role)
                               shot_id=shot_id if action=='repair' else None)
         if captions is not None:
             captions.result()
-
-
-class DispatchRunner:
-    name = "dispatch"
-    stage = PipelineStage.DISPATCH
-    task_ids = ()
-
-    def run(self, stage_input: StageInput) -> StageOutput:
-        from .. import role_executor
-
-        try:
-            data = run_dispatch_stage(
-                plan=stage_input.plan,
-                session_id=stage_input.session_id,
-                call_role=role_executor.call_json_role,
-                segment_id=stage_input.segment_id,
-            )
-            return StageOutput(stage=self.stage, success=True, data=data)
-        except Exception as exc:  # pragma: no cover - defensive fallback
-            return StageOutput(
-                stage=self.stage,
-                success=False,
-                error=classify_failure(exc),
-                detail=str(exc),
-            )
-
