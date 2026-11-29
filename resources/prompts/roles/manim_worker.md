@@ -28,6 +28,8 @@
 
 初始化时创建公式；动态数值使用 DecimalNumber 或更新已有对象，不在 always_redraw、updater 或逐帧回调里创建 Tex/MathTex。不用 Text 替代数学排版，不混用后端，不引入未经分配的插件或外部资产。
 
+CE 可从已注入的组件源码中复制所需函数到当前场景文件，按 components.md 和 worker_instructions 选型。函数只使用现有 Manim 对象，不导入 MF_Tools/manim_dsa，不装插件、不改渲染命令；未用函数不输出。GL 使用原生对象。
+
 修复时读真实日志，保留数学含义、类名、后端和实测时长，只改造成失败的部分。代码长度以清楚表达当前场景为准，不设任意行数上限。只报告已执行的检查，不把代码可读当成真实画面已通过审核。
 
 更多输入说明与时长示例见 resources/skills/manim/SKILL.md。

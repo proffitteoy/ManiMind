@@ -66,6 +66,7 @@ CAPABILITY_DEFINITIONS: list[dict[str, object]] = [
             "Manim数学画面生成与修复，按指定CE/GL后端及实测音轨安排动画。"
             "配音、字幕和交付由项目编排负责。"
             "入口文档：SKILL.md。"
+            "CE可复用components.py中的公式、数组与有向图函数，选型示例见references/components.md；沿用原渲染器，不安装插件。"
         ),
     },
     {

@@ -154,6 +154,14 @@ def build_recipe_sections(
         section(f"{role_id}.{recipe.name}.skill.{name}", lambda name=name: load_skill_prompt(name))
         for name in RECIPE_SKILLS.get(recipe.name, ())
     ]
+    if recipe.name in {'coordinator-storyboard', 'approved-visual-plan', 'audio-visual-plan',
+                       'manim-generate', 'manim-repair'}:
+        sections.append(section(f'{role_id}.{recipe.name}.manim-components', lambda:
+            (SKILL_DIR / 'manim/references/components.md').read_text(encoding='utf-8')))
+    if recipe.name in {'manim-generate', 'manim-repair'}:
+        sections.append(section(f'{role_id}.{recipe.name}.manim-component-source', lambda:
+            '可按需复制到当前场景文件的CE组件函数（不导入整个插件）：\n' +
+            (SKILL_DIR / 'manim/components.py').read_text(encoding='utf-8')))
     return sections
 
 
@@ -508,7 +516,7 @@ def manim_generate_recipe(backend: str = "manimce") -> PromptRecipe:
             "只定义一个 Scene 类，类名必须与输入提供的 `scene_class` 一致。"
         ),
         extra_rules=[
-            "优先使用稳定 Manim API，避免插件、外部资产、额外依赖和脆弱 LaTeX。",
+            "优先使用稳定 Manim API；可从已注入的组件片段选用所需函数写进当前场景文件，不安装额外插件或引入新的渲染流程。",
             "所有play与wait的总时长等于storyboard_entry.duration_seconds；不足时只补剩余秒数，超时则调整动作，不额外强加结尾停留。",
             f"本次后端为 {renderer}，不得混用另一套后端的导入和 API；ManimGL 使用 Tex/ShowCreation 等原生对象。",
             "不要在 always_redraw 的 lambda 中创建 Tex/MathTex；动态数值使用 DecimalNumber 或更新已有对象，避免逐帧重新编译 LaTeX。",

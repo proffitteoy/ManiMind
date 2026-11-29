@@ -1,0 +1,56 @@
+{
+  "scope": "Skill references and small scene component fragments only; no package installation or rendering integration.",
+  "references": [
+    {
+      "distribution": "MF-Tools",
+      "module": "MF_Tools",
+      "version": "1.4.10",
+      "repository": "https://github.com/TheMathematicFanatic/MF_Tools",
+      "reference_commit": "f01e7dfe4c6302f0697ec7e558753dd648f029e6",
+      "license": "MIT",
+      "notice_file": "licenses/MF-Tools.txt",
+      "notice_sha256": "8653fc0f04e2bdb0f142a4361555635abbbb7ed2f425e8624046a9fbb517164e",
+      "notice_kind": "full_license",
+      "wheel_url": "https://files.pythonhosted.org/packages/cb/d0/784a8c3f4be01b1060dbf75f42894aaecfbead6207291344655a55f066fe/mf_tools-1.4.10-py3-none-any.whl",
+      "wheel_sha256": "58e1451e0dd27585e9e32fe8af2affd9613095aff729541d0e1e1eb176fe3426"
+    },
+    {
+      "distribution": "manim-dsa",
+      "module": "manim_dsa",
+      "version": "0.4.0",
+      "repository": "https://github.com/F4bbi/manim-dsa",
+      "reference_commit": "ec418571c1e0cc34b13b0076f550951227d03910",
+      "license": "MIT",
+      "notice_file": "licenses/manim-dsa.txt",
+      "notice_sha256": "85e8164f3d57172f6d1ce7838931a1922e14ad2769ce9c44b2a2af4bf2013cef",
+      "notice_kind": "upstream_package_metadata_license_declaration",
+      "wheel_url": "https://files.pythonhosted.org/packages/8a/3d/c888c525ac41faa2bfed1827e5a074800ac4c55cde8d3f1d4f7ebab97e6f/manim_dsa-0.4.0-py3-none-any.whl",
+      "wheel_sha256": "d867ea3fd1c63789538e11d9dc79943995389e564a8e387edaf63299bd106c18"
+    }
+  ],
+  "components": [
+    {
+      "path": "components.py",
+      "sha256": "764172f04bbb8d03e6688f6215221a962cf4fe089b8c4e61f7ed14181ab0c3d7",
+      "backend": "Manim CE native objects",
+      "adapted_from_MF_Tools": [
+        "process_double_entry glyph mapping",
+        "explicit introducer/remover mappings",
+        "end-state cleanup"
+      ],
+      "project_authored": [
+        "indexed_array",
+        "swap_array_values",
+        "directed_graph",
+        "highlight_path"
+      ],
+      "removed": [
+        "backend auto-detection",
+        "plugin-wide imports",
+        "SVG normalization",
+        "installer",
+        "renderer and production state integration"
+      ]
+    }
+  ]
+}

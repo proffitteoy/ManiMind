@@ -12,3 +12,10 @@ relicense the legacy text in Git history.
 The third-party sync script rejects `-ManimSkillSource` to prevent accidental
 restoration of the old copy. Maintain these instructions together with
 `resources/prompts/roles/manim_worker.md` and `src/manimind/prompt_system.py`.
+
+Small CE component functions and usage examples are kept in `components.py` and
+`references/components.md`. Generation and repair prompts receive their source
+so the worker can copy only the needed functions into its scene. The glyph-map
+function adapts MF-Tools under its retained MIT notice; array and graph examples
+use native Manim objects. Provenance and selection details are in `SOURCE.json`
+and `licenses/`. These assets do not change the rendering workflow.
