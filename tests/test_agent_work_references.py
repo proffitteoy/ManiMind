@@ -32,6 +32,41 @@ def reference(state, target='s2'):
     return state['agent_work_refs'][digest(['dispatch', 'render.s2.manim', target])]
 
 
+@pytest.mark.parametrize('action', ['batch', 'samples', 'repair'])
+@pytest.mark.parametrize('relative', ['stages/dispatch.py', 'artifact_store.py', 'task_board.py'])
+def test_frozen_dispatch_work_rejects_each_moved_owner_before_request_or_worker(plan, monkeypatch, action, relative):
+    from manimind.execution_control import request_task
+
+    state = work_state(plan)
+    state['action'] = action
+    work = state['active_work']
+    work['bindings'] = control._work_bindings(plan, action)
+    work['work_id'] = digest(work['bindings'])
+    implementation = Path(control.__file__).resolve().parent / relative
+    assert str(implementation) in work['bindings']
+    control.prepare_agent_work_refs(plan, state)
+    production_graph.update(plan, state)
+    checkpoint = production_graph.snapshot(plan).config
+    binding = Path(reference(state)['path']) / 'binding.json'
+    before = binding.read_bytes()
+    ledger = Path(plan.runtime_layout.project_context_dir) / 'request-ledger.sqlite3'
+    assert not ledger.exists()
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: read(path) + (b'changed owner' if path == implementation else b''))
+    plan.production_context = state
+    try:
+        with pytest.raises(RequestBlocked, match='work_inputs_changed:'):
+            with request_task(plan, 'changed-code', task_id='render.s2.manim', stage='dispatch', profile='manim',
+                              target='s2', dependencies={'same': 'verified inputs'}, recipe='render'):
+                pytest.fail('changed owner must stop before sending or rendering')
+        with pytest.raises(RequestBlocked, match='work_inputs_changed:'):
+            control.resolve_agent_work_reference(plan, request_scope(state))
+    finally:
+        plan.production_context = None
+    assert not ledger.exists() and production_graph.snapshot(plan).config == checkpoint
+    assert binding.read_bytes() == before
+
+
 def test_prepare_is_before_dispatch_and_keeps_origin_after_blocked_restart(plan, monkeypatch):
     state = work_state(plan)
     work = state.pop('active_work')

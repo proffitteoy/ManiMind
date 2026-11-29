@@ -54,6 +54,52 @@ def test_complete_task_persists_the_actual_decision_and_requires_outputs(tmp_pat
     assert events.is_file()
 
 
+def test_planner_skip_completes_only_the_task_projection_without_media(tmp_path):
+    from manimind.models import PipelineStage
+    from manimind.task_board import complete_skipped_task
+
+    plan = _demo_plan()
+    plan.runtime_layout = build_runtime_layout(plan.project_id, root=tmp_path)
+    for task in plan.execution_tasks:
+        if task.stage in {PipelineStage.INGEST, PipelineStage.SUMMARIZE, PipelineStage.PLAN}:
+            task.status = TaskStatus.COMPLETED
+    skipped = next(task for task in plan.execution_tasks if task.id == 'render.seg-1.manim')
+    complete_skipped_task(plan, 'planner-skip', skipped.id, skipped.owner_role)
+    assert skipped.status == TaskStatus.COMPLETED
+    assert not list(Path(plan.runtime_layout.output_dir).rglob('*.mp4'))
+    assert next(task for task in plan.execution_tasks if task.id == 'review.outputs').status == TaskStatus.PENDING
+    events = Path(plan.runtime_layout.session_context_root) / 'planner-skip' / 'events.jsonl'
+    commits = [json.loads(line) for line in events.read_text(encoding='utf-8').splitlines()
+               if json.loads(line)['event'] == 'leader.commit']
+    assert commits[-1]['success'] is True
+    assert commits[-1]['task_id'] == skipped.id
+
+
+@pytest.mark.parametrize('failure', ['dependency', 'owner', 'human_review', 'outside_graph'])
+def test_planner_skip_retains_dependency_ownership_and_production_guards(tmp_path, failure):
+    from manimind import production_graph
+    from manimind.task_board import complete_skipped_task
+
+    plan = _demo_plan()
+    plan.runtime_layout = build_runtime_layout(plan.project_id, root=tmp_path)
+    task = next(task for task in plan.execution_tasks if task.id == 'render.seg-1.manim')
+    actor, reason = task.owner_role, 'task_blocked'
+    if failure == 'owner':
+        actor, reason = 'html_worker', 'owner_mismatch'
+    elif failure == 'human_review':
+        task = next(task for task in plan.execution_tasks if task.id == 'review.outputs')
+        actor, reason = 'reviewer', 'owner_mismatch'
+    elif failure == 'outside_graph':
+        production_graph.update(plan, {'status': 'ready', 'action': 'batch'})
+        checkpoint = production_graph.snapshot(plan).config
+        reason = 'production_commands_required'
+    with pytest.raises(RuntimeError, match=f'task_update_failed:{task.id}:{reason}'):
+        complete_skipped_task(plan, 'invalid-skip', task.id, actor)
+    assert task.status == TaskStatus.PENDING
+    if failure == 'outside_graph':
+        assert production_graph.snapshot(plan).config == checkpoint
+
+
 def test_only_unblocked_tasks_are_available() -> None:
     plan = _demo_plan()
     available = {task.id for task in list_available_tasks(plan)}
