@@ -1,44 +1,45 @@
-# 中文数学口播对照表
+# 英文数学口播对照表
 
-转换与独立审核共用。先识别数学结构和当前对象，再选择读法；字母音译沿用本稿有效约定。表中艾克斯、诶、比、西、迪等只是变量读音，不赋予变量额外含义。
+转换与独立审核共用。保留中英文正文，数学表达式统一用英文读法；字母按英语读音，不写汉字音译。以下为结构示例，不是静态替换字典，不授权省略公式、改稿或跳过API审核。
 
 ## 来源与适配范围
 
-- 实际读取：[MathCAT 中文（繁体）SimpleSpeak_Rules.yaml](https://github.com/daisy/MathCAT/blob/main/Rules/Languages/zh/tw/SimpleSpeak_Rules.yaml)，2026-11-28，Git blob `af8eed96947d4bcfda819fb5d4af769da3ea5bbc`。fraction 规则先分母后分子；复合根式和分数使用范围结束提示；power 区分平方、立方和一般次方。以下改写为简体科普口播，示例为项目编写，未复制引擎实现。
-- 方法参照：[Speech Rule Engine](https://github.com/Speech-Rule-Engine/speech-rule-engine)按语义树生成数学读法，提供 Mathspeak / Clearspeak。这里只借鉴结构化处理，不宣称 SRE 的英文规则就是中文规范。
-- MathCAT 的部分中文 intent 映射仍有英文或未启用规则，不能当成覆盖所有符号的权威中文标准。本表的区间、同调、实空间与项目复合式是明确标出的项目语境适配；它们仍需当前数学上下文和独立审核。
+- 原中文表实际参考：[MathCAT 中文（繁体）SimpleSpeak_Rules.yaml](https://github.com/daisy/MathCAT/blob/main/Rules/Languages/zh/tw/SimpleSpeak_Rules.yaml)，2026-11-28，Git blob `af8eed96947d4bcfda819fb5d4af769da3ea5bbc`。仅保留其分式、根式及幂需明确作用域的结构经验；该中文文件不作为英文措辞来源。
+- 方法参照：[Speech Rule Engine](https://github.com/Speech-Rule-Engine/speech-rule-engine)按语义树生成数学读法。这里只借鉴结构化处理，不引入或复制引擎实现，不声称执行了SRE或MathCAT英文规则。
+- 2026-11-29按用户要求改为英文读法。下表英文措辞、实空间、区间和同调等均为ManiMind原创项目适配，替换原中文口播例子是为了避免给中英配音继续发送汉字音译规则。仍需当前数学语境和独立审核。
 
 ## 结构、推荐读法与易错点
 
-| 书面式 / 结构 | 推荐口播 | 核对重点 |
+| 书面式 / 结构 | 推荐英文口播 | 核对重点 |
 | --- | --- | --- |
-| `a/b`、`\frac{a}{b}` | 比分之诶；或诶除以比 | 分母在“分之”前；“除以”保持分子在前。不能颠倒。 |
-| `(a+b)/c` | 诶加比所得的和除以西 | 分子是整个和，不能变成诶加上比除以西。 |
-| `a/(b+c)` | 诶除以比加西所得的和 | 分母是整个和；嵌套分式显式说出内外作用域。 |
-| `a²`、`a³`、`a^n` | 诶的平方、诶的立方、诶的恩次方 | 幂与乘法、上下标不同。复合指数先说清指数范围。 |
-| `sqrt(a+b)`、`\sqrt{a+b}` | 诶加比这个和的平方根 | 根号覆盖整个和；嵌套时可说“根号内……，根号结束”。 |
-| `x_i`、`x₁` | 艾克斯下标艾、艾克斯下标一 | 下标不能读成乘法或幂。 |
-| `x'`、`f'(t)` | 艾克斯撇；函数艾弗在提处的导数 | 仅在上下文确认求导时读“导数”，否则保留撇号身份。 |
-| `sin t`、`cos t` | 提的正弦、提的余弦 | 数学函数按中文名称，不把 sin 当英文专名音译。 |
-| `sin² t` 与 `sin(t²)` | 提的正弦的平方；提的平方的正弦 | 前者函数值平方，后者自变量平方。 |
-| `f^{-1}(x)` | 反函数艾弗在艾克斯处的值 | 仅在反函数语境成立；否则确认是倒数还是其他记号。 |
-| `a≥b`、`a≤b`、`a≠b` | 诶大于等于比、诶小于等于比、诶不等于比 | 关系方向、等号和否定不能遗漏。 |
-| `a∈A`、`A⊆B`、`A∪B`、`A∩B` | 诶属于集合诶；集合诶包含于集合比；两集合的并；两集合的交 | 大小写对象同音时按原文对象名称消歧，不凭空补定义。 |
-| `sum_{i=1}^n a_i`、`\sum_{i=1}^{n}a_i` | 对诶下标艾，从艾等于一到恩求和 | 起点、终点、求和变量和求和项都保留。 |
-| `\int_a^b f(x) dx` | 从诶到比，对艾弗艾克斯关于艾克斯积分 | 上下限与积分变量不能混淆；复杂项明确作用域。 |
-| `3×3`、`3.14`、`15%`、`−2` | 三乘三、三点一四、百分之十五、负二 | 网格尺寸、数值和负号按语境；连字符不自动是负号。 |
+| `a/b`、`\frac{a}{b}` | a divided by b | 分子在前、分母在后，不能颠倒。 |
+| `(a+b)/c` | the sum of a and b divided by c | 整个和为分子，不能读成a plus b divided by c。 |
+| `a/(b+c)` | a divided by the sum of b and c | 整个和为分母，嵌套分式明确内外范围。 |
+| `a²`、`a³`、`a^n` | a squared; a cubed; a to the power of n | 区分幂与乘法、上下标，复合指数明确范围。 |
+| `sqrt(a+b)`、`\sqrt{a+b}` | the square root of the sum of a and b | 根号覆盖整个和。 |
+| `x_i`、`x₁` | x sub i; x sub one | 下标不读成乘法或幂，不残留下标字形。 |
+| `x'`、`f'(t)` | x prime; the derivative of f at t | 仅在求导语境成立时用derivative，否则保留prime身份。 |
+| `sin t`、`cos t` | sine of t; cosine of t | 按英文数学函数读，不使用汉字音译。 |
+| `sin² t` 与 `sin(t²)` | the square of sine of t; sine of the square of t | 前者函数值平方，后者自变量平方；上下文可能有歧义时明确说the square of t。 |
+| `f^{-1}(x)` | the inverse of f evaluated at x | 仅在反函数语境成立；否则核对是否为倒数或其他记号。 |
+| `a≥b`、`a≤b`、`a≠b` | a is greater than or equal to b; a is less than or equal to b; a is not equal to b | 保留比较方向、等号与否定。 |
+| `a∈A`、`A⊆B`、`A∪B`、`A∩B` | a is an element of capital A; capital A is a subset of capital B; capital A union capital B; capital A intersection capital B | 大小写对象需要消歧，不补定义。 |
+| `sum_{i=1}^n a_i`、`\sum_{i=1}^{n}a_i` | the sum of a sub i for i from one to n | 保留求和变量、项和上下限。 |
+| `\int_a^b f(x) dx` | the integral from a to b of f of x with respect to x | 保留上下限与积分变量，复杂项明确范围。 |
+| `3×3`、`3.14`、`15%`、`−2` | three times three; three point one four; fifteen percent; negative two | 数值按语境，连字符不自动是负号。普通正文数字可原样保留。 |
 
 ## 本项目语境适配
 
-| 书面式 | 推荐口播 | 适用条件 |
+| 书面式 | 推荐英文口播 | 适用条件 |
 | --- | --- | --- |
-| `R⁹`、`\mathbb{R}^9` | 九维实数空间 | 当前对象是实向量空间，不把它读成阿尔的九次方。 |
-| `(b,d)` / `[b,d)` | 从比到迪，两端都不包含 / 从比到迪，包含左端而不包含右端 | 当前对象已确认为区间；若是坐标对，应读两个坐标。区间外已有“区间”二字时不再重复名称。 |
-| `H_1`、`H1` | 一维同调；需要保留记号时读艾尺下标一 | 仅在当前原稿已定义为同调时使用语义读法。 |
-| `β₁` 与 `Betti-2` | 贝塔下标一；贝蒂二 | 贝塔符号与 Betti 名称不同，命名连字符不读负号。 |
-| `N−(d−1)τ` | 恩减去迪减一所得的差与陶的乘积 | 最外层是减法，不能读成恩减迪再减陶。 |
-| `x(t+(d−1)τ)` | 艾克斯在提加上迪减一所得的差与陶的乘积这一时刻的值 | 完整自变量与函数值保留，不能只读“采样值”。 |
-| `d≥2m+1` | 迪大于等于二乘艾姆再加一 | 若原稿已定义各量，可用相同对象名称，仍保留比较与加一。 |
-| `τ=6T/d` | 陶等于六乘大写提，再除以迪 | 原文若已定义 T 是周期，可读“六倍周期除以嵌入维数”；未定义不推断。 |
+| `R⁹`、`\mathbb{R}^9` | nine dimensional real space | 当前对象为实向量空间，保留数域及维数。 |
+| `(b,d)` / `[b,d)` | from b to d, excluding both endpoints / from b to d, including b and excluding d | 已确认为区间；若为坐标对，应读坐标。不重复区间外已出现的名称。 |
+| `H_1`、`H1` | first homology; H sub one | 只有原稿已定义为同调时才使用语义读法，否则保留符号身份。 |
+| `β₁` 与 `Betti-2` | beta sub one; Betti two | beta符号与Betti名称不同，命名连字符不读负号。 |
+| `N−(d−1)τ` | N minus the product of the quantity d minus one and tau | 最外层为减法，乘积整体是被减去的对象。 |
+| `N≥(d−1)τ` | N is greater than or equal to the product of the quantity d minus one and tau | 保留整个右侧乘积及比较方向。 |
+| `x(t+(d−1)τ)` | x evaluated at t plus the product of the quantity d minus one and tau | 保留函数和完整自变量，不能只说采样值。 |
+| `d≥2m+1` | d is greater than or equal to two times m plus one | 保留加一和比较方向。 |
+| `τ=6T/d` | tau equals six times capital T divided by d | 与小写t区分；未定义时不推断T是周期。 |
 
-同一公式内部出现 `t/T`、`x/X` 等同音变量时，用“大写/小写”或已经定义的对象名称区分，不能把不同变量读成同一个对象。遇到未覆盖的式子，按相同结构原则逐层分析并给独立审核核对；本表不授权省略公式、改稿或跳过 API。
+同一公式有t/T或x/X时用lowercase/capital或原稿已定义的对象名称区分。普通英文、专名及模型名保留英文，必要缩写可写作G R U等字母拼读，不译成中文音译或重复展开定义。

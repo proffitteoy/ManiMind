@@ -395,7 +395,7 @@ def check_complete_take(path: Path, spoken: str, *, transcript: dict | None = No
             level = loudness.result()
     words=transcript['words']
     def key(text):
-        return ''.join(c for c in unicodedata.normalize('NFKC',text) if c.isalnum())
+        return ''.join(c for c in unicodedata.normalize('NFKC',text).casefold() if c.isalnum())
     actual='';anchors=[]
     for word in words:
         normalized=key(word['text']);actual+=normalized;anchors.extend([word]*len(normalized))
@@ -441,7 +441,7 @@ def check_complete_take(path: Path, spoken: str, *, transcript: dict | None = No
                 finding('fragmented_formula_speech',first,last,reading=reading)
     ranges=[];first=0
     for index,word in enumerate(words):
-        boundary=index==len(words)-1 or words[index+1]['start_seconds']-word['end_seconds']>=.12 or bool(re.search(r'[。！？!?]$',word['text']))
+        boundary=index==len(words)-1 or words[index+1]['start_seconds']-word['end_seconds']>=.12 or bool(re.search(r'[。！？.!?]$',word['text']))
         if boundary:
             a,b=words[first]['start_seconds'],word['end_seconds']
             if b-a>=1.5:

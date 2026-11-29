@@ -2,7 +2,7 @@
 
 2026-11-28 后续：视频写作由[原始案例与研究依据](skills/mathematician-humanizer/references/video-explanation-research.md)支持，规划/写稿/编辑/返修/正文审核实际读取全文；资料中的原视频定位、官网文本案例和课堂研究分别标明范围。未以自编示例或工程测试替代写作效果验收。[调研说明](../docs/字幕与视频写作调研-2026-11-28.md)。
 
-2026-11-28：口播转换与独立审核同时加载 [数学读法对照表](skills/speech-production/references/mathematical-readings.md)正文，记录 MathCAT 中文 SimpleSpeak 的实际 blob 与项目适配，内容参与指令指纹。HTML 分镜与 worker 额外获得原母版的类组件 CSS；Humanizer 的视频专用说明与 planning/review 同步约束科普内容取舍。详情见[成片质量改进](../docs/成片质量改进-2026-11-28.md)。
+2026-11-28：口播转换与独立审核同时加载 [数学读法对照表](skills/speech-production/references/mathematical-readings.md)正文，保留 MathCAT 中文 SimpleSpeak 的历史来源，2026-11-29按用户要求改为原创英文数学读法；中英文正文保留，内容参与指令指纹。HTML 分镜与 worker 额外获得原母版的类组件 CSS；Humanizer 的视频专用说明与 planning/review 同步约束科普内容取舍。详情见[成片质量改进](../docs/成片质量改进-2026-11-28.md)。
 
 `resources/` 存放项目原创流程说明和第三方精选资产，不再使用独立 `vendor/` 根目录。许可与来源分别见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 和各资源的来源记录。
 

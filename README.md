@@ -14,8 +14,9 @@ build HTML / Manim / SVG shots, and assemble captions and a review video.
 You review the script, listen to the recording, check sample shots and batches,
 and approve the final video before delivery.
 
-**Early-stage software.** The current workflow focuses on Chinese narration and
-local Windows production. Offline CI runs on Windows and Linux; complete media
+**Early-stage software.** Narration supports Chinese, English and mixed text,
+with mathematical notation read in English. Production currently targets local
+Windows workflows. Offline CI runs on Windows and Linux; complete media
 production on other platforms has not been validated. Model access, speech and
 rendering tools require configuration.
 

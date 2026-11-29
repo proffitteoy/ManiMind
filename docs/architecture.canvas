@@ -139,7 +139,7 @@
       "y": -340,
       "width": 340,
       "height": 540,
-      "text": "# workflow / ingest / stages\n\nworkflow：CLI/API/终端唯一 manifest 构建\ningest：摄取 / 提取缓存 / 分块及原文窗口\nstages/summarize：研究扫描 / 归并 / Humanizer\nstages/plan：讲稿 / 双审 / 迁移稿复核 / 原稿保护\nstages/audio：口播双审 → 整轨录音 → 实测分析\nstages/storyboard：独立镜头 / HTML方案与验证\ncontrol.commit_storyboard：路由与直接依赖失效\nstages/dispatch：字幕/画面组合 / 路由 / 有序提交\n局部返工保留其他镜头，失败前先保存成功证据\nstages/review：逐镜 / 汇总 / 输入复核 / 草案\nstages/package：正式交付 timing/provider 与 producer\n显式 call_role → role_executor 唯一执行核心\n生产/独立各一个受控scope，保留各自校验与trace\ncontract_store：raw schema 后规范化，再内容验证\nexecutor 仅为兼容导出，run_to_review=advance\n旧 StageRunner 仅在 tests/legacy_stage_harness.py，正式 Graph 直接调阶段业务\n调用字典/Future 退出释放，不新增持久状态",
+      "text": "# workflow / ingest / stages\n\nworkflow：CLI/API/终端唯一 manifest 构建\ningest：摄取 / 提取缓存 / 分块及原文窗口\nstages/summarize：研究扫描 / 归并 / Humanizer\nstages/plan：讲稿 / 双审 / 迁移稿复核 / 原稿保护\nstages/audio：中英口播双审 / 数学英文读法 → 整轨录音 → 实测分析\nASR逐段自动识别语言 / 英文大小写归一\nstages/storyboard：独立镜头 / HTML方案与验证\ncontrol.commit_storyboard：路由与直接依赖失效\nstages/dispatch：字幕/画面组合 / 路由 / 有序提交\n局部返工保留其他镜头，失败前先保存成功证据\nstages/review：逐镜 / 汇总 / 输入复核 / 草案\nstages/package：正式交付 timing/provider 与 producer\n显式 call_role → role_executor 唯一执行核心\n生产/独立各一个受控scope，保留各自校验与trace\ncontract_store：raw schema 后规范化，再内容验证\nexecutor 仅为兼容导出，run_to_review=advance\n旧 StageRunner 仅在 tests/legacy_stage_harness.py，正式 Graph 直接调阶段业务\n调用字典/Future 退出释放，不新增持久状态",
       "color": "4"
     },
     {

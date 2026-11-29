@@ -17,7 +17,7 @@ from ..runtime_store import log_progress
 
 
 def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=None) -> list[dict]:
-    """API part: convert notation to Chinese speech, then independently audit it."""
+    """Preserve bilingual prose, convert notation to English speech, then audit it."""
     from ..execution_control import request_task, digest
     from ..runtime_store import _write_json
     import unicodedata
@@ -42,7 +42,7 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
         offset+=len(row['narration'])
         if index+1<len(outline):boundaries.append(offset)
     span_keys={(s['start_char'],s['end_char'],s['written']) for s in source_spans}
-    policy_sha = digest([3,instruction,review_instruction,reading_feedback,boundaries,source_spans])
+    policy_sha = digest([4,instruction,review_instruction,reading_feedback,boundaries,source_spans])
     path = Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
     from ..production_assets import spoken_record
     cached=spoken_record(plan,include_pending=True)
@@ -80,6 +80,9 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
                     'written':item['written'],'expected_spoken':terms[item['written']],
                     'received_spoken':item['spoken']},ensure_ascii=False))
             terms[item['written']]=item['spoken']
+            if (re.search(r'[\u3400-\u9fff]',item['spoken'])
+                    or not re.search(r'[A-Za-z]',unicodedata.normalize('NFKC',item['spoken']))):
+                raise ValueError('spoken_reading_english_required:'+item['written'])
             parts.extend([source[cursor:start],item['spoken']]);cursor=end
         parts.append(source[cursor:])
         spoken=''.join(parts)
@@ -87,10 +90,15 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
             raise ValueError('spoken_reading_reconstruction_mismatch:'+json.dumps({
                 'expected_full_spoken_text':spoken,'received_full_spoken_text':value.get('full_spoken_text')},ensure_ascii=False))
         normalized=unicodedata.normalize('NFKC',spoken)
-        if re.search(r'[A-Za-z0-9\\$^_%\u0370-\u03ff]',normalized) or any(unicodedata.category(c)=='Sm' for c in normalized):
+        # English prose and ordinary digits are valid TTS input. Check original
+        # glyphs too: NFKC would hide unconverted mathematical letters/subscripts.
+        if (re.search(r'[\\$^_%*/\u0370-\u03ff]',normalized)
+                or re.search(r'[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉\U0001d400-\U0001d7ff]',spoken)
+                or any(unicodedata.category(c)=='Sm' for c in normalized)):
             raise ValueError('spoken_reading_unconverted_notation:'+json.dumps({
-                'remaining_characters':sorted({c for c in normalized if c.isascii() and (c.isalpha() or c.isdigit())
-                    or c in '\\$^_%' or '\u0370'<=c<='\u03ff' or unicodedata.category(c)=='Sm'})},ensure_ascii=False))
+                'remaining_characters':sorted({c for c in spoken if c in '\\$^_%*/⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉'
+                    or '\u0370'<=c<='\u03ff' or '\U0001d400'<=c<='\U0001d7ff'
+                    or unicodedata.category(c)=='Sm'})},ensure_ascii=False))
         return value
     schema={'type':'object','required':['source_sha256','replacements','full_spoken_text'],
         'properties':{'source_sha256':{'type':'string'},'replacements':{'type':'array'},'full_spoken_text':{'type':'string'}}}
@@ -126,7 +134,7 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
                 dependencies['repair_from']=digest([candidate,audit,previous_requests])
                 recipe+=':repair'
             log_progress(session_id,'spoken-reading','口播审核退回：按具体意见定向修复并重新独立审核'
-                          if candidate is not None else '口播转换 part：数学书面式与英文转中文读法')
+                          if candidate is not None else '口播转换 part：保留中英文，数学书面式转英文读法')
             with request_task(plan,session_id,task_id='audio.spoken-reading',stage='plan',profile='script',target='audio',
                     recipe=recipe,dependencies=dependencies):
                 candidate,meta=generate_json_for_role(cfg=cfg,role_id='coordinator',instructions=instruction,
@@ -218,7 +226,7 @@ def synthesize_and_build_timing(
     output = Path(plan.runtime_layout.output_dir)/'audio/complete'/f'{digest([text,provider,revision])}.wav'
     output.parent.mkdir(parents=True, exist_ok=True)
     job = TTSJob(project_id=plan.project_id, script_text=text, output_path=str(output),
-        voice='default', language='zh', complete_narration=True,
+        voice='default', language='auto', complete_narration=True,
         generation_revision=int(revision[:8],16),
         instructions=(NARRATION_PROFILE['delivery']+'\n'+ '\n'.join(
             item['reason'] for item in active_feedback(plan) if item['checkpoint']=='audio'))[:2000])
