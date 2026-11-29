@@ -2,63 +2,46 @@
 
 import { ReviewActions } from '../review/review-actions';
 import { useEffect, useRef, useState } from 'react';
-import { Activity, CheckCircle2, Clock3, Play, Square, Zap } from 'lucide-react';
+import { useSearchParams } from 'next/navigation';
+import { Activity, CheckCircle2, Clock3, Zap } from 'lucide-react';
+import { API_BASE_URL, fetchLiveJson, liveSelection, projectApiPath } from '@/lib/live-api';
+import { PRODUCTION_STAGES, selectEvents, STAGE_LABELS, type ApiEvent, type ApiExecutionTask,
+  type EventsResponse, type Production } from '@/lib/live-transform';
 
-const API_BASE = process.env.NEXT_PUBLIC_MANIMIND_API_BASE_URL || 'http://127.0.0.1:8000';
-const PROJECT_ID = process.env.NEXT_PUBLIC_MANIMIND_PROJECT_ID || 'max-function-review-demo';
-
-const STAGES = [
-  { key: 'research', label: '资料研究' },
-  { key: 'script', label: '讲稿审核' },
-  { key: 'audio', label: '完整试听' },
-  { key: 'storyboard', label: '分镜样片' },
-  { key: 'render', label: '分批渲染' },
-  { key: 'final', label: '最终审核' },
-  { key: 'delivery', label: '打包交付' },
-];
-
-type EventItem = {
-  event_type: string;
-  role_id?: string;
-  stage?: string;
-  timestamp?: string;
-  [key: string]: any;
-};
+const STAGES = PRODUCTION_STAGES.filter(stage => stage !== 'done');
 
 export default function ExecutionPage() {
-  const [running, setRunning] = useState(false);
+  const searchParams = useSearchParams();
+  const { projectId, sessionId } = liveSelection(Object.fromEntries(searchParams.entries()));
+  const base = `${API_BASE_URL}${projectApiPath(projectId)}`;
   const [currentStage, setCurrentStage] = useState('prestart');
-  const [events, setEvents] = useState<EventItem[]>([]);
-  const [tasks, setTasks] = useState<any[]>([]);
+  const [events, setEvents] = useState<ApiEvent[]>([]);
+  const [tasks, setTasks] = useState<ApiExecutionTask[]>([]);
   const [error, setError] = useState('');
-  const intervalRef = useRef<NodeJS.Timeout | null>(null);
   const eventsEndRef = useRef<HTMLDivElement>(null);
 
-  async function pollStatus() {
-    try {
-      const res = await fetch(`${API_BASE}/api/projects/${PROJECT_ID}/production`);
-      if (res.ok) {
-        const data = await res.json();
-        setCurrentStage(data.phase || 'prestart');
-        setTasks(data.task_results || []);
-      }
-      const evRes = await fetch(
-        `${API_BASE}/api/projects/${PROJECT_ID}/events?limit=50`
-      );
-      if (evRes.ok) {
-        const evData = await evRes.json();
-        setEvents(evData.events || []);
-      }
-    } catch {}
-  }
-
   useEffect(() => {
-    pollStatus();
-    intervalRef.current = setInterval(pollStatus, 3000);
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, []);
+    let active = true;
+    async function pollStatus() {
+      try {
+        const [production, eventResponse] = await Promise.all([
+          fetchLiveJson<Production>(`${base}/production`),
+          fetchLiveJson<EventsResponse>(`${base}/events?${new URLSearchParams({ session_id: sessionId, limit: '50' })}`)
+        ]);
+        if (!active) return;
+        setCurrentStage(production.status === 'complete' ? 'done' : production.phase);
+        setTasks(production.task_results ?? []);
+        setEvents(selectEvents(eventResponse));
+        setError('');
+      } catch (error) {
+        if (active) setError(error instanceof Error ? error.message : String(error));
+      }
+    }
+    setCurrentStage('prestart'); setTasks([]); setEvents([]);
+    void pollStatus();
+    const timer = setInterval(pollStatus, 3000);
+    return () => { active = false; clearInterval(timer); };
+  }, [base, sessionId]);
 
   useEffect(() => {
     eventsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -66,9 +49,9 @@ export default function ExecutionPage() {
 
   const completed = tasks.filter((t) => t.status === 'completed').length;
   const total = tasks.length || 1;
-  const progress = Math.round((completed / total) * 100);
+  const progress = currentStage === 'done' ? 100 : Math.round((completed / total) * 100);
 
-  const stageIdx = STAGES.findIndex((s) => s.key === currentStage);
+  const stageIdx = currentStage === 'done' ? STAGES.length : STAGES.indexOf(currentStage);
 
   return (
     <div className="space-y-8">
@@ -81,9 +64,9 @@ export default function ExecutionPage() {
       </div>
 
 
-      <ReviewActions apiBaseUrl={API_BASE} projectId={PROJECT_ID} sessionId='web-production' />
+      <ReviewActions key={`${projectId}:${sessionId}`} apiBaseUrl={API_BASE_URL} projectId={projectId} sessionId={sessionId} />
       {error && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+        <div role='alert' className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
           {error}
         </div>
       )}
@@ -102,7 +85,7 @@ export default function ExecutionPage() {
 
         <div className="mt-6 flex items-center gap-1">
           {STAGES.map((stage, idx) => (
-            <div key={stage.key} className="flex flex-1 flex-col items-center">
+            <div key={stage} className="flex flex-1 flex-col items-center">
               <div
                 className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold ${
                   idx < stageIdx
@@ -120,7 +103,7 @@ export default function ExecutionPage() {
                   <Clock3 className="h-3.5 w-3.5" />
                 )}
               </div>
-              <span className="mt-1.5 text-[10px] text-slate-400">{stage.label}</span>
+              <span className="mt-1.5 text-[10px] text-slate-400">{STAGE_LABELS[stage]}</span>
             </div>
           ))}
         </div>
@@ -157,7 +140,7 @@ export default function ExecutionPage() {
             {events.slice(-20).map((ev, idx) => (
               <div key={idx} className="flex items-start gap-2 text-xs">
                 <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 font-mono text-slate-400">
-                  {ev.event_type}
+                  {ev.event}
                 </span>
                 {ev.role_id && <span className="text-indigo-300">{ev.role_id}</span>}
                 {ev.stage && <span className="text-slate-500">@{ev.stage}</span>}

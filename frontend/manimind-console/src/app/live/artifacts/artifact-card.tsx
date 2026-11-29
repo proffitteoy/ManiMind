@@ -2,15 +2,8 @@
 
 import { useState } from 'react';
 import { Expand, FileCode, Film, Image, X } from 'lucide-react';
-
-type ArtifactItem = {
-  task_id: string;
-  worker_role: string;
-  segment_id: string;
-  summary: string;
-  artifact_files: string[];
-  metadata: { title?: string; worker?: string };
-};
+import { outputUrl } from '@/lib/live-api';
+import type { RenderEvidence } from '@/lib/live-transform';
 
 const WORKER_COLORS: Record<string, string> = {
   html_worker: 'bg-blue-600/20 text-blue-300',
@@ -27,19 +20,13 @@ function getFileType(filename: string): 'html' | 'video' | 'svg' | 'audio' | 'ot
   return 'other';
 }
 
-function getPreviewUrl(file: string, projectId: string): string {
-  const match = file.match(new RegExp(`outputs[/\\\\]${projectId}[/\\\\](.+)`));
-  if (match) return `/outputs/${projectId}/${match[1].replace(/\\/g, '/')}`;
-  return `/outputs/${file.replace(/\\/g, '/')}`;
-}
-
-export function ArtifactCard({ item, projectId }: { item: ArtifactItem; projectId: string }) {
+export function ArtifactCard({ item, projectId }: { item: RenderEvidence; projectId: string }) {
   const [preview, setPreview] = useState<string | null>(null);
   const [previewType, setPreviewType] = useState<'html' | 'video' | 'svg' | 'audio' | 'other'>('other');
 
   function openPreview(file: string) {
     setPreviewType(getFileType(file));
-    setPreview(getPreviewUrl(file, projectId));
+    setPreview(outputUrl(file, projectId));
   }
 
   return (
@@ -66,6 +53,7 @@ export function ArtifactCard({ item, projectId }: { item: ArtifactItem; projectI
             return (
               <button
                 key={f}
+                disabled={!outputUrl(f, projectId)}
                 onClick={() => openPreview(f)}
                 className="flex w-full items-center gap-2 rounded-xl bg-white/5 px-3 py-2 text-left transition hover:bg-white/10"
               >

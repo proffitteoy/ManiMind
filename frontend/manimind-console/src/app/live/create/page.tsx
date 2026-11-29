@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { FileText, PlusCircle, Upload, X } from 'lucide-react';
+import { API_BASE_URL, fetchLiveJson, projectApiPath } from '@/lib/live-api';
 
 const DOC_ROLES = [
   { value: 'raw_material', label: '原始资料' },
@@ -19,8 +20,6 @@ type DocEntry = {
   title: string;
   consumer_roles: string;
 };
-
-const API_BASE = process.env.NEXT_PUBLIC_MANIMIND_API_BASE_URL || 'http://127.0.0.1:8000';
 
 export default function CreateProjectPage() {
   const [projectId, setProjectId] = useState('');
@@ -60,25 +59,24 @@ export default function CreateProjectPage() {
         formData.append('role', doc.role);
         formData.append('title', doc.title || doc.file.name);
         formData.append('consumer_roles', doc.consumer_roles);
-        const upload = await fetch(`${API_BASE}/api/projects/${projectId}/inputs/upload`, {
+        const upload = await fetch(`${API_BASE_URL}${projectApiPath(projectId.trim())}/inputs/upload`, {
           method: 'POST',
           body: formData,
         });
         if (!upload.ok) throw new Error(`上传失败：${doc.file.name}`);
       }
 
-      const res = await fetch(`${API_BASE}/api/projects/create`, {
+      const data = await fetchLiveJson(`${API_BASE_URL}/api/projects/create`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          project_id: projectId,
+          project_id: projectId.trim(),
           title,
           audience,
           style_refs: styleRefs,
           segments: [],
         }),
       });
-      const data = await res.json();
       setResult(data);
     } catch (err: any) {
       setResult({ error: err.message });

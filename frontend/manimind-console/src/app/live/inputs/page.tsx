@@ -1,7 +1,10 @@
 import { FileText, Tag, Users } from 'lucide-react';
+import { fetchLiveJson, liveSelection, projectApiPath, SERVER_API_BASE_URL, type LiveSearchParams } from '@/lib/live-api';
 
-const API_BASE = process.env.MANIMIND_API_BASE_URL || 'http://127.0.0.1:8000';
-const PROJECT_ID = process.env.NEXT_PUBLIC_MANIMIND_PROJECT_ID || 'max-function-review-demo';
+type InputsResponse = {
+  documents: { path: string; role: string; title?: string; consumer_roles?: string[]; notes?: string }[];
+  files_on_disk: string[];
+};
 
 const DOC_ROLE_LABELS: Record<string, string> = {
   raw_material: '原始资料',
@@ -11,22 +14,12 @@ const DOC_ROLE_LABELS: Record<string, string> = {
   style_example: '风格示例',
 };
 
-async function fetchInputs() {
-  try {
-    const res = await fetch(`${API_BASE}/api/projects/${PROJECT_ID}/inputs`, {
-      cache: 'no-store',
-    });
-    if (!res.ok) return { documents: [], files_on_disk: [] };
-    return await res.json();
-  } catch {
-    return { documents: [], files_on_disk: [] };
-  }
-}
-
-export default async function InputsPage() {
-  const data = await fetchInputs();
-  const documents = data.documents || [];
-  const filesOnDisk = data.files_on_disk || [];
+export default async function InputsPage({ searchParams }: { searchParams: Promise<LiveSearchParams> }) {
+  const { projectId } = liveSelection(await searchParams);
+  const data = await fetchLiveJson<InputsResponse>(
+    `${SERVER_API_BASE_URL}${projectApiPath(projectId)}/inputs`).catch(() => null);
+  const documents = data?.documents ?? [];
+  const filesOnDisk = data?.files_on_disk ?? [];
 
   return (
     <div className="space-y-8">
@@ -47,7 +40,7 @@ export default async function InputsPage() {
         </div>
       ) : (
         <div className="space-y-4">
-          {documents.map((doc: any, idx: number) => (
+          {documents.map((doc, idx) => (
             <div
               key={idx}
               className="rounded-2xl border border-white/10 bg-white/5 p-5 backdrop-blur"

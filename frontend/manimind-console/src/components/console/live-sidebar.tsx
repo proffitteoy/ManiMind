@@ -1,9 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { useEffect, useState } from 'react';
+import { usePathname, useSearchParams } from 'next/navigation';
 
 import { cn } from '@/lib/utils';
+import { API_BASE_URL, fetchLiveJson, liveHref, liveSelection, projectApiPath } from '@/lib/live-api';
+import { runtimeState, STAGE_LABELS, type RuntimeResponse } from '@/lib/live-transform';
 import {
   Activity,
   CheckCircle2,
@@ -45,24 +48,43 @@ export type SidebarData = {
   inProgress: number;
   pending: number;
   blocked: number;
+  status: string;
 };
 
-const STAGE_CN: Record<string, string> = {
-  prestart: '预启动',
-  ingest: '素材导入',
-  summarize: '内容摘要',
-  plan: '计划生成',
-  dispatch: '任务分发',
-  review: '审核关卡',
-  post_produce: '后期制作',
-  package: '打包交付',
-  done: '已完成',
-  blocked: '已阻塞',
-  unknown: '未知'
-};
-
-export function LiveSidebar({ data }: { data: SidebarData }) {
+export function LiveSidebar() {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const { projectId, sessionId } = liveSelection(Object.fromEntries(searchParams.entries()));
+  const empty: SidebarData = { projectTitle: projectId, currentStage: 'unknown', status: '读取中',
+    completed: 0, inProgress: 0, pending: 0, blocked: 0 };
+  const [data, setData] = useState<SidebarData>(empty);
+
+  useEffect(() => {
+    let active = true;
+    async function refresh() {
+      try {
+        const runtime = await fetchLiveJson<RuntimeResponse>(`${API_BASE_URL}${projectApiPath(projectId)}/runtime`);
+        const tasks = runtime.execution_tasks?.execution_tasks ?? [];
+        if (active) setData({
+          projectTitle: runtime.project_plan?.plan?.title ?? projectId,
+          currentStage: runtimeState(runtime)?.current_stage ?? 'unknown',
+          status: runtime.production?.status ?? '已连接',
+          completed: tasks.filter(task => task.status === 'completed').length,
+          inProgress: tasks.filter(task => task.status === 'in_progress').length,
+          pending: tasks.filter(task => task.status === 'pending').length,
+          blocked: tasks.filter(task => task.blocked_reason).length
+        });
+      } catch {
+        if (active) setData({ projectTitle: projectId, currentStage: 'unknown', status: '连接失败',
+          completed: 0, inProgress: 0, pending: 0, blocked: 0 });
+      }
+    }
+    setData({ projectTitle: projectId, currentStage: 'unknown', status: '读取中',
+      completed: 0, inProgress: 0, pending: 0, blocked: 0 });
+    void refresh();
+    const timer = setInterval(refresh, 3000);
+    return () => { active = false; clearInterval(timer); };
+  }, [projectId]);
 
   function isActive(href: string) {
     if (href === '/live') return pathname === '/live';
@@ -89,7 +111,7 @@ export function LiveSidebar({ data }: { data: SidebarData }) {
             return (
               <Link
                 key={item.href}
-                href={item.href}
+                href={liveHref(item.href, projectId, sessionId)}
                 className={cn(
                   'flex w-full items-center gap-3 rounded-[20px] px-4 py-3 text-left text-sm font-medium transition',
                   active
@@ -110,7 +132,7 @@ export function LiveSidebar({ data }: { data: SidebarData }) {
             <span className='text-xs font-semibold tracking-wide text-slate-400'>当前阶段</span>
           </div>
           <div className='mt-2 text-lg font-semibold text-white'>
-            {STAGE_CN[data.currentStage] ?? data.currentStage}
+            {STAGE_LABELS[data.currentStage] ?? data.currentStage}
           </div>
         </div>
 
@@ -133,7 +155,8 @@ export function LiveSidebar({ data }: { data: SidebarData }) {
           <div className='mt-3 text-base font-semibold text-white'>{data.projectTitle}</div>
           <div className='mt-2 inline-flex items-center gap-2 text-sm text-emerald-300'>
             <span className='h-2.5 w-2.5 rounded-full bg-emerald-400' />
-            {data.currentStage === 'done' ? '已完成' : '运行中'}
+            {({ complete: '已完成', waiting_for_human: '等待人工审核', ready: '待继续', running: '运行中',
+              blocked: '已阻塞', failed: '执行失败', cancelled: '已取消' } as Record<string, string>)[data.status] ?? data.status}
           </div>
         </div>
       </div>

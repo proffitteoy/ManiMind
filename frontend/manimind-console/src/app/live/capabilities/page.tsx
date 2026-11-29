@@ -1,6 +1,5 @@
 import { CheckCircle2, Puzzle, XCircle } from 'lucide-react';
-
-const API_BASE = process.env.MANIMIND_API_BASE_URL || 'http://127.0.0.1:8000';
+import { fetchLiveJson, SERVER_API_BASE_URL } from '@/lib/live-api';
 
 type Capability = {
   name: string;
@@ -12,18 +11,9 @@ type Capability = {
   available: boolean;
 };
 
-async function fetchCapabilities(): Promise<{ capabilities: Capability[]; total: number; available: number }> {
-  try {
-    const res = await fetch(`${API_BASE}/api/capabilities`, { cache: 'no-store' });
-    if (!res.ok) return { capabilities: [], total: 0, available: 0 };
-    return await res.json();
-  } catch {
-    return { capabilities: [], total: 0, available: 0 };
-  }
-}
-
 export default async function CapabilitiesPage() {
-  const data = await fetchCapabilities();
+  const data = await fetchLiveJson<{ capabilities: Capability[]; total: number; available: number }>(
+    `${SERVER_API_BASE_URL}/api/capabilities`).catch(() => ({ capabilities: [], total: 0, available: 0 }));
   const { capabilities, total, available } = data;
 
   return (
