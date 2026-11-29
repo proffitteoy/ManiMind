@@ -33,7 +33,7 @@
       "x": -360,
       "y": -420,
       "width": 960,
-      "height": 2310,
+      "height": 2380,
       "label": "编排核心"
     },
     {
@@ -168,8 +168,8 @@
       "x": 160,
       "y": 1080,
       "width": 340,
-      "height": 430,
-      "text": "# runtime_store.py + artifact_store.py\n\nartifact_store：角色所有权 / 项目产物 / 原子JSON\n共享研究与规划视图：实测时长 / 独立镜头完整性\nreview_evidence读取研究不再导入executor\nruntime_store：会话事件、进度日志、长短期上下文\n并发上下文包/trace独立文件；指针/事件/汇总写锁\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results\n新派发绑定dispatch与两个共享owner，旧绑定保留\n新final绑定review阶段与review_evidence\n逐镜缓存owner字节不变，原缓存继续校验复用\n原清单仍匹配的旧槽位可解析；新预检另建槽位\n媒体命中后仍核对SHA与QA，未知发送仍阻断",
+      "height": 500,
+      "text": "# runtime_store / artifact_store / trace_store\n\nartifact_store：角色所有权 / 项目产物 / 原子JSON\n共享研究与规划视图：实测时长 / 独立镜头完整性\nreview_evidence读取研究不再导入executor\nruntime_store：会话事件、进度日志、长短期上下文\n文本trace：LLMTrace.for_text_role共用原字段构造\n生产与独立角色保留各自ID、校验和失败策略\n并发上下文包/trace独立文件；指针/事件/汇总写锁\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results\n新派发绑定dispatch与两个共享owner，旧绑定保留\n新final绑定review阶段与review_evidence\n八类文本work增加trace_store实现绑定\n逐镜缓存owner字节不变，原缓存继续校验复用\n原清单仍匹配的旧槽位可解析；新预检另建槽位\n媒体命中后仍核对SHA与QA，未知发送仍阻断",
       "color": "1"
     },
     {
@@ -234,7 +234,7 @@
       "id": "node-production-quality",
       "type": "text",
       "x": -300,
-      "y": 1570,
+      "y": 1640,
       "width": 800,
       "height": 240,
       "color": "3",
