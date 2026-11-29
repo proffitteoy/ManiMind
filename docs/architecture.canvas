@@ -139,7 +139,7 @@
       "y": -340,
       "width": 340,
       "height": 540,
-      "text": "# workflow / executor / stages\n\nworkflow：manifest唯一解析与计划构建\ningest：提取缓存 / 公式术语 / 分块与原文窗口\nfacts预检：source_chunks + research_merge_count\nCLI/API/两个终端共用ProjectPlan\nstages/summarize：扫描 / 归并 / Humanizer补读返修\nexecutor.run_script_stage：讲稿与独立双审\nstages/audio：口播双审 → 整稿录音 → 实测分析\nPlanRunner：组合唯一实现，保留旧模式与返回\nstages/storyboard：主镜头/HTML规划与验证\ncontrol：保存分镜、同步路由、按差异失效\nstages/dispatch：锁定方案 / 路由跳过 / 并发媒体\n按任务顺序保存成功与失败证据，再报告失败\n局部返工保留其他任务与物理镜头\ncall_role显式传入，业务不反向取得总控helper\n调用内字典交接，不新增持久状态\n原文分块 / 同层归并：有界并发、原序汇总\n先保存完整WAV，再分析与完整试听\nASR/全轨响度重叠；局部响度有界并发\n独立镜头与样片 → 每批默认3镜并发\n图片审核包并发 → 最终审核 → 人工观看 → 交付",
+      "text": "# workflow / executor / stages\n\nworkflow：manifest唯一解析与计划构建\ningest：提取缓存 / 公式术语 / 分块与原文窗口\nfacts预检：source_chunks + research_merge_count\nCLI/API/两个终端共用ProjectPlan\nstages/summarize：扫描 / 归并 / Humanizer补读返修\nexecutor.run_script_stage：讲稿与独立双审\nstages/audio：口播双审 → 整稿录音 → 实测分析\nPlanRunner：组合唯一实现，保留旧模式与返回\nstages/storyboard：主镜头/HTML规划与验证\ncontrol：保存分镜、同步路由、按差异失效\nstages/dispatch：锁定方案 / 路由跳过 / 并发媒体\n按任务顺序保存成功与失败证据，再报告失败\n局部返工保留其他任务与物理镜头\ncall_role显式传入，业务不反向取得总控helper\n调用内字典交接，不新增持久状态\n原文分块 / 同层归并：有界并发、原序汇总\n先保存完整WAV，再分析与完整试听\nASR/全轨响度重叠；局部响度有界并发\n独立镜头与样片 → 每批默认3镜并发\nstages/review：逐镜审核 → 汇总 → 输入复核\n草案等待人工确认，审核任务仅进入in_progress",
       "color": "4"
     },
     {
@@ -169,7 +169,7 @@
       "y": 1080,
       "width": 340,
       "height": 430,
-      "text": "# runtime_store.py + artifact_store.py\n\nartifact_store：角色所有权 / 项目产物 / 原子JSON\n共享研究与规划视图：实测时长 / 独立镜头完整性\nreview_evidence读取研究不再导入executor\nruntime_store：会话事件、进度日志、长短期上下文\n并发上下文包/trace独立文件；指针/事件/汇总写锁\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results\n新派发绑定dispatch与两个共享owner，旧绑定保留\n原清单仍匹配的旧槽位可解析；新预检另建槽位\n媒体命中后仍核对SHA与QA，未知发送仍阻断",
+      "text": "# runtime_store.py + artifact_store.py\n\nartifact_store：角色所有权 / 项目产物 / 原子JSON\n共享研究与规划视图：实测时长 / 独立镜头完整性\nreview_evidence读取研究不再导入executor\nruntime_store：会话事件、进度日志、长短期上下文\n并发上下文包/trace独立文件；指针/事件/汇总写锁\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results\n新派发绑定dispatch与两个共享owner，旧绑定保留\n新final绑定review阶段与review_evidence\n逐镜缓存owner字节不变，原缓存继续校验复用\n原清单仍匹配的旧槽位可解析；新预检另建槽位\n媒体命中后仍核对SHA与QA，未知发送仍阻断",
       "color": "1"
     },
     {
