@@ -164,3 +164,14 @@ def test_review_cli_stage_uses_post_decision_graph_view(plan, monkeypatch, capsy
     main.main()
     reply = json.loads(capsys.readouterr().out)
     assert reply['current_stage'] == status(plan)['current_stage'] == 'plan'
+
+
+def test_finalize_rejects_retired_voice_option_before_loading_project(monkeypatch):
+    from backend.api import execution
+    monkeypatch.setattr(execution, 'resolve_manifest_payload',
+                        lambda **_: pytest.fail('retired option must not load or migrate a project'))
+    with pytest.raises(HTTPException) as error:
+        execution.execute_finalize(execution.FinalizeRequest(
+            manifest_path='not-read.json', tts_provider='f5_tts'))
+    assert error.value.status_code == 400
+    assert 'finalize_tts_provider_retired' in error.value.detail

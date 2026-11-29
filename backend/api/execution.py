@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -67,7 +66,7 @@ class FinalizeRequest(BaseModel):
     manifest: dict[str, Any] | None = None
     manifest_path: str | None = None
     session_id: str = Field(default="manual-session")
-    tts_provider: str = Field(default="powershell_sapi")
+    tts_provider: str | None = Field(default=None, description='已退役；交付仅复用锁定音轨。')
 
 
 class RerunRequest(BaseModel):
@@ -115,6 +114,9 @@ def execute_run_to_review(request: RunToReviewRequest) -> dict[str, Any]:
 
 @router.post("/finalize")
 def execute_finalize(request: FinalizeRequest) -> dict[str, Any]:
+    if request.tts_provider is not None:
+        raise HTTPException(status_code=400, detail=('finalize_tts_provider_retired:交付复用锁定音轨；'
+            '请在音频阶段前配置 MANIMIND_TTS_PROVIDER'))
     payload = resolve_manifest_payload(
         manifest=request.manifest,
         manifest_path=request.manifest_path,

@@ -376,3 +376,22 @@ def test_first_work_estimates_leave_directory_and_caller_unchanged(plan, preview
     assert plan.to_dict() == before_plan
     assert {str(path): path.read_bytes() for path in directory.rglob('*') if path.is_file()} == before_files
     assert not production_graph.database_path(plan).exists()
+
+
+@pytest.mark.parametrize('command, arguments, message', [
+    ('role-exec', ['coordinator', 'plan'], 'role-exec 仅支持 --preview-only'),
+    ('finalize', ['--tts-provider', 'f5_tts'], 'finalize_tts_provider_retired'),
+])
+def test_retired_cli_actions_reject_before_reading_project(monkeypatch, command, arguments, message):
+    from manimind import main as cli
+    monkeypatch.setattr('sys.argv', ['manimind', command, 'not-read.json', *arguments])
+    monkeypatch.setattr(cli, '_build_plan_model_from_manifest',
+                        lambda *_: pytest.fail('retired action must not load or migrate a project'))
+    with pytest.raises(SystemExit, match=message):
+        cli.main()
+
+
+def test_finalize_voice_option_rejects_before_migration():
+    from manimind.post_produce import finalize_delivery
+    with pytest.raises(ValueError, match='finalize_tts_provider_retired'):
+        finalize_delivery(None, 'not-started', tts_provider='f5_tts')
