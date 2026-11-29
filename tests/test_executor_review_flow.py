@@ -1,6 +1,7 @@
 """执行器与人工审核闭环测试。"""
 
 from manimind.stages import audio as audio_stage
+from manimind.stages import dispatch as dispatch_stage
 
 import json
 from pathlib import Path
@@ -105,6 +106,7 @@ def _install_executor_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
     from production_fixtures import wrap_role,wrap_render,install_voice
     install_voice(monkeypatch)
     monkeypatch.setattr("manimind.executor.load_llm_runtime_config", lambda: object())
+    monkeypatch.setattr(dispatch_stage, "load_llm_runtime_config", lambda: object())
 
     def _fake_call_json_role(**kwargs):
         role_id = kwargs["role_id"]
@@ -261,7 +263,7 @@ def _install_executor_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     monkeypatch.setattr("manimind.executor._call_json_role", wrap_role(_fake_call_json_role))
-    monkeypatch.setattr("manimind.executor.render_with_worker", wrap_render(_fake_render_with_worker))
+    monkeypatch.setattr(dispatch_stage, "render_with_worker", wrap_render(_fake_render_with_worker))
 
 
 def test_run_to_review_reaches_review_stage(
@@ -800,7 +802,8 @@ def test_selective_dispatch_preserves_other_segment_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from manimind.artifact_store import review_input_bindings
-    from manimind.executor import run_dispatch_stage
+    from manimind import executor
+    from manimind.stages.dispatch import run_dispatch_stage
 
     source = tmp_path / "source.md"
     source.write_text("proof $$x^2$$", encoding="utf-8")
@@ -812,7 +815,7 @@ def test_selective_dispatch_preserves_other_segment_evidence(
     expanded.runtime_layout = plan.runtime_layout
     _install_executor_stubs(monkeypatch)
     run_to_review(plan=expanded, session_id="session-1", source_manifest="demo.json")
-    result = run_dispatch_stage(plan=expanded, session_id="session-1", segment_id="seg-1")
+    result = run_dispatch_stage(plan=expanded, session_id="session-1", segment_id="seg-1", call_role=executor._call_json_role)
     assert {item["segment_id"] for item in result["render_evidence"]} == {"seg-1", "seg-2"}
     assert review_input_bindings(expanded, "session-1")["files"]
 
@@ -879,20 +882,34 @@ def test_dispatch_failure_keeps_successful_evidence(prepared_review, monkeypatch
     from manimind.worker_adapters import WorkerExecutionError
 
     plan = prepared_review
-    render = executor.render_with_worker
+    render = dispatch_stage.render_with_worker
 
     def fail_one(**kwargs):
         if kwargs["task"].owner_role == "manim_worker":
             raise WorkerExecutionError("missing_render_dependency")
         return render(**kwargs)
 
-    monkeypatch.setattr(executor, "render_with_worker", fail_one)
+    monkeypatch.setattr(dispatch_stage, "render_with_worker", fail_one)
     with pytest.raises(RuntimeError, match="render_failed"):
-        executor.run_dispatch_stage(plan=plan, session_id="session-1")
+        dispatch_stage.run_dispatch_stage(plan=plan, session_id="session-1", call_role=executor._call_json_role)
     path = output_path_for_key(plan, "session-1", f"{plan.project_id}.review.evidence")
     evidence = json.loads(path.read_text(encoding="utf-8"))["render_evidence"]
     assert any(item["artifact_files"] for item in evidence if item["worker_role"] == "html_worker")
     assert any(item["metadata"].get("dispatch_decision") == "failed" for item in evidence)
+
+
+def test_dispatch_uses_the_supplied_role_engine_for_legacy_shot_planning(prepared_review, monkeypatch):
+    from manimind import executor
+
+    original = executor._call_json_role
+    calls = []
+    def supplied(**kwargs):
+        calls.append(kwargs['recipe'].name)
+        return original(**kwargs)
+    monkeypatch.setattr(executor, '_call_json_role', lambda **_: pytest.fail('dispatch must use its supplied engine'))
+    result = dispatch_stage.run_dispatch_stage(plan=prepared_review, session_id='session-1', call_role=supplied)
+    assert calls == ['swiss-shot-plan']
+    assert result['rendered_tasks']
 
 
 def test_dispatch_receives_measured_audio_duration_after_reload(prepared_review, monkeypatch):
@@ -912,22 +929,22 @@ def test_dispatch_receives_measured_audio_duration_after_reload(prepared_review,
     audio_stage.synthesize_and_build_timing(plan=plan,session_id='session-1',cfg=object(),
         storyboard_outline=script['script_outline'],handoff_notes={})
     captured = []
-    render = executor.render_with_worker
+    render = dispatch_stage.render_with_worker
     from dataclasses import replace
-    original_segment_by_id = executor._segment_by_id
+    original_segment_by_id = dispatch_stage._segment_by_id
 
     def stale_segment(current_plan, segment_id):
         return replace(original_segment_by_id(current_plan, segment_id),
                        narration="stale manifest narration", formulas=["stale formula"])
 
-    monkeypatch.setattr(executor, "_segment_by_id", stale_segment)
+    monkeypatch.setattr(dispatch_stage, "_segment_by_id", stale_segment)
 
     def capture(**kwargs):
         captured.append((kwargs["segment"], kwargs["shared_context"]))
         return render(**kwargs)
 
-    monkeypatch.setattr(executor, "render_with_worker", capture)
-    executor.run_dispatch_stage(plan=plan, session_id="session-1", segment_id="seg-1")
+    monkeypatch.setattr(dispatch_stage, "render_with_worker", capture)
+    dispatch_stage.run_dispatch_stage(plan=plan, session_id="session-1", segment_id="seg-1", call_role=executor._call_json_role)
     assert captured
     for segment, shared in captured:
         assert segment.estimated_seconds == 4
@@ -942,13 +959,13 @@ def test_dispatch_receives_measured_audio_duration_after_reload(prepared_review,
 
 @pytest.mark.parametrize("duration", [0, -1, float("nan"), True])
 def test_plan_context_rejects_invalid_measured_audio_duration(prepared_review, duration):
-    from manimind.executor import _load_plan_context
+    from manimind.artifact_store import load_plan_context
 
     plan = prepared_review
     path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
     path.write_text(json.dumps({"segments": {"seg-1": {"duration_seconds": duration}}}), encoding="utf-8")
     with pytest.raises(ValueError, match="invalid_audio_duration"):
-        _load_plan_context(plan, "session-1")
+        load_plan_context(plan, "session-1")
 
 
 def test_timing_uses_canonical_narration_instead_of_handoff_draft(tmp_path, monkeypatch):

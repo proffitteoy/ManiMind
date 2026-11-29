@@ -303,7 +303,7 @@ def test_endpoint_only_old_storyboard_replans_without_rendering_or_rerecording(p
     _write_json(timing_path,timing);_write_json(timeline_path(plan),timeline)
     board_path=output_path_for_key(plan,'unused',f'{plan.project_id}.storyboard.master')
     board_before=board_path.read_bytes()
-    monkeypatch.setattr(executor,'run_dispatch_stage',lambda **_:pytest.fail('invalid old board cannot render'))
+    monkeypatch.setattr('manimind.stages.dispatch.run_dispatch_stage',lambda **_:pytest.fail('invalid old board cannot render'))
     original=executor._call_json_role
     monkeypatch.setattr(executor,'_call_json_role',lambda **_:pytest.fail('missing alignment must stop before model send'))
     current=control.status(plan)
@@ -424,12 +424,13 @@ def test_end_to_end_failure_restart_single_shot_rework_alignment_and_delivery(pl
     assert resolve_shots(plan,'s1')==['shot-1','shot-2']
     assert resolve_shots(plan,'s2')==['shot-2','shot-3']
     assert manuscript.read_bytes()==text_before and audio.read_bytes()==audio_before
-    render=executor.render_with_worker;failed=[]
+    from manimind.stages import dispatch as dispatch_stage
+    render=dispatch_stage.render_with_worker;failed=[]
     def fail_once(**kwargs):
         if not failed:
             failed.append(True);raise RuntimeError('offline tool crash')
         return render(**kwargs)
-    monkeypatch.setattr(executor,'render_with_worker',fail_once)
+    monkeypatch.setattr(dispatch_stage,'render_with_worker',fail_once)
     with pytest.raises(RuntimeError,match='render_failed'):
         send(plan,'continue')  # representative shot, independent tool failure
     assert control.status(plan)['status']=='blocked'
@@ -606,7 +607,8 @@ def test_tool_result_reuse_revalidates_source_media_and_quality(plan,monkeypatch
     from manimind.worker_adapters import _controlled_worker
     from manimind import executor
     _install_executor_stubs(monkeypatch)
-    renderer=executor.render_with_worker;calls=[]
+    from manimind.stages import dispatch as dispatch_stage
+    renderer=dispatch_stage.render_with_worker;calls=[]
     def underlying(**kwargs):
         calls.append(1);return renderer(**kwargs)
     worker=_controlled_worker(underlying)

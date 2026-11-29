@@ -1,9 +1,7 @@
-"""执行器：推进主链路到审核阶段，并产出真实 worker 资产。"""
+"""文本角色引擎、讲稿准备与独立审核编排。"""
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import hashlib
@@ -15,7 +13,7 @@ import time
 from typing import Any
 from uuid import uuid4
 
-from .artifact_store import (output_path_for_key, read_output_payload,
+from .artifact_store import (load_plan_context, load_summarize_context, output_path_for_key, read_output_payload,
                              require_output_payload, write_output_key, write_role_output)
 from .bootstrap import sanitize_identifier
 from .contract_store import (
@@ -29,7 +27,6 @@ from .contract_store import (
 )
 from .context_assembly import PromptSectionCache
 from .failure import classify_failure
-from .execution_control import worker_limit
 from .ingest import (document_payloads, extract_formulas, load_source_context,
                      relevant_documents)
 from .llm_client import (
@@ -39,7 +36,6 @@ from .llm_client import (
     load_llm_runtime_config,
 )
 from .models import EventType, ExecutionTask, PipelineStage, ProjectPlan, TaskStatus
-from .ownership import ensure_role_can_write_key
 from .prompt_system import (
     PromptRecipe,
     build_prompt_bundle,
@@ -58,7 +54,6 @@ from .runtime_store import (
 from .stages import audio as audio_stage
 from .task_board import complete_task, update_execution_task_status
 from .trace_store import LLMTrace, persist_llm_trace
-from .worker_adapters import WorkerExecutionError, render_with_worker
 
 
 def _coerce_str(value: Any, *, default: str = "") -> str:
@@ -353,111 +348,6 @@ def _normalize_segment_priorities(
     return normalized
 
 
-def _ensure_role_ownership(
-    plan: ProjectPlan,
-    role_id: str,
-    output_keys: list[str] | tuple[str, ...],
-) -> None:
-    for key in output_keys:
-        ensure_role_can_write_key(plan, role_id, key)
-
-
-def _load_summarize_context(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
-    summary_payload = require_output_payload(
-        plan, session_id, f"{plan.project_id}.research.summary"
-    )
-    glossary_payload = require_output_payload(
-        plan, session_id, f"{plan.project_id}.glossary"
-    )
-    formula_payload = require_output_payload(
-        plan, session_id, f"{plan.project_id}.formula.catalog"
-    )
-    style_payload = require_output_payload(
-        plan, session_id, f"{plan.project_id}.style.guide"
-    )
-    explorer_payload = read_output_payload(
-        plan, session_id, f"{plan.project_id}.session.explorer.findings"
-    ) or {}
-    return {
-        "research_summary": str(summary_payload.get("summary") or "").strip(),
-        "production_brief": summary_payload.get('production_brief', []),
-        "glossary_terms": coerce_str_list(glossary_payload.get("terms"), limit=12),
-        "formula_catalog": coerce_formula_catalog(formula_payload.get("items")),
-        "style_guide": coerce_str_list(style_payload.get("items"), limit=12),
-        "source_highlights": coerce_str_list(summary_payload.get("source_highlights"), limit=12),
-        "explorer_story_beats": coerce_str_list(explorer_payload.get("story_beats"), limit=12),
-        "explorer_risk_flags": coerce_str_list(summary_payload.get("risk_flags"), limit=12),
-    }
-
-
-def _load_plan_context(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
-    narration_payload = require_output_payload(
-        plan, session_id, f"{plan.project_id}.narration.script"
-    )
-    storyboard_payload = require_output_payload(
-        plan, session_id, f"{plan.project_id}.storyboard.master"
-    )
-    if storyboard_payload.get('shots'):
-        from .production_assets import shot_view
-        storyboard_payload['script_outline']=shot_view(plan,storyboard_payload['shots'],require_complete=True)
-        if storyboard_payload.get('handoff_notes',{}).get('blocking_issues'):
-            raise ValueError('storyboard_blocking_issues:'+json.dumps(storyboard_payload['handoff_notes']['blocking_issues'],ensure_ascii=False))
-    handoff_payload = read_output_payload(
-        plan, session_id, f"{plan.project_id}.session.handoff"
-    ) or {}
-    storyboard_outline = (storyboard_payload if storyboard_payload.get("shots") else narration_payload).get("script_outline")
-    if not isinstance(storyboard_outline, list):
-        storyboard_outline = []
-    planner_brief = (storyboard_payload if storyboard_payload.get("shots") else narration_payload).get("planner_brief")
-    if not isinstance(planner_brief, dict):
-        planner_brief = {}
-    handoff_notes = handoff_payload.get("handoff_notes")
-    if not isinstance(handoff_notes, dict):
-        handoff_notes = storyboard_payload.get("handoff_notes")
-    if not isinstance(handoff_notes, dict):
-        handoff_notes = {}
-    storyboard_master = storyboard_payload.get("storyboard_master")
-    if not isinstance(storyboard_master, dict):
-        storyboard_master = {}
-    timing_path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
-    from .audio_timeline import timeline_path
-    sentence_path=timeline_path(plan)
-    sentence_timing=json.loads(sentence_path.read_text(encoding='utf-8')) if sentence_path.exists() else {}
-    if timing_path.exists():
-        timing = json.loads(timing_path.read_text(encoding="utf-8"))
-        measurements = ({} if storyboard_payload.get("shots") else timing.get("segments", {}))
-        for entry in storyboard_outline:
-            if not isinstance(entry, dict) or entry.get("segment_id") not in measurements:
-                continue
-            seg_id = entry["segment_id"]
-            measured = measurements[seg_id]
-            duration = measured.get("duration_seconds")
-            if (isinstance(duration, bool) or not isinstance(duration, (int, float))
-                    or not math.isfinite(duration) or duration <= 0):
-                raise ValueError(f"invalid_audio_duration:{seg_id}")
-            entry.update(duration_seconds=duration, estimated_seconds=math.ceil(duration),
-                         audio_path=measured.get("audio_path"), timing_source="measured_audio")
-            if seg_id in sentence_timing.get('segments',{}):
-                span=sentence_timing['segments'][seg_id]
-                entry['audio_timeline']={k:span[k] for k in ('audio_path','wav_sha256','sentences','bookmarks','duration_seconds')}
-            note = handoff_notes.get(seg_id)
-            if not isinstance(note, dict):
-                note = {}
-            handoff_notes[seg_id] = {**note, "duration_seconds": duration,
-                                    "audio_path": measured.get("audio_path")}
-        for priority in planner_brief.get("segment_priorities", []):
-            if isinstance(priority, dict) and priority.get("segment_id") in measurements:
-                duration = measurements[priority["segment_id"]]["duration_seconds"]
-                priority.update(estimated_seconds=math.ceil(duration), duration_seconds=duration)
-    return {
-        "shots":storyboard_payload.get('shots',[]),
-        "storyboard_outline": [item for item in storyboard_outline if isinstance(item, dict)],
-        "planner_brief": planner_brief,
-        "handoff_notes": handoff_notes,
-        "storyboard_master": storyboard_master,
-    }
-
-
 def _required_field_checks(
     role_id: str,
     payload: dict[str, Any],
@@ -541,48 +431,6 @@ def _task_by_id(plan: ProjectPlan, task_id: str) -> ExecutionTask:
         if task.id == task_id:
             return task
     raise KeyError(f"unknown_task:{task_id}")
-
-
-def _segment_id_from_task(task: ExecutionTask) -> str:
-    if not task.id.startswith("render."):
-        raise ValueError(f"invalid_render_task_id:{task.id}")
-    worker_suffix = "." + task.owner_role.replace("_worker", "")
-    if task.id.endswith(worker_suffix):
-        return task.id[len("render.") : -len(worker_suffix)]
-    return task.id[len("render.") :]
-
-
-def _segment_by_id(plan: ProjectPlan, segment_id: str):
-    for segment in plan.segments:
-        if segment.id == segment_id:
-            return segment
-    raise KeyError(f"unknown_segment:{segment_id}")
-
-
-def _complete_task_without_outputs(
-    plan: ProjectPlan,
-    session_id: str,
-    task_id: str,
-    actor_role: str,
-) -> None:
-    result = update_execution_task_status(
-        plan=plan,
-        task_id=task_id,
-        new_status=TaskStatus.COMPLETED,
-        actor_role=actor_role,
-        output_checker=lambda _key: True,
-    )
-    mutation = {
-        "success": result.success,
-        "task_id": result.task_id,
-        "from_status": result.from_status,
-        "to_status": result.to_status,
-        "reason": result.reason,
-        "verification_nudge_needed": result.verification_nudge_needed,
-    }
-    persist_task_update(plan=plan, session_id=session_id, mutation=mutation)
-    if not result.success:
-        raise RuntimeError(f"task_update_failed:{task_id}:{result.reason}")
 
 
 from .execution_control import controlled_role
@@ -749,38 +597,6 @@ def _call_json_role(
         raise
 
 
-def _worker_kind_from_role(role_id: str) -> str:
-    if not role_id.endswith("_worker"):
-        return role_id
-    return role_id[: -len("_worker")]
-
-
-def _planned_primary_worker_path(
-    planner_brief: dict[str, Any],
-    segment_id: str,
-) -> str | None:
-    priorities = planner_brief.get("segment_priorities")
-    if not isinstance(priorities, list):
-        return None
-    for item in priorities:
-        if not isinstance(item, dict):
-            continue
-        if item.get("segment_id") != segment_id:
-            continue
-        candidate = item.get("primary_worker_path")
-        if not isinstance(candidate, str):
-            return None
-        normalized = candidate.strip().lower()
-        if normalized in {"html", "manim", "svg", "hybrid"}:
-            return normalized
-        return None
-    return None
-
-
-def _read_dispatch_worker_limit(default: int = 3) -> int:
-    return worker_limit('MANIMIND_DISPATCH_MAX_WORKERS', default)
-
-
 def _get_audio_duration(audio_path: Path) -> float:
     """获取音频时长；WAV 读取实际采样数，其他格式优先使用 ffprobe。"""
     if not audio_path.exists():
@@ -879,7 +695,7 @@ def replan_approved_visuals(*, plan: ProjectPlan, session_id: str, cfg: LLMRunti
     planning_candidate = json.loads(json.dumps(original))
     for row in planning_candidate['segments']:
         row['estimated_seconds'] = math.ceil(len(re.sub(r'\s','',row['narration']))/4.5)+3
-    context = _load_summarize_context(plan, session_id)
+    context = load_summarize_context(plan, session_id)
     revised, meta = _call_json_role(cfg=cfg, plan=plan, session_id=session_id, role_id='coordinator',
         stage=PipelineStage.PLAN, task_id='plan.storyboard', recipe=approved_visual_recipe(),
         payload={'candidate':planning_candidate, 'visual_references':visual_reference_context(),
@@ -942,7 +758,7 @@ def reaudit_preserved_script(plan, session_id, cfg):
     candidate=script_content(script['script_outline'],script['narrative_contract'])
     evidence=json.loads((Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').read_text(encoding='utf-8'))
     baseline=script.get('production_quality',{}).get('humanizer',{}).get('baseline',text)
-    brief=_load_summarize_context(plan,session_id)['production_brief']
+    brief=load_summarize_context(plan,session_id)['production_brief']
     from .production_control import load_control
     from .production_assets import legacy_checkpoint_identity
     state=load_control(plan)
@@ -998,7 +814,7 @@ def resume_prepared_audio(*, plan: ProjectPlan, session_id: str, cfg: LLMRuntime
             evidence=json.loads((Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').read_text(encoding='utf-8'))
             record=quality['humanizer']
             audit_input.update(audit_scope='narration',full_narration=script['full_narration'],
-                production_brief=_load_summarize_context(plan,session_id)['production_brief'],
+                production_brief=load_summarize_context(plan,session_id)['production_brief'],
                 humanizer_task=humanizer.stage('mathematical_audit',evidence,
                     baseline=record['baseline'],candidate=script['full_narration']))
         audit, _ = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,role_id='reviewer',stage=PipelineStage.PLAN,
@@ -1046,7 +862,7 @@ def run_script_stage(
             or not isinstance(draft.get('narrative_contract'), dict)
             or not draft.get('script_outline')):
         raise ValueError('invalid_unreviewed_script_draft')
-    summarize_context = _load_summarize_context(plan, session_id)
+    summarize_context = load_summarize_context(plan, session_id)
     research_summary = summarize_context["research_summary"]
     glossary_terms = summarize_context["glossary_terms"]
     formula_catalog = summarize_context["formula_catalog"]
@@ -1332,305 +1148,6 @@ def run_script_stage(
     }
 
 
-def run_dispatch_stage(
-    *,
-    plan: ProjectPlan,
-    session_id: str,
-    segment_id: str | None = None,
-    shot_id: str | None = None,
-    segment_ids: list[str] | None = None,
-) -> dict[str, Any]:
-    from .production_quality import require_preproduction,require_audio_timing
-    script_payload = require_output_payload(plan, session_id, f"{plan.project_id}.narration.script")
-    require_preproduction(script_payload,plan)
-    require_audio_timing(plan,script_payload)
-    summarize_context = _load_summarize_context(plan, session_id)
-    plan_context = _load_plan_context(plan, session_id)
-    planner_brief = plan_context["planner_brief"]
-    storyboard_outline = plan_context["storyboard_outline"]
-    handoff_notes = plan_context["handoff_notes"]
-    shared_context = {
-        "research_summary": summarize_context["research_summary"],
-        "glossary_terms": summarize_context["glossary_terms"],
-        "formula_catalog": summarize_context["formula_catalog"],
-        "style_guide": summarize_context["style_guide"],
-        "planner_brief": planner_brief,
-        "storyboard_outline": storyboard_outline,
-        "handoff_notes": handoff_notes,
-        "narrative_contract": script_payload["narrative_contract"],
-        "visual_master": plan_context.get('storyboard_master'),
-        '_target_shot': shot_id,
-    }
-    if shot_id:
-        previous = read_output_payload(plan,session_id,f'{plan.project_id}.review.evidence') or {}
-        existing = {}
-        specs={}
-        for entry in previous.get('render_evidence',[]):
-            receipt = entry.get('metadata',{}).get('swiss_production',{})
-            if entry.get('segment_id') == segment_id and receipt:
-                from .swiss_production import sha
-                path = Path(receipt['plan_path'])
-                if sha(path) != receipt['plan_sha256']:
-                    raise ValueError('existing_shot_plan_changed')
-                existing.update({s['shot_id']:s for s in receipt['shots']})
-                specs.update({s['shot_id']:s for s in json.loads(path.read_text(encoding='utf-8'))['shots']})
-        if shot_id not in existing:
-            raise ValueError('unknown_or_unrendered_shot:'+shot_id)
-        shared_context['_existing_shots'] = existing
-        shared_context['_existing_shot_specs'] = specs
-
-    # 实测声音之后的第0步，仍由协调角色规划；不回写或编辑已认可稿件。
-    from .swiss_production import validate_shot_plan, write_index
-    from .prompt_system import swiss_shot_plan_recipe, visual_reference_context
-    html_entries = [row for row in storyboard_outline
-                    if (not segment_id or row['segment_id'] == segment_id)
-                    and _planned_primary_worker_path(planner_brief, row['segment_id']) != 'manim'
-                    and _planned_primary_worker_path(planner_brief, row['segment_id']) != 'svg'
-                    and any(t.owner_role == 'html_worker' and _segment_id_from_task(t) == row['segment_id']
-                            for t in plan.execution_tasks if t.stage == PipelineStage.DISPATCH)]
-    current_master = require_output_payload(plan,session_id,f'{plan.project_id}.storyboard.master')
-    locked_shots = [s for s in current_master.get('swiss_shots', [])
-                    if any(e['segment_id']==s['segment_id'] for e in html_entries)]
-    if html_entries and locked_shots:
-        validate_shot_plan(locked_shots, html_entries)
-        shared_context['swiss_shots'] = locked_shots
-    elif html_entries:
-        shot_payload = {'entries':html_entries, 'visual_references':visual_reference_context(),
-                        'narrative_contract':script_payload['narrative_contract']}
-        for attempt in range(2):
-            shot_reply, _ = _call_json_role(cfg=load_llm_runtime_config(), plan=plan, session_id=session_id,
-                role_id='coordinator', stage=PipelineStage.PLAN, task_id='plan.storyboard',
-                recipe=swiss_shot_plan_recipe(), payload=shot_payload, prompt_cache=PromptSectionCache())
-            diagnostic = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'artifacts'/'swiss-shot-plan.json'
-            diagnostic.parent.mkdir(parents=True, exist_ok=True)
-            diagnostic.write_text(json.dumps(shot_reply, ensure_ascii=False, indent=2), encoding='utf-8')
-            try:
-                validate_shot_plan(shot_reply.get('swiss_shots'), html_entries)
-                break
-            except ValueError as exc:
-                if attempt:
-                    raise
-                shot_payload.update(previous_candidate=shot_reply, failure=str(exc))
-        shared_context['swiss_shots'] = shot_reply['swiss_shots']
-
-    render_tasks = [
-        task
-        for task in plan.execution_tasks
-        if task.stage == PipelineStage.DISPATCH
-    ]
-    if segment_ids is not None:
-        render_tasks=[task for task in render_tasks if _segment_id_from_task(task) in segment_ids]
-    if segment_id:
-        render_tasks = [
-            task for task in render_tasks if _segment_id_from_task(task) == segment_id
-        ]
-    render_evidence: list[dict[str, Any]] = []
-    runnable_entries: list[dict[str, Any]] = []
-    failure_by_task_id: dict[str, str] = {}
-
-    for task in render_tasks:
-        worker_role = task.owner_role
-        seg_id = _segment_id_from_task(task)
-        segment = _segment_by_id(plan, seg_id)
-        storyboard_entry = next((item for item in storyboard_outline if item.get("segment_id") == seg_id), {})
-        segment = replace(segment, narration=storyboard_entry.get("narration", segment.narration),
-                          estimated_seconds=storyboard_entry.get("estimated_seconds", segment.estimated_seconds),
-                          formulas=storyboard_entry.get("formulas", segment.formulas),
-                          html_motion_notes=storyboard_entry.get("html_motion_notes", segment.html_motion_notes))
-        planned_worker_path = _planned_primary_worker_path(planner_brief, segment.id)
-        worker_kind = _worker_kind_from_role(worker_role)
-        if planned_worker_path in {"html", "manim", "svg"} and worker_kind != planned_worker_path:
-            persist_agent_message(
-                plan=plan,
-                session_id=session_id,
-                event_type=EventType.WORKER_PROGRESS,
-                role_id=worker_role,
-                stage=PipelineStage.DISPATCH,
-                task_id=task.id,
-                payload={"progress_label": "skip_dispatch"},
-            )
-            _complete_task_without_outputs(plan, session_id, task.id, worker_role)
-            persist_agent_message(
-                plan=plan,
-                session_id=session_id,
-                event_type=EventType.WORKER_RESULT,
-                role_id=worker_role,
-                stage=PipelineStage.DISPATCH,
-                task_id=task.id,
-                payload={
-                    "summary": f"Skipped by planner. primary_worker_path={planned_worker_path}.",
-                    "dispatch_decision": "skipped_by_plan",
-                },
-            )
-            render_evidence.append(
-                {
-                    "task_id": task.id,
-                    "worker_role": worker_role,
-                    "segment_id": segment.id,
-                    "summary": f"Skipped by planner. primary_worker_path={planned_worker_path}.",
-                    "artifact_files": [],
-                    "output_records": [],
-                    "metadata": {
-                        "dispatch_decision": "skipped_by_plan",
-                        "planned_primary_worker_path": planned_worker_path,
-                    },
-                }
-            )
-            continue
-        runnable_entries.append({"task": task, "worker_role": worker_role, "segment": segment})
-
-    if runnable_entries:
-        dispatch_workers = min(len(runnable_entries), _read_dispatch_worker_limit(default=3))
-        for entry in runnable_entries:
-            task = entry["task"]
-            worker_role = entry["worker_role"]
-            persist_agent_message(
-                plan=plan,
-                session_id=session_id,
-                event_type=EventType.WORKER_PROGRESS,
-                role_id=worker_role,
-                stage=PipelineStage.DISPATCH,
-                task_id=task.id,
-                payload={"progress_label": "start_render"},
-            )
-        success_by_task_id: dict[str, Any] = {}
-        with ThreadPoolExecutor(max_workers=dispatch_workers) as pool:
-            future_to_entry = {
-                pool.submit(
-                    render_with_worker,
-                    plan=plan,
-                    segment=entry["segment"],
-                    task=entry["task"],
-                    session_id=session_id,
-                    shared_context=shared_context,
-                    prompt_cache=PromptSectionCache(),
-                ): entry
-                for entry in runnable_entries
-            }
-            for future in as_completed(future_to_entry):
-                entry = future_to_entry[future]
-                task = entry["task"]
-                worker_role = entry["worker_role"]
-                try:
-                    render_result = future.result()
-                    success_by_task_id[task.id] = render_result
-                except WorkerExecutionError as exc:
-                    failure_by_task_id[task.id] = str(exc)
-                    persist_agent_message(
-                        plan=plan,
-                        session_id=session_id,
-                        event_type=EventType.WORKER_BLOCKER,
-                        role_id=worker_role,
-                        stage=PipelineStage.DISPATCH,
-                        task_id=task.id,
-                        payload={"blocked_reason": str(exc)},
-                    )
-                except Exception as exc:  # pragma: no cover
-                    reason = f"unexpected_render_error:{type(exc).__name__}:{exc}"
-                    failure_by_task_id[task.id] = reason
-                    persist_agent_message(
-                        plan=plan,
-                        session_id=session_id,
-                        event_type=EventType.WORKER_BLOCKER,
-                        role_id=worker_role,
-                        stage=PipelineStage.DISPATCH,
-                        task_id=task.id,
-                        payload={"blocked_reason": reason},
-                    )
-        for entry in runnable_entries:
-            task = entry["task"]
-            worker_role = entry["worker_role"]
-            segment = entry["segment"]
-            if task.id in failure_by_task_id:
-                render_evidence.append(
-                    {
-                        "task_id": task.id,
-                        "worker_role": worker_role,
-                        "segment_id": segment.id,
-                        "summary": f"Failed: {failure_by_task_id[task.id]}",
-                        "artifact_files": [],
-                        "output_records": [],
-                        "metadata": {
-                            "dispatch_decision": "failed",
-                            "blocked_reason": failure_by_task_id[task.id],
-                        },
-                    }
-                )
-                continue
-            render_result = success_by_task_id[task.id]
-            output_paths: list[str] = []
-            for output_key in task.required_outputs:
-                _ensure_role_ownership(plan, worker_role, [output_key])
-                payload = {
-                    "project_id": plan.project_id,
-                    "task_id": task.id,
-                    "output_key": output_key,
-                    "render_summary": render_result.summary,
-                    "artifact_files": render_result.artifact_files,
-                    "artifact_metadata": render_result.metadata,
-                }
-                output_paths.append(str(write_output_key(plan, session_id, output_key, payload)))
-            complete_task(plan, session_id, task.id, worker_role)
-            persist_agent_message(
-                plan=plan,
-                session_id=session_id,
-                event_type=EventType.WORKER_RESULT,
-                role_id=worker_role,
-                stage=PipelineStage.DISPATCH,
-                task_id=task.id,
-                payload={
-                    "summary": render_result.summary,
-                    "artifact_files": render_result.artifact_files,
-                },
-            )
-            render_evidence.append(
-                {
-                    "task_id": task.id,
-                    "worker_role": worker_role,
-                    "segment_id": segment.id,
-                    "summary": render_result.summary,
-                    "artifact_files": render_result.artifact_files,
-                    "output_records": output_paths,
-                    "metadata": render_result.metadata,
-                }
-            )
-    if segment_id or segment_ids is not None:
-        previous = read_output_payload(plan, session_id, f"{plan.project_id}.review.evidence") or {}
-        replaced = {task.id for task in render_tasks}
-        render_evidence = [item for item in previous.get("render_evidence", [])
-                           if isinstance(item, dict) and item.get("task_id") not in replaced] + render_evidence
-    index = write_index(Path(plan.runtime_layout.output_dir), render_evidence)
-    if index:
-        for entry in render_evidence:
-            if entry.get('metadata', {}).get('swiss_production'):
-                entry['artifact_files'] = list(dict.fromkeys([*entry['artifact_files'], str(index)]))
-                for record_path in entry['output_records']:
-                    record = json.loads(Path(record_path).read_text(encoding='utf-8'))
-                    record['artifact_files'] = entry['artifact_files']
-                    write_output_key(plan, session_id, record['output_key'], record)
-                break
-    review_evidence_path = write_role_output(
-        plan=plan,
-        session_id=session_id,
-        role_id="lead",
-        key=f"{plan.project_id}.review.evidence",
-        payload={
-            "project_id": plan.project_id,
-            "session_id": session_id,
-            "render_evidence": render_evidence,
-            "checkpoints": [item.to_dict() for item in plan.review_checkpoints],
-            "storyboard_outline": storyboard_outline,
-        },
-    )
-    for task_id, reason in failure_by_task_id.items():
-        raise RuntimeError(f"render_failed:{task_id}:{reason}")
-    return {
-        "render_evidence": render_evidence,
-        "rendered_tasks": [task.id for task in render_tasks],
-        "review_evidence": str(review_evidence_path),
-    }
-
-
 def _review_render_evidence(evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep every OCR text state without duplicating per-word boxes per second."""
     import hashlib
@@ -1701,8 +1218,8 @@ def run_review_stage(
     from .production_quality import require_current_production
     from .swiss_production import skill_context, shot_review_evidence
     require_current_production(plan, session_id)
-    summarize_context = _load_summarize_context(plan, session_id)
-    plan_context = _load_plan_context(plan, session_id)
+    summarize_context = load_summarize_context(plan, session_id)
+    plan_context = load_plan_context(plan, session_id)
     review_evidence_payload = require_output_payload(
         plan, session_id, f"{plan.project_id}.review.evidence"
     )

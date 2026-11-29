@@ -21,9 +21,9 @@ def _file(path: str, root: Path) -> tuple[Path, str]:
 
 def review_units(plan, evidence: list[dict], script: dict, *, compose_captions=False) -> list[dict]:
     root = Path(plan.runtime_layout.output_dir)
-    from .executor import _load_summarize_context
+    from .artifact_store import load_summarize_context
     from .production_quality import source_fingerprint
-    facts=_load_summarize_context(plan,'unused')
+    facts=load_summarize_context(plan,'unused')
     fact_context={k:facts[k] for k in ('research_summary','formula_catalog','source_highlights') if k in facts}
     facts_sha=source_fingerprint(plan)
     from .production_control import _read
