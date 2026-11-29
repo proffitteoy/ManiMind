@@ -1,6 +1,19 @@
 """review 阶段 schema evidence checks 测试。"""
 
-from manimind.executor import _build_schema_evidence_checks, _merge_evidence_checks
+import pytest
+
+from manimind.stages.review import _build_schema_evidence_checks, _merge_evidence_checks
+
+
+@pytest.mark.parametrize('shots,segments,status', [
+    (['shot-1'], ['shot-1'], 'ok'),
+    (['shot-1'], ['other-shot'], 'missing'),
+    (['shot-1', 'shot-1'], ['shot-1'], 'missing'),
+])
+def test_independent_shot_schema_checks_require_exact_unique_references(shots, segments, status):
+    checks = _build_schema_evidence_checks({'shots': [{'shot_id': sid} for sid in shots]},
+                                         [{'segment_id': sid} for sid in segments])
+    assert checks == [{'name': 'independent_shot_reference_coverage', 'source': 'measured_shot_view', 'status': status}]
 
 
 def _status_map(checks: list[dict[str, object]]) -> dict[str, str]:

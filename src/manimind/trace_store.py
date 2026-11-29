@@ -54,6 +54,48 @@ class LLMTrace:
     failure_reason: str | None
     request_metrics: dict[str, Any] | None = None
 
+    @classmethod
+    def for_text_role(
+        cls,
+        *,
+        trace_id: str,
+        role_id: str,
+        stage: str,
+        task_id: str,
+        timestamp: str,
+        input_context_keys: list[str],
+        prompt_sections: list[str],
+        model_route: str,
+        model_output_excerpt: str,
+        parsed_output_keys: list[str],
+        schema_validation: str,
+        duration_ms: int,
+        meta: dict[str, Any],
+        retry_count: int,
+        failure_reason: str | None,
+    ) -> LLMTrace:
+        return cls(
+            trace_id=trace_id,
+            role_id=role_id,
+            stage=stage,
+            task_id=task_id,
+            timestamp=timestamp,
+            input_context_keys=input_context_keys,
+            prompt_sections=prompt_sections,
+            model_route=model_route,
+            model_output_excerpt=model_output_excerpt,
+            parsed_output_keys=parsed_output_keys,
+            schema_validation=schema_validation,
+            artifact_files=[],
+            render_command=None,
+            render_exit_code=None,
+            duration_ms=duration_ms,
+            token_usage=meta.get('token_usage'),
+            request_metrics=meta.get('request'),
+            retry_count=retry_count,
+            failure_reason=failure_reason,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 

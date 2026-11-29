@@ -28,7 +28,7 @@ from manimind.workflow import build_project_plan
 def test_render_review_reads_current_source_with_hash_and_truncation(tmp_path):
     import hashlib
     from types import SimpleNamespace
-    from manimind.executor import _render_source_evidence
+    from manimind.stages.review import _render_source_evidence
     output=tmp_path/'outputs'
     output.mkdir()
     source=output/'scene.html'
@@ -42,7 +42,7 @@ def test_render_review_reads_current_source_with_hash_and_truncation(tmp_path):
 
 def test_render_review_refuses_source_outside_outputs(tmp_path):
     from types import SimpleNamespace
-    from manimind.executor import _render_source_evidence
+    from manimind.stages.review import _render_source_evidence
     source=tmp_path/'private.py'
     source.write_text('private',encoding='utf-8')
     plan=SimpleNamespace(runtime_layout=SimpleNamespace(output_dir=str(tmp_path/'outputs')))
@@ -52,7 +52,7 @@ def test_render_review_refuses_source_outside_outputs(tmp_path):
 
 def test_review_compaction_preserves_every_ocr_text_and_full_local_evidence():
     import copy
-    from manimind.executor import _review_render_evidence
+    from manimind.stages.review import _review_render_evidence
     samples=[{'time_seconds':i+.25,'text_units':i,'small_word_count':0,
         'lines':[{'text':f'画面{i//3}', 'words':[{'text':'细节','x':j} for j in range(50)]}]} for i in range(100)]
     original=[{'artifact_files':['scene.html','frame.png'],
@@ -453,6 +453,102 @@ def prepared_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _install_executor_stubs(monkeypatch)
     run_to_review(plan=plan, session_id="session-1", source_manifest="demo.json")
     return plan
+
+
+def test_review_uses_supplied_engine_for_images_and_final_summary(prepared_review, monkeypatch):
+    from types import SimpleNamespace
+    from manimind import executor
+    from manimind.context_assembly import PromptSectionCache
+    from manimind.stages.review import run_review_stage
+
+    original = executor._call_json_role
+    calls = []
+    def supplied(**kwargs):
+        calls.append(kwargs['recipe'].name)
+        return original(**kwargs)
+    monkeypatch.setattr(executor, '_call_json_role', lambda **_: pytest.fail('review must use its supplied engine'))
+    cfg = SimpleNamespace(review=SimpleNamespace(model='supplied-engine-fixture'))
+    result = run_review_stage(plan=prepared_review, session_id='session-1', cfg=cfg,
+                              prompt_cache=PromptSectionCache(), call_role=supplied)
+    assert 'visual-unit-review' in calls and calls[-1] == 'review-draft'
+    assert result['review_status'] == 'in_progress'
+
+
+def test_review_model_cannot_complete_the_human_confirmation_task(prepared_review):
+    from manimind import executor
+    from manimind.context_assembly import PromptSectionCache
+    from manimind.models import TaskStatus
+    from manimind.stages.review import run_review_stage
+
+    def supplied(**kwargs):
+        reply, meta = executor._call_json_role(**kwargs)
+        return {**reply, 'decision': 'approved'}, meta
+    run_review_stage(plan=prepared_review, session_id='session-1', cfg=object(),
+                     prompt_cache=PromptSectionCache(), call_role=supplied)
+    events = Path(prepared_review.runtime_layout.project_context_dir) / 'events.jsonl'
+    drafts = [json.loads(line)['payload'] for line in events.read_text(encoding='utf-8').splitlines()
+              if json.loads(line)['event'] == 'review.draft']
+    assert drafts[-1]['decision'] == 'pending_human_confirmation'
+    assert next(t.status for t in prepared_review.execution_tasks if t.id == 'review.outputs') == TaskStatus.IN_PROGRESS
+    assert next(t.status for t in prepared_review.execution_tasks if t.id == 'post_produce.outputs') == TaskStatus.PENDING
+
+
+@pytest.mark.parametrize('message', ['model_output_not_json_object', 'empty_output_text'])
+def test_review_parse_fallback_records_error_once_and_still_blocks_approval(prepared_review, message):
+    from manimind import executor
+    from manimind.context_assembly import PromptSectionCache
+    from manimind.llm_client import LLMRequestError
+    from manimind.stages.review import run_review_stage
+
+    calls = []
+    def supplied(**kwargs):
+        if kwargs['recipe'].name == 'review-draft':
+            calls.append(True)
+            raise LLMRequestError(message, metadata={'sent': True, 'fixture': 'saved diagnostic'})
+        return executor._call_json_role(**kwargs)
+    result = run_review_stage(plan=prepared_review, session_id='session-1', cfg=object(),
+                              prompt_cache=PromptSectionCache(), call_role=supplied)
+    assert calls == [True] and result['review_status'] == 'in_progress'
+    events = Path(prepared_review.runtime_layout.project_context_dir) / 'events.jsonl'
+    drafts = [json.loads(line)['payload'] for line in events.read_text(encoding='utf-8').splitlines()
+              if json.loads(line)['event'] == 'review.draft']
+    assert drafts[-1]['llm_generation']['error'] == message
+    assert drafts[-1]['llm_generation']['meta']['request']['sent'] is True
+    with pytest.raises(RuntimeError, match='review_quality_unknown_or_failed:rerun_review'):
+        apply_human_review_decision(prepared_review, 'session-1', decision='approve')
+
+
+@pytest.mark.parametrize('failure', ['provider', 'input_change'])
+def test_review_failure_does_not_publish_a_new_draft(prepared_review, failure):
+    from manimind import executor
+    from manimind.context_assembly import PromptSectionCache
+    from manimind.llm_client import LLMRequestError
+    from manimind.models import TaskStatus
+    from manimind.stages.review import run_review_stage
+
+    plan = prepared_review
+    events = Path(plan.runtime_layout.project_context_dir) / 'events.jsonl'
+    before = sum(json.loads(line)['event'] == 'review.draft' for line in events.read_text(encoding='utf-8').splitlines())
+    task = next(t for t in plan.execution_tasks if t.id == 'review.outputs')
+    task.status = TaskStatus.PENDING
+    error = LLMRequestError('provider_unavailable')
+    def supplied(**kwargs):
+        if kwargs['recipe'].name == 'review-draft':
+            if failure == 'provider':
+                raise error
+            reply, meta = executor._call_json_role(**kwargs)
+            source = Path(plan.source_bundle.paper_path)
+            source.write_bytes(source.read_bytes() + b' changed during review')
+            return reply, meta
+        return executor._call_json_role(**kwargs)
+    expected, message = (LLMRequestError, 'provider_unavailable') if failure == 'provider' else (ValueError, 'inputs_changed_during_review')
+    with pytest.raises(expected, match=message) as caught:
+        run_review_stage(plan=plan, session_id='session-1', cfg=object(),
+                         prompt_cache=PromptSectionCache(), call_role=supplied)
+    if failure == 'provider':
+        assert caught.value is error
+    assert sum(json.loads(line)['event'] == 'review.draft' for line in events.read_text(encoding='utf-8').splitlines()) == before
+    assert task.status == TaskStatus.PENDING
 
 
 @pytest.mark.parametrize("after_approval", [False, True])

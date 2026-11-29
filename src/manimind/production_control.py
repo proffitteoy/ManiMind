@@ -20,6 +20,7 @@ from .production_assets import source_bindings as _sources, visual_bindings as _
 from .runtime_store import _write_json, load_execution_task_snapshot, log_progress, persist_plan_snapshot
 from .stages import audio as audio_stage
 from .stages import dispatch as dispatch_stage
+from .stages import review as review_stage
 from .stages import summarize as summarize_stage
 from .stages.storyboard import build_storyboard
 from .task_board import complete_task
@@ -160,7 +161,10 @@ def _work_bindings(plan,action: str) -> dict:
                   root/'src/manimind/task_board.py']
         paths.append(root/'pyproject.toml')
     if action=='final':
+        paths += [root/'src/manimind/stages/review.py',root/'src/manimind/review_evidence.py']
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.review.evidence'))
+    if action in {'facts','script','audio','storyboard','batch','samples','repair','final'}:
+        paths.append(root/'src/manimind/trace_store.py')
     bindings={**_sources(plan),**{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}}
     if action=='audio' and os.environ.get('MANIMIND_TTS_PROVIDER')=='vibevoice':
         bindings['local_speech_configuration']=work_input_sha256('local_speech_configuration')
@@ -881,7 +885,7 @@ def _perform_stage(plan, state):
         # the caption part before the independent image review.
         from .caption_track import render_caption_track
         render_caption_track(plan,session_id)
-        ex.run_review_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache())
+        review_stage.run_review_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache(),call_role=ex._call_json_role)
         from .post_produce import export_review_video
         state['preview'] = export_review_video(plan,session_id)
         return _wait(plan,state,'final','delivery')

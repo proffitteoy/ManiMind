@@ -132,7 +132,8 @@ class RoleExecutor:
 
         t0 = time.perf_counter()
 
-        if self.role_id in _TEXT_OUTPUT_ROLES:
+        text_output = self.role_id in _TEXT_OUTPUT_ROLES
+        if text_output:
             text, meta = generate_text_for_role(
                 cfg=self._cfg,
                 role_id=self.role_id,
@@ -140,35 +141,6 @@ class RoleExecutor:
                 prompt=bundle.user_prompt,
             )
             output: dict[str, Any] | str = text
-            persist_llm_trace(
-                plan=plan,
-                session_id=session_id,
-                trace=LLMTrace(
-                    trace_id=f"{self.role_id}-{int(time.time() * 1000)}",
-                    role_id=self.role_id,
-                    stage=stage.value,
-                    task_id="role-exec",
-                    timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    input_context_keys=[
-                        item.get("key")
-                        for item in bundle.packet.get("context_specs", [])
-                        if isinstance(item, dict) and isinstance(item.get("key"), str)
-                    ],
-                    prompt_sections=bundle.prompt_sections,
-                    model_route=str(meta.get("route") or "unknown"),
-                    model_output_excerpt=text[:2000],
-                    parsed_output_keys=[],
-                    schema_validation="n/a",
-                    artifact_files=[],
-                    render_command=None,
-                    render_exit_code=None,
-                    duration_ms=int((time.perf_counter() - t0) * 1000),
-                    token_usage=meta.get('token_usage'),
-                    request_metrics=meta.get('request'),
-                    retry_count=0,
-                    failure_reason=None,
-                ),
-            )
         else:
             def validate(parsed):
                 error=validate_role_output(self.role_id,parsed,self._recipe.name)
@@ -186,35 +158,32 @@ class RoleExecutor:
             if schema_error:
                 raise ValueError(f"schema_validation_failed:{schema_error}")
             output = parsed
-            persist_llm_trace(
-                plan=plan,
-                session_id=session_id,
-                trace=LLMTrace(
-                    trace_id=f"{self.role_id}-{int(time.time() * 1000)}",
-                    role_id=self.role_id,
-                    stage=stage.value,
-                    task_id="role-exec",
-                    timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    input_context_keys=[
-                        item.get("key")
-                        for item in bundle.packet.get("context_specs", [])
-                        if isinstance(item, dict) and isinstance(item.get("key"), str)
-                    ],
-                    prompt_sections=bundle.prompt_sections,
-                    model_route=str(meta.get("route") or "unknown"),
-                    model_output_excerpt=json.dumps(parsed, ensure_ascii=False)[:2000],
-                    parsed_output_keys=list(parsed.keys()),
-                    schema_validation="pass",
-                    artifact_files=[],
-                    render_command=None,
-                    render_exit_code=None,
-                    duration_ms=int((time.perf_counter() - t0) * 1000),
-                    token_usage=meta.get('token_usage'),
-                    request_metrics=meta.get('request'),
-                    retry_count=0,
-                    failure_reason=None,
-                ),
-            )
+
+        persist_llm_trace(
+            plan=plan,
+            session_id=session_id,
+            trace=LLMTrace.for_text_role(
+                trace_id=f"{self.role_id}-{int(time.time() * 1000)}",
+                role_id=self.role_id,
+                stage=stage.value,
+                task_id="role-exec",
+                timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                input_context_keys=[
+                    item.get("key")
+                    for item in bundle.packet.get("context_specs", [])
+                    if isinstance(item, dict) and isinstance(item.get("key"), str)
+                ],
+                prompt_sections=bundle.prompt_sections,
+                model_route=str(meta.get("route") or "unknown"),
+                model_output_excerpt=text[:2000] if text_output else json.dumps(parsed, ensure_ascii=False)[:2000],
+                parsed_output_keys=[] if text_output else list(parsed.keys()),
+                schema_validation="n/a" if text_output else "pass",
+                duration_ms=int((time.perf_counter() - t0) * 1000),
+                meta=meta,
+                retry_count=0,
+                failure_reason=None,
+            ),
+        )
 
         duration_ms = int((time.perf_counter() - t0) * 1000)
 

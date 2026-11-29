@@ -103,6 +103,31 @@ def request(send,payload=None):
                            endpoint='https://channel.test/v1/chat/completions',send=send)
 
 
+@pytest.mark.parametrize('relative', ['stages/review.py', 'review_evidence.py'])
+def test_frozen_final_work_rejects_review_implementation_drift_before_request(plan, monkeypatch, relative):
+    from manimind import production_control as control
+    from manimind.execution_control import PROFILES
+    from manimind.production_graph import snapshot
+
+    implementation = Path(control.__file__).resolve().parent / relative
+    bindings = control._work_bindings(plan, 'final')
+    assert str(implementation) in bindings
+    work = {'work_id': 'frozen-review-implementation', 'bindings': bindings,
+            'allowed': [{'stage': 'review', 'task_id': 'review.outputs', 'profile': 'text_audit',
+                         'targets': [''], 'resources': dict(PROFILES['text_audit'])}]}
+    freeze_control(plan, {'active_work': work})
+    checkpoint = snapshot(plan).config
+    ledger = Path(plan.runtime_layout.project_context_dir) / 'request-ledger.sqlite3'
+    assert not ledger.exists()
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: read(path) + (b'changed review implementation' if path == implementation else b''))
+    with pytest.raises(RequestBlocked, match='work_inputs_changed:'):
+        with request_task(plan, 'changed-review', task_id='review.outputs', stage='review', profile='text_audit',
+                          target='', recipe='review-draft', dependencies={'same': 'current evidence'}):
+            pytest.fail('changed review implementation must stop before sending')
+    assert not ledger.exists() and snapshot(plan).config == checkpoint
+
+
 def test_frozen_storyboard_work_rejects_changed_builder_before_generation(plan, monkeypatch):
     from manimind import production_control as control
     from manimind.execution_control import PROFILES
@@ -861,6 +886,155 @@ def test_role_executor_cannot_purchase_work_outside_production_schedule(plan,mon
     monkeypatch.setattr('manimind.role_executor.generate_json_for_role',lambda **_:pytest.fail('unscheduled role call'))
     with pytest.raises(RequestBlocked,match='requires_frozen_production_work'):
         executor.execute(plan=plan,session_id='one',stage=PipelineStage.PLAN,payload={})
+
+
+@pytest.mark.parametrize('kind', ['json', 'text'])
+@pytest.mark.parametrize('persist', [True, False])
+def test_scheduled_role_trace_preserves_output_metadata_and_context_option(plan, monkeypatch, kind, persist):
+    from manimind import production_control as control, role_executor
+    from manimind.execution_control import PROFILES
+    from manimind.models import PipelineStage
+    from manimind.trace_store import query_traces
+
+    role, stage, profile = (('explorer', PipelineStage.SUMMARIZE, 'research') if kind == 'json'
+                            else ('html_worker', PipelineStage.DISPATCH, 'html'))
+    work = {'work_id': 'scheduled-role-trace', 'bindings': control._work_bindings(plan, 'facts'),
+            'allowed': [{'stage': stage.value, 'task_id': 'role-exec', 'profile': profile,
+                         'targets': [''], 'resources': dict(PROFILES[profile])}]}
+    freeze_control(plan, {'active_work': work, 'revisions': {}})
+    meta = {'route': 'fixture', 'token_usage': {'input_tokens': 11, 'output_tokens': 7},
+            'request': {'sent': True}, 'correction_rounds': 2}
+    output = ({key: [] for key in ['document_findings', 'formula_candidates', 'glossary_candidates',
+                                   'story_beats', 'risk_flags', 'source_highlights']}
+              if kind == 'json' else '<html>' + 'content ' * 400 + '</html>')
+    def generate(**kwargs):
+        return (kwargs['validate'](output) if kind == 'json' else output), meta
+    monkeypatch.setattr(role_executor, 'generate_json_for_role', generate)
+    monkeypatch.setattr(role_executor, 'generate_text_for_role', generate)
+    result = role_executor.RoleExecutor(role, cfg='skip').execute(
+        plan=plan, session_id='scheduled-role', stage=stage, payload={}, persist=persist)
+    traces = query_traces(plan, 'scheduled-role')
+    assert result.output == output and result.llm_meta == meta
+    assert len(traces) == 1 and traces[0]['task_id'] == 'role-exec'
+    assert traces[0]['token_usage'] == meta['token_usage'] and traces[0]['request_metrics'] == meta['request']
+    assert traces[0]['retry_count'] == 0 and traces[0]['failure_reason'] is None
+    assert traces[0]['timestamp'].endswith('Z') and traces[0]['duration_ms'] >= 0
+    assert traces[0]['schema_validation'] == ('pass' if kind == 'json' else 'n/a')
+    assert traces[0]['model_output_excerpt'] == (json.dumps(output, ensure_ascii=False) if kind == 'json' else output)[:2000]
+    packets = list((Path(plan.runtime_layout.session_context_root) / 'scheduled-role/context-packets').glob('*.json'))
+    assert bool(packets) is persist
+
+
+@pytest.mark.parametrize('failure', ['schema', 'provider', 'ownership'])
+def test_independent_role_failure_keeps_its_existing_trace_and_context_contract(plan, monkeypatch, failure):
+    from manimind import production_control as control, role_executor
+    from manimind.execution_control import PROFILES
+    from manimind.models import PipelineStage
+    from manimind.trace_store import query_traces
+
+    work = {'work_id': 'role-failure', 'bindings': control._work_bindings(plan, 'facts'),
+            'allowed': [{'stage': 'summarize', 'task_id': 'role-exec', 'profile': 'research',
+                         'targets': [''], 'resources': dict(PROFILES['research'])}]}
+    freeze_control(plan, {'active_work': work, 'revisions': {}})
+    error = LLMRequestError('fixture provider failure')
+    calls = []
+    def generate(**kwargs):
+        calls.append(True)
+        if failure == 'provider':
+            raise error
+        return kwargs['validate']({}), {}
+    monkeypatch.setattr(role_executor, 'generate_json_for_role', generate)
+    kwargs = {'plan': plan, 'session_id': 'role-failure', 'stage': PipelineStage.SUMMARIZE, 'payload': {}}
+    if failure == 'ownership':
+        kwargs['expected_output_keys'] = [plan.project_id + '.narration.script']
+    expected = PermissionError if failure == 'ownership' else LLMRequestError if failure == 'provider' else ValueError
+    with pytest.raises(expected) as caught:
+        role_executor.RoleExecutor('explorer', cfg='skip').execute(**kwargs)
+    if failure == 'provider':
+        assert caught.value is error
+    assert not query_traces(plan, 'role-failure')
+    assert calls == ([] if failure == 'ownership' else [True])
+    packets = list((Path(plan.runtime_layout.session_context_root) / 'role-failure/context-packets').glob('*.json'))
+    assert bool(packets) is (failure != 'ownership')
+    assert not (Path(plan.runtime_layout.project_context_dir) / 'request-ledger.sqlite3').exists()
+
+
+@pytest.mark.parametrize('outcome', ['success', 'failure'])
+def test_production_role_trace_keeps_corrections_and_failure_usage(plan, monkeypatch, outcome):
+    from manimind import executor, production_control as control
+    from manimind.context_assembly import PromptSectionCache
+    from manimind.execution_control import PROFILES
+    from manimind.models import PipelineStage
+    from manimind.prompt_system import explorer_recipe
+    from manimind.trace_store import query_traces
+
+    work = {'work_id': 'production-role-trace', 'bindings': control._work_bindings(plan, 'facts'),
+            'allowed': [{'stage': 'summarize', 'task_id': 'explore.references', 'profile': 'research',
+                         'targets': [''], 'resources': dict(PROFILES['research'])}]}
+    freeze_control(plan, {'active_work': work, 'revisions': {}})
+    meta = {'route': 'fixture', 'token_usage': {'input_tokens': 11, 'output_tokens': 7},
+            'request': {'sent': True}, 'correction_rounds': 2}
+    error = LLMRequestError('fixture transport failure', metadata={
+        'usage': {'input_tokens': 23, 'output_tokens': 3}, 'sent': True, 'correction_rounds': 3})
+    def generate(**kwargs):
+        if outcome == 'failure':
+            raise error
+        output = {key: [] for key in ['document_findings', 'formula_candidates', 'glossary_candidates',
+                                     'story_beats', 'risk_flags', 'source_highlights']}
+        return kwargs['validate'](output), meta
+    monkeypatch.setattr(executor, 'generate_json_for_role', generate)
+    kwargs = {'plan': plan, 'session_id': 'production-trace', 'cfg': object(), 'role_id': 'explorer',
+              'stage': PipelineStage.SUMMARIZE, 'task_id': 'explore.references', 'recipe': explorer_recipe(),
+              'payload': {}, 'prompt_cache': PromptSectionCache()}
+    if outcome == 'failure':
+        with pytest.raises(LLMRequestError) as caught:
+            executor._call_json_role(**kwargs)
+        assert caught.value is error
+    else:
+        executor._call_json_role(**kwargs)
+    traces = query_traces(plan, 'production-trace')
+    assert len(traces) == 1 and traces[0]['task_id'] == 'explore.references'
+    if outcome == 'failure':
+        assert traces[0]['token_usage'] == error.metadata['usage']
+        assert traces[0]['request_metrics'] == error.metadata and traces[0]['retry_count'] == 3
+        assert traces[0]['schema_validation'].startswith('fail:') and traces[0]['failure_reason'].endswith(str(error))
+    else:
+        assert traces[0]['token_usage'] == meta['token_usage'] and traces[0]['request_metrics'] == meta['request']
+        assert traces[0]['retry_count'] == 2 and traces[0]['schema_validation'] == 'pass'
+
+
+@pytest.mark.parametrize('action', ['facts', 'script', 'audio', 'storyboard', 'batch', 'samples', 'repair', 'final'])
+def test_text_work_freezes_trace_implementation_before_any_producer(plan, monkeypatch, action):
+    from manimind import production_control as control
+    from manimind.execution_control import PROFILES
+    from manimind.production_graph import snapshot
+
+    implementation = Path(control.__file__).resolve().parent / 'trace_store.py'
+    bindings = control._work_bindings(plan, action)
+    assert str(implementation) in bindings
+    if action == 'facts':
+        stage, task, profile, target, recipe = 'summarize', 'explore.references', 'research', '', 'explorer-findings'
+    elif action == 'audio':
+        stage, task, profile, target, recipe = 'plan', 'audio.complete_narration', 'tts', 'audio', 'speech'
+    elif action in {'batch', 'samples', 'repair'}:
+        stage, task, profile, target, recipe = 'dispatch', 'render.s2.manim', 'manim', 's2', 'render'
+    elif action == 'final':
+        stage, task, profile, target, recipe = 'review', 'review.outputs', 'text_audit', '', 'review-draft'
+    else:
+        stage, task, profile, target, recipe = 'plan', 'plan.storyboard', 'script', '', 'audio-visual-plan' if action == 'storyboard' else 'continuous-script'
+    work = {'work_id': 'frozen-text-trace', 'bindings': bindings,
+            'allowed': [{'stage': stage, 'task_id': task, 'profile': profile,
+                         'targets': [target], 'resources': dict(PROFILES[profile])}]}
+    freeze_control(plan, {'active_work': work})
+    checkpoint = snapshot(plan).config
+    ledger = Path(plan.runtime_layout.project_context_dir) / 'request-ledger.sqlite3'
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: read(path) + (b'changed trace implementation' if path == implementation else b''))
+    with pytest.raises(RequestBlocked, match='work_inputs_changed:'):
+        with request_task(plan, 'changed-trace', task_id=task, stage=stage, profile=profile,
+                          target=target, recipe=recipe, dependencies={'same': 'approved inputs'}):
+            pytest.fail('changed trace implementation must stop before a producer')
+    assert not ledger.exists() and snapshot(plan).config == checkpoint
 
 
 def test_local_compute_summary_keeps_interrupted_generation_unknown_and_excludes_api_cost(plan):
