@@ -13,7 +13,8 @@
 ## 仓库边界
 
 - `resources/skills/html-animation/`：HTML 动画 skill 与模板资产（白名单并入）。
-- `resources/skills/manim/SKILL.md`：Manim skill 文档副本。
+- `resources/skills/manim/SKILL.md`：项目原创的 Manim worker 操作说明。
+- `pdf/SKILL.md`：项目原创的 PDF 文本摄取说明，读取器位于 `src/manimind/ingest.py`。
 - `scripts/html_to_video.js` 与卡片墙 `export-bridge.js`：当前 HTML / SVG 帧导出适配；所需浏览器与 FFmpeg 显式检测。
 - 编排逻辑统一放在 `src/manimind/`。
 

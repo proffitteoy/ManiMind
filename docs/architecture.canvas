@@ -227,7 +227,7 @@
       "y": -300,
       "width": 320,
       "height": 540,
-      "text": "# 外部与可选执行能力\n\n- `pdf/` -> ingest 增强\n- `resources/skills/html-animation/`\n- `resources/skills/manim/SKILL.md`\n- 隔离 ManimGL -> worker_adapters\n- 独立 GPU speech_service -> tts\n- ElevenLabs 官方 HTTPS TTS -> tts.py\n- 旧Pocket音轨/回执仅兼容复查；环境与权重退役\n- VibeVoice HF整稿 + 独立CPU worker -> local_speech.py\n- TTS退出后独立Whisper ASR -> 整轨检查 -> 唯一实测词边界\n- setup-local-speech只安装/下载，start-local-speech离线准入\n- 新整稿仅做只读测量；旧Pocket增益记录只作历史证据\n- 旧Pocket分组诊断仅兼容读取，不再安装或启动旧模型\n- 本地参考音频 + 文件指纹 -> 音频缓存\n- WAV + 回执 -> timing / review / finalize\n- HTTPS 或维护者已有私有隧道\n\n只调用外部引擎；凭据、主机与权重不入仓库\n\nHyperFrames 参考已退役；固定 HTML / SVG 继续由项目桥接、浏览器和 FFmpeg 导出。",
+      "text": "# 外部与可选执行能力\n\n- `pdf/SKILL.md` 原创说明 -> ingest / 可选 pypdf 文本摄取（无 OCR / 表单脚本）\n- `resources/skills/html-animation/`\n- `resources/skills/manim/SKILL.md` 原创 worker 说明（外部 Manim 渲染）\n- 隔离 ManimGL -> worker_adapters\n- 独立 GPU speech_service -> tts\n- ElevenLabs 官方 HTTPS TTS -> tts.py\n- 旧Pocket音轨/回执仅兼容复查；环境与权重退役\n- VibeVoice HF整稿 + 独立CPU worker -> local_speech.py\n- TTS退出后独立Whisper ASR -> 整轨检查 -> 唯一实测词边界\n- setup-local-speech只安装/下载，start-local-speech离线准入\n- 新整稿仅做只读测量；旧Pocket增益记录只作历史证据\n- 旧Pocket分组诊断仅兼容读取，不再安装或启动旧模型\n- 本地参考音频 + 文件指纹 -> 音频缓存\n- WAV + 回执 -> timing / review / finalize\n- HTTPS 或维护者已有私有隧道\n\n只调用外部引擎；凭据、主机与权重不入仓库\n\nHyperFrames 参考已退役；固定 HTML / SVG 继续由项目桥接、浏览器和 FFmpeg 导出。",
       "color": "5"
     },
     {

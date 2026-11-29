@@ -4,7 +4,7 @@
 
 2026-11-28：口播转换与独立审核同时加载 [数学读法对照表](skills/speech-production/references/mathematical-readings.md)正文，记录 MathCAT 中文 SimpleSpeak 的实际 blob 与项目适配，内容参与指令指纹。HTML 分镜与 worker 额外获得原母版的类组件 CSS；Humanizer 的视频专用说明与 planning/review 同步约束科普内容取舍。详情见[成片质量改进](../docs/成片质量改进-2026-11-28.md)。
 
-`resources/` 用于存放并入项目的第三方精选资产，不再使用独立 `vendor/` 根目录。
+`resources/` 存放项目原创流程说明和第三方精选资产，不再使用独立 `vendor/` 根目录。许可与来源分别见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 和各资源的来源记录。
 
 ## 目录结构
 
@@ -12,20 +12,13 @@
 
 ## 同步方式
 
-使用 `scripts/sync-thirdparty-assets.ps1` 检查固定 HTML 资源；如需同步 Manim 文档，先检查 DryRun：
+使用 `scripts/sync-thirdparty-assets.ps1` 检查固定 HTML 资源：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\sync-thirdparty-assets.ps1 -DryRun
 ```
 
-仅显式传入 Manim 源文件时才覆盖项目副本：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\sync-thirdparty-assets.ps1 `
-  -ManimSkillSource "<上游 SKILL.md 路径>" -DryRun
-```
-
-HTML 卡片墙已固定，不接受批量 HTML 同步；`-HtmlSkillSource` 非空会明确拒绝。Manim 覆盖前须核对项目适配。未给 Manim 源文件时只报告固定 HTML 资源；`-DryRun` 不写文件。项目原创流程 skill 不由第三方同步脚本管理。
+HTML 卡片墙已固定，Manim 说明已改为项目原创；`-HtmlSkillSource` 或 `-ManimSkillSource` 非空均明确拒绝。脚本报告路径存在性，`-DryRun` 不写文件。原创流程 skill 不由第三方同步脚本覆盖。
 
 ## 全流程 skill 与实际入口
 
@@ -33,7 +26,7 @@ HTML 卡片墙已固定，不接受批量 HTML 同步；`-HtmlSkillSource` 非�
 
 | 工作 | 操作说明 | 实际消费者 |
 | --- | --- | --- |
-| PDF提取 | `pdf/SKILL.md`（仓库根目录） | ingest 的既有提取流程；需要时读取 |
+| PDF文本摄取 | `pdf/SKILL.md`（仓库根目录，原创说明） | ingest 使用 pypdf；不附带 OCR、表单或图像导出脚本 |
 | 论文阅读、事实与证据整理 | [paper-research](skills/paper-research/SKILL.md) | explorer-findings、lead-summary |
 | 讲解顺序与内容取舍 | [narrative-planning](skills/narrative-planning/SKILL.md) | planner-brief |
 | 数学理解、完整讲稿、编辑与返修 | [mathematician-humanizer](skills/mathematician-humanizer/SKILL.md) 与[视频讲解说明](skills/mathematician-humanizer/references/video-narration.md) | continuous-script、humanizer-editorial、script-repair；上游运行库核验数学证据 |
@@ -57,4 +50,4 @@ HyperFrames 参考目录、注册与同步入口于 2026-11-29 退役；来源�
 
 LangGraph 重构同步更新原创 speech-production / storyboard / production-review / delivery 的状态归属、独立镜头契约、整体试听与字幕门禁，防止完整 skill 仍要求旧的段落分镜协议。未裁剪第三方模板、字体、Manim 文档或 Humanizer 规则；外部来源及固定版本保持下文记录。
 
-HTML来源固定为 `Unclecheng-li/AI_Animation@3d17ba3eb0b0ea631b593bc646b01b83c8d861e4`，见其 SOURCE.json/ADAPTATION.md；此次只重写操作说明，未修改模板、字体、桥接或许可。Humanizer固定 `proffitteoy/Mathematician-Humanizer@82013b34476389d39d92a16ab78fc4291207e152`；保留数学协议和运行库，增加项目适用说明及原创口播例子，改编前与当前资源哈希分列在 SOURCE.json，不冒充原样镜像。Manim原文作者和未记录的来源信息见其 README，裁去与本项目冲突的独立配音、默认加速和缺失脚本指令。
+HTML来源固定为 `Unclecheng-li/AI_Animation@3d17ba3eb0b0ea631b593bc646b01b83c8d861e4`，见其 SOURCE.json/ADAPTATION.md；此次只重写操作说明，未修改模板、字体、桥接或许可。Humanizer固定 `proffitteoy/Mathematician-Humanizer@82013b34476389d39d92a16ab78fc4291207e152`；保留数学协议和运行库，增加项目适用说明及原创口播例子，改编前与当前资源哈希分列在 SOURCE.json，不冒充原样镜像。Manim 旧副本于 2026-11-29 因许可不可核验而替换为原创说明，PDF 受限包同时退役；具体范围和原因见 [第三方整合](../docs/第三方整合.md#开源许可整理2026-11-29)。
