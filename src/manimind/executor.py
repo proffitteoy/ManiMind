@@ -447,7 +447,7 @@ def _call_json_role(
         persist_llm_trace(
             plan=plan,
             session_id=session_id,
-            trace=LLMTrace(
+            trace=LLMTrace.for_text_role(
                 trace_id=trace_id,
                 role_id=role_id,
                 stage=stage.value,
@@ -459,12 +459,8 @@ def _call_json_role(
                 model_output_excerpt=json.dumps(parsed, ensure_ascii=False)[:2000],
                 parsed_output_keys=list(parsed.keys()),
                 schema_validation="pass",
-                artifact_files=[],
-                render_command=None,
-                render_exit_code=None,
                 duration_ms=int((time.perf_counter() - t0) * 1000),
-                token_usage=meta.get('token_usage'),
-                request_metrics=meta.get('request'),
+                meta=meta,
                 retry_count=int(meta.get('correction_rounds',0)),
                 failure_reason=None,
             ),
@@ -475,7 +471,7 @@ def _call_json_role(
         persist_llm_trace(
             plan=plan,
             session_id=session_id,
-            trace=LLMTrace(
+            trace=LLMTrace.for_text_role(
                 trace_id=trace_id,
                 role_id=role_id,
                 stage=stage.value,
@@ -487,12 +483,9 @@ def _call_json_role(
                 model_output_excerpt=str(exc)[:2000],
                 parsed_output_keys=[],
                 schema_validation=f"fail:{category.value}",
-                artifact_files=[],
-                render_command=None,
-                render_exit_code=None,
                 duration_ms=int((time.perf_counter() - t0) * 1000),
-                token_usage=meta.get('token_usage') or getattr(exc, 'metadata', {}).get('usage'),
-                request_metrics=meta.get('request') or getattr(exc,'metadata',{}),
+                meta={'token_usage': meta.get('token_usage') or getattr(exc, 'metadata', {}).get('usage'),
+                      'request': meta.get('request') or getattr(exc,'metadata',{})},
                 retry_count=int(getattr(exc,'metadata',{}).get('correction_rounds',0)),
                 failure_reason=f"{category.value}:{exc}",
             ),

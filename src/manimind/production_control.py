@@ -163,6 +163,8 @@ def _work_bindings(plan,action: str) -> dict:
     if action=='final':
         paths += [root/'src/manimind/stages/review.py',root/'src/manimind/review_evidence.py']
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.review.evidence'))
+    if action in {'facts','script','audio','storyboard','batch','samples','repair','final'}:
+        paths.append(root/'src/manimind/trace_store.py')
     bindings={**_sources(plan),**{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}}
     if action=='audio' and os.environ.get('MANIMIND_TTS_PROVIDER')=='vibevoice':
         bindings['local_speech_configuration']=work_input_sha256('local_speech_configuration')
