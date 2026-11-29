@@ -19,7 +19,7 @@ python -m uvicorn backend.main:app --reload
 
 ```powershell
 cd frontend/manimind-console
-npm install
+npm ci
 npm run dev
 ```
 

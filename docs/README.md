@@ -1,5 +1,7 @@
 # ManiMind 文档索引
 
+初次使用从 [English README](../README.md) / [中文 README](../README.zh-CN.md) 和[配置与制作指南](getting-started.md)开始。贡献方式见 [CONTRIBUTING](../CONTRIBUTING.md)，许可范围见[第三方声明](../THIRD_PARTY_NOTICES.md)。
+
 ## 当前规范与使用说明
 
 - [强前置条件约束](强前置条件约束.md)
@@ -13,7 +15,7 @@
 - [资源与实际 skill 入口](../resources/README.md)
 - [前端使用说明](../frontend/manimind-console/README.md)
 
-实际启动与制作命令见[根 README](../README.md)。当前资源包括 `pdf/`、固定 HTML 卡片墙、Manim skill 和 Humanizer；HTML / SVG 使用项目导出脚本、浏览器与 FFmpeg。
+实际启动与制作命令见[配置与制作指南](getting-started.md)。当前资源包括 PDF 原创摄取说明、固定 HTML 卡片墙、Manim 原创操作说明和 Humanizer；HTML / SVG 使用项目导出脚本、浏览器与 FFmpeg。
 
 ## 调研、实施与验收记录
 

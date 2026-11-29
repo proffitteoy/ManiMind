@@ -1,52 +1,34 @@
 {
-  "project_id": "riemann-zeta-intro",
-  "title": "黎曼猜想入门科普",
+  "project_id": "pythagoras-demo",
+  "title": "用面积理解勾股定理",
   "source_bundle": {
-    "paper_path": "inputs/papers/riemann-zeta.pdf",
-    "note_paths": [
-      "inputs/notes/outline.md"
-    ],
-    "audience": "高中及本科低年级观众",
-    "style_refs": [
-      "先直觉后公式",
-      "偏明亮的科普视觉"
-    ],
+    "audience": "已学过三角形面积的中学生",
+    "style_refs": ["先说明面积含义，再做几何证明"],
     "documents": [
       {
-        "path": "inputs/papers/riemann-zeta.pdf",
+        "path": "inputs/notes/pythagoras.md",
         "role": "raw_material",
-        "title": "原始论文"
-      },
-      {
-        "path": "inputs/notes/outline.md",
-        "role": "focus_points",
-        "title": "视频重点与制作约束"
+        "title": "勾股定理原创教学笔记"
       }
     ]
   },
   "segments": [
     {
       "id": "seg-01",
-      "title": "问题引入",
-      "goal": "解释为什么质数分布值得研究",
-      "narration": "我们关心的是质数出现的节奏，而不是单个质数本身。",
+      "title": "平方为什么是面积",
+      "goal": "区分边长与正方形面积，限定直角三角形",
+      "narration": "在直角三角形的每条边上画一个正方形，我们要比较的是它们的面积。",
       "modality": "html",
-      "html_motion_notes": [
-        "使用概念流程卡片",
-        "避免复杂公式"
-      ],
-      "estimated_seconds": 18
+      "estimated_seconds": 15
     },
     {
       "id": "seg-02",
-      "title": "ζ 函数定义",
-      "goal": "介绍 zeta 函数与解析延拓的直觉位置",
-      "narration": "这个函数一开始只是级数，但后来被延拓到更大的复平面区域。",
-      "modality": "hybrid",
-      "formulas": [
-        "\\zeta(s)=\\sum_{n=1}^{\\infty} n^{-s}"
-      ],
-      "estimated_seconds": 24
+      "title": "四个三角形的面积证明",
+      "goal": "解释中心正方形并逐步推导面积等式",
+      "narration": "四个全等直角三角形围出一个边长为斜边的正方形，用大正方形减去三角形的面积就得到结论。",
+      "modality": "manim",
+      "formulas": ["(a+b)^2=2ab+c^2", "a^2+b^2=c^2"],
+      "estimated_seconds": 35
     }
   ]
 }
