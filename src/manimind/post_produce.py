@@ -598,7 +598,7 @@ def _build_final_video(
         concat_file = video_dir / list_name
         concat_file.write_text(
             "\n".join(
-                "file '" + item.replace("\\", "/") + "'"
+                "file '{}'".format(item.replace("\\", "/"))
                 for item in clip_paths
             ),
             encoding="utf-8",
