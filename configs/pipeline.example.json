@@ -3,6 +3,13 @@
   "title": "用面积理解勾股定理",
   "source_bundle": {
     "audience": "已学过三角形面积的中学生",
+    "creative_brief": {
+      "topic": "勾股定理的几何解释",
+      "central_question": "为什么直角三角形两条直角边上的正方形面积之和等于斜边上的正方形面积？",
+      "communication_goal": "理解面积关系及直角条件在几何证明中的作用",
+      "allowed_depth": ["面积重排与相等关系"],
+      "default_exclusions": ["与面积主线无关的代数技巧"]
+    },
     "style_refs": ["先说明面积含义，再做几何证明"],
     "documents": [
       {
