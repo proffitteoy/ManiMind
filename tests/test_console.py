@@ -13,6 +13,33 @@ pytest.importorskip('textual')
 
 from test_execution_control import plan
 from manimind.console import ProductionConsole
+from test_narrative_first import narrative_plan
+
+
+def test_panel_requires_a_route_and_approves_the_selected_one(narrative_plan, tmp_path, monkeypatch):
+    from textual.widgets import Select
+    from manimind.production_control import advance, load_control
+    from manimind.context_assembly import approved_narrative
+    plan, _, _ = narrative_plan
+    advance(plan, 'new-panel', 'fixture')
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text(json.dumps(plan.to_dict(), ensure_ascii=False), encoding='utf-8')
+    app = ProductionConsole(manifest, 'new-panel')
+    app.plan = plan
+    commands = []
+    monkeypatch.setattr(app, 'execute_child', lambda command: commands.append(command))
+    async def exercise():
+        async with app.run_test(size=(160,70)) as pilot:
+            await pilot.pause()
+            chooser = app.query_one('#narrative-route', Select)
+            assert chooser.display and chooser.value is Select.NULL
+            await pilot.click('#continue'); await pilot.pause()
+            assert not commands and load_control(plan)['status'] == 'waiting_for_human'
+            chooser.value = 'B'
+            await pilot.pause(); await pilot.click('#continue'); await pilot.pause()
+            assert approved_narrative(plan)['route']['id'] == 'B'
+            assert commands == ['run-to-review'] and load_control(plan)['action'] == 'script'
+    asyncio.run(exercise())
 
 
 def test_console_mounts_and_dispatches_explicit_continue_without_model_calls(plan,tmp_path,monkeypatch):

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,7 @@ RECIPE_SKILLS = {
     "explorer-findings": ("paper-research",),
     "lead-summary": ("paper-research",),
     "planner-brief": ("narrative-planning",),
+    "narrative-options": ("narrative-planning",),
     "continuous-script": ("mathematician-humanizer",),
     "humanizer-editorial": ("mathematician-humanizer",),
     "script-repair": ("mathematician-humanizer",),
@@ -145,7 +146,11 @@ def build_recipe_sections(
 
     sections = [
         section(f"{role_id}.shared-contract", load_shared_prompts),
-        section(f"{role_id}.role-prompt", lambda: load_role_prompt(role_id)),
+        section(f"{role_id}.{recipe.name}.role-prompt", lambda:
+            '现有Planner先做内容取舍再提出候选路线；只返回本轮响应契约，不写讲稿，不替人类选择。'
+            if recipe.name == 'narrative-options' else
+            '依据人类已经批准的唯一路线完成当前写稿任务；内容范围与上下文以本轮响应契约及实际载荷为准。'
+            if packet.get('narrative_first') and role_id == 'coordinator' else load_role_prompt(role_id)),
         section(f"{role_id}.{recipe.name}.system", _system_section),
         section(f"{role_id}.{recipe.name}.quality", _quality_section),
         section(f"{role_id}.{recipe.name}.contract", _contract_section),
@@ -212,8 +217,28 @@ def build_prompt_bundle(
         session_id=session_id,
         allow_disallowed_stage=allow_disallowed_stage,
     )
+    if plan.source_bundle.creative_brief and recipe.name == 'coordinator-storyboard':
+        raise ValueError('narrative_first_requires_continuous_script')
+    if plan.source_bundle.creative_brief and recipe.name in {'continuous-script', 'humanizer-editorial', 'script-repair'}:
+        from .context_assembly import script_writer_payload
+        payload = script_writer_payload(plan, payload)
+        packet['narrative_first'] = True
+        packet['context_specs'] = []
+        packet['required_inputs'] = ['approved_narrative']
+        packet['constraints'].append('只依据获批路线与选中知识写作；narrative_contract逐字保留，不自行扩大选题。')
+        recipe = replace(recipe, task_brief='依据narrative_plan与selected_content完成当前初稿、编辑或返修；'
+            '不再自主选择叙事方向。遵守required_math_conditions，以necessary_sources核对已选结论；'
+            '依据当前稿件、review_feedback和Humanizer实测反馈修正表达。全量原文重建由独立reviewer使用，'
+            'humanizer_task仅含本稿实测反馈，mathematical_audit仅含当前回执摘要；缺失事实报告缺口。')
     # Stable, reusable rules precede paths, project metadata and human feedback.
     sections = build_recipe_sections(packet, recipe)
+    if recipe.name == 'script-preflight' and payload.get('approved_narrative'):
+        sections.append(section('production.narrative-review', lambda:
+            '依据approved_narrative单独审核mainline_relevance、abstraction_level、cognitive_continuity三项，'
+            '加入evidence_checks，status=ok|block|missing。逐段判断是否推进核心问题、深入是否必要、'
+            '前段是否建立后段前提。失败项必须给findings=[{segment_id,quote,reason,suggestion}]，'
+            'quote须是对应正文段落的逐字引文，指出失败位置及具体修法。通过项也须给具体evidence，不能打总体分。'
+            '保留科学核验；发现选中材料缺必要前提时报告缺口，不要求写作者自行引入未批准的支线。'))
     if recipe.name in {'continuous-script','coordinator-storyboard','humanizer-editorial','script-preflight','script-repair'}:
         from .production_quality import NARRATION_PROFILE
         sections.append(section('production.narration-profile',lambda:
@@ -278,6 +303,20 @@ def lead_summary_recipe() -> PromptRecipe:
             "从 documents 正文核对公式、方法和结论边界，不要将 source_excerpt 当作全部材料。",
         ],
     )
+
+
+def narrative_options_recipe() -> PromptRecipe:
+    return PromptRecipe(
+        name='narrative-options', focus='依照人类创作目标取舍内容，再提出可选叙事路线。',
+        deliverable='内容选择表与2–3条独立完整路线；等待人工选择。',
+        task_brief='先按creative_brief的核心问题筛选研究结果。每项说明为什么推进主线，'
+            '选择KEEP/SUPPORT/OMIT。KEEP为所有路线都必须讲的核心，SUPPORT仅在选中时讲，OMIT不进入写稿上下文。'
+            '不得因删技术细节而删去结论成立的必要条件。再用KEEP及必要SUPPORT提出2–3条不同完整路线，不能混写。',
+        response_contract='只输出JSON：content_selection=[{id,title,decision,reason,explanation,required_conditions:[字符串],'
+            'sources:[{path,quote,start_char,end_char}]}]；routes=[{id,title,rationale,central_question,throughline,'
+            'ending_answer,content_ids:[内容id],narrative_arc:[字符串]}]。source.quote必须逐字引用给定文献，'
+            '不确定偏移可省略start_char/end_char，但quote须唯一。每条路线引用全部KEEP，不能引用OMIT。',
+        extra_rules=['研究主题不等于视频主题；路线必须回答创作约束中的问题，并解释每次深入的用途。'])
 
 
 def planner_recipe() -> PromptRecipe:

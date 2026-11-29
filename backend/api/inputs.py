@@ -9,6 +9,8 @@ from typing import Any
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from manimind.bootstrap import repo_root, sanitize_identifier
+from manimind.models import SourceBundle
+from manimind.artifact_store import write_json
 
 router = APIRouter()
 
@@ -127,6 +129,17 @@ async def create_project(body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="missing_project_id")
 
     safe_id = sanitize_identifier(project_id)
+    creative_brief = body.get('creative_brief')
+    if not creative_brief:
+        raise HTTPException(status_code=400, detail='creative_brief_required:请填写核心问题和传播目标')
+    try:
+        SourceBundle(creative_brief=creative_brief)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    manifest_file = repo_root() / 'configs' / f'{safe_id}.json'
+    project_dir = repo_root() / 'runtime' / 'projects' / safe_id
+    if manifest_file.exists() or project_dir.exists():
+        raise HTTPException(status_code=409, detail='project_already_exists:请使用新的项目ID，已有项目从原进度继续')
     inputs_dir = _inputs_dir(safe_id)
     inputs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -147,18 +160,12 @@ async def create_project(body: dict[str, Any]) -> dict[str, Any]:
             "audience": audience,
             "style_refs": style_refs,
             "documents": docs,
+            "creative_brief": creative_brief,
         },
         "segments": segments,
     }
 
-    config_dir = repo_root() / "configs"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    manifest_file = config_dir / f"{safe_id}.json"
-    manifest_file.write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-
-    project_dir = repo_root() / "runtime" / "projects" / safe_id
+    write_json(manifest_file, manifest)
     project_dir.mkdir(parents=True, exist_ok=True)
 
     return {

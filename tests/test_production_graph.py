@@ -501,6 +501,8 @@ def test_migration_is_idempotent_preserves_originals_and_never_sends(plan,monkey
     original_db=database_path(plan)
     # Close SQLite first; deleting only this test fixture allows a legacy import.
     original_db.unlink()
+    # Simulate a different legacy project, not the first fixture's archived state.
+    (original_db.parent/'legacy-v2/production-control.json').unlink()
     state=control._legacy_control(plan)
     state.update(version=2,status='ready',action='audio',approvals=[{
         'checkpoint':'script','binding':legacy_checkpoint_identity(plan,'script',control=state),

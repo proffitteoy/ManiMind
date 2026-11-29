@@ -139,7 +139,7 @@
       "y": -340,
       "width": 340,
       "height": 540,
-      "text": "# workflow / ingest / stages\n\nworkflow：CLI/API/终端唯一 manifest 构建\ningest：摄取 / 提取缓存 / 分块及原文窗口\nstages/summarize：研究扫描 / 归并 / Humanizer\nstages/plan：讲稿 / 双审 / 迁移稿复核 / 原稿保护\nstages/audio：中英口播双审 / 数学英文读法 → 整轨录音 → 实测分析\nASR逐段自动识别语言 / 英文大小写归一\nstages/storyboard：独立镜头 / HTML方案与验证\ncontrol.commit_storyboard：路由与直接依赖失效\nstages/dispatch：字幕/画面组合 / 路由 / 有序提交\n局部返工保留其他镜头，失败前先保存成功证据\nstages/review：逐镜 / 汇总 / 输入复核 / 草案\nstages/package：正式交付 timing/provider 与 producer\n显式 call_role → role_executor 唯一执行核心\n生产/独立各一个受控scope，保留各自校验与trace\ncontract_store：raw schema 后规范化，再内容验证\nexecutor 仅为兼容导出，run_to_review=advance\n旧 StageRunner 仅在 tests/legacy_stage_harness.py，正式 Graph 直接调阶段业务\n调用字典/Future 退出释放，不新增持久状态",
+      "text": "# workflow / ingest / stages\n\nworkflow：CLI/API/终端唯一 manifest 构建\ningest：摄取 / 提取缓存 / 分块及原文窗口\nstages/summarize：研究扫描 / 归并 / Humanizer\nstages/plan：讲稿 / 双审 / 迁移稿复核 / 原稿保护\nstages/audio：中英口播双审 / 数学英文读法 → 整轨录音 → 实测分析\nASR逐段自动识别语言 / 英文大小写归一\nstages/storyboard：独立镜头 / HTML方案与验证\ncontrol.commit_storyboard：路由与直接依赖失效\nstages/dispatch：字幕/画面组合 / 路由 / 有序提交\n局部返工保留其他镜头，失败前先保存成功证据\nstages/review：逐镜 / 汇总 / 输入复核 / 草案\nstages/package：正式交付 timing/provider 与 producer\n显式 call_role → role_executor 唯一执行核心\n生产/独立各一个受控scope，保留各自校验与trace\ncontract_store：raw schema 后规范化，再内容验证\nexecutor 仅为兼容导出，run_to_review=advance\n旧 StageRunner 仅在 tests/legacy_stage_harness.py，正式 Graph 直接调阶段业务\n调用字典/Future 退出释放，不新增持久状态\n新项目：创作目标 → 研究 → 内容取舍/候选路线 → 人工批准 → 写稿\n已有制作记录不自动迁移",
       "color": "4"
     },
     {
@@ -149,7 +149,7 @@
       "y": 260,
       "width": 340,
       "height": 400,
-      "text": "# context_assembly.py + prompt_system.py\n\n- RECIPE_SKILLS按具体任务加载完整操作说明\n- 主分镜audio-visual-plan与实际图片visual-unit-review均接入\n- 相关skill绑定请求/逐镜缓存；音轨复用核对口播instruction_sha256\n- 口播转换/审核加载声音skill与专用提示词\n- skill规则进入现有版本指纹，不新增模型任务\n- 稳定规则在前，动态反馈在后\n- 原文按哈希缓存、分块覆盖\n- 数学复核按偏移取相关窗口\n- build_worker_context裁剪目标段落/公式/实测镜头时间窗\n- 实际图片按容量合并审核\n- 长短期上下文分离\n- source-findings按覆盖/配方身份恢复未审候选；汇总按实际输入容量合并",
+      "text": "# context_assembly.py + prompt_system.py\n\n- RECIPE_SKILLS按具体任务加载完整操作说明\n- 主分镜audio-visual-plan与实际图片visual-unit-review均接入\n- 相关skill绑定请求/逐镜缓存；音轨复用核对口播instruction_sha256\n- 口播转换/审核加载声音skill与专用提示词\n- skill规则进入现有版本指纹，不新增模型任务\n- 稳定规则在前，动态反馈在后\n- 原文按哈希缓存、分块覆盖\n- 数学复核按偏移取相关窗口\n- build_worker_context裁剪目标段落/公式/实测镜头时间窗\n- 实际图片按容量合并审核\n- 长短期上下文分离\n- source-findings按覆盖/配方身份恢复未审候选；汇总按实际输入容量合并\n写稿/编辑/返修：获批路线 + 选中内容/条件/引文\n独立审核保留研究与可追溯原文回查",
       "color": "5"
     },
     {
@@ -238,7 +238,7 @@
       "width": 800,
       "height": 240,
       "color": "3",
-      "text": "# production_quality / audio_timeline / review_evidence\n\n完整录音先保存，ASR与声学疑点为提示\nSoundFile解码/librosa重采样 → Whisper数组接口\n分镜使用段落实测范围或核验后的ASR词时间，段落缺口独立保留\n会话ASR报告经SHA/WAV/时间范围校验 → 分镜逐词采样输入\n口播替换 + ASR内容 / 已确认句级时间 → 分镜前及每镜对应门禁\n无对应证据的剩余正文不能挂到尾部；整体试听不替代对齐\n完整正文/WAV覆盖；各媒介节拍≤45秒；旧方案与缓存预览重验\n可信范围继续预览，完整且确认的段落/句级字幕后交付\n真实关键帧与独立图片审核不可跳过\ncaption_track: 原稿+确认句级时间 → Manim透明条 → 合成审核帧\n字幕轨/源码/帧SHA绑定，状态查询只读\n字幕分行保留西文/数值/显式公式；原稿与实测时间不变"
+      "text": "# production_quality / audio_timeline / review_evidence\n\n完整录音先保存，ASR与声学疑点为提示\nSoundFile解码/librosa重采样 → Whisper数组接口\n分镜使用段落实测范围或核验后的ASR词时间，段落缺口独立保留\n会话ASR报告经SHA/WAV/时间范围校验 → 分镜逐词采样输入\n口播替换 + ASR内容 / 已确认句级时间 → 分镜前及每镜对应门禁\n无对应证据的剩余正文不能挂到尾部；整体试听不替代对齐\n完整正文/WAV覆盖；各媒介节拍≤45秒；旧方案与缓存预览重验\n可信范围继续预览，完整且确认的段落/句级字幕后交付\n真实关键帧与独立图片审核不可跳过\ncaption_track: 原稿+确认句级时间 → Manim透明条 → 合成审核帧\n字幕轨/源码/帧SHA绑定，状态查询只读\n字幕分行保留西文/数值/显式公式；原稿与实测时间不变\n叙事审核：主线/抽象层次/认知衔接\n失败须给正文位置、原因和修法"
     },
     {
       "id": "node-shared-design",
@@ -268,7 +268,7 @@
       "width": 800,
       "height": 375,
       "color": "4",
-      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / SQLite / 项目写锁\ncommand：checkpoint/版本准入，取消先发信号\nGraph直接执行stages，不回调control制作业务\ncontrol：冻结准入 / 批准 / 路由 / 直接依赖失效\nprepare冻结原会话slot/输入/路由/资源与版本\nbegin_stage复核原绑定，含本地交付producer\n制作节点 → 独立human interrupt，不重放生成\nGraph保存结果，退出清除production_context\nstatus在detached plan派生阶段和task_results\nGraph优先；无Graph只读旧任务JSON\nAPI/CLI外层也取同一canonical视图\n无Graph不建库；不写原文缓存或trace索引\n只读WAL可能产生SQLite连接辅助文件\nrun_all/run_to_review均为advance同一函数\n独立镜头批次 → captions → final人审 → delivery\n旧冻结清单保留，源码变化拒绝后显式重新预检"
+      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / SQLite / 项目写锁\ncommand：checkpoint/版本准入，取消先发信号\nGraph直接执行stages，不回调control制作业务\ncontrol：冻结准入 / 批准 / 路由 / 直接依赖失效\nprepare冻结原会话slot/输入/路由/资源与版本\nbegin_stage复核原绑定，含本地交付producer\n制作节点 → 独立human interrupt，不重放生成\nGraph保存结果，退出清除production_context\nstatus在detached plan派生阶段和task_results\nGraph优先；无Graph只读旧任务JSON\nAPI/CLI外层也取同一canonical视图\n无Graph不建库；不写原文缓存或trace索引\n只读WAL可能产生SQLite连接辅助文件\nrun_all/run_to_review均为advance同一函数\n独立镜头批次 → captions → final人审 → delivery\n旧冻结清单保留，源码变化拒绝后显式重新预检\nnarrative_first_required：新项目固定，旧记录不补写\nnarrative.options → 人工选路/编辑 → versions/narrative\n退回事实或叙事：撤销对应批准及下游"
     },
     {
       "id": "node-request-control",

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, fetchLiveJson, projectApiPath } from '@/lib/live-api';
-import { STAGE_LABELS, type Production } from '@/lib/live-transform';
+import { STAGE_LABELS, type Production, type NarrativeRoute } from '@/lib/live-transform';
 const labels: Record<string,string> = {
   continue:'继续', approve:'批准当前版本', return:'退回修改', realign:'重新对齐',
   update_timing:'导入实测时间', cancel:'取消执行', reconcile_request:'保存请求对账决定'
@@ -26,6 +26,7 @@ export function ReviewActions({apiBaseUrl, projectId, sessionId}: {
   const [shot,setShot]=useState('');
   const [listened,setListened]=useState(false);
   const [timing,setTiming]=useState('');
+  const [routeDraft,setRouteDraft]=useState<NarrativeRoute|null>(null);
   const [attempt,setAttempt]=useState('');
   const [resolution,setResolution]=useState('response_received');
   const [evidence,setEvidence]=useState('');
@@ -64,7 +65,8 @@ export function ReviewActions({apiBaseUrl, projectId, sessionId}: {
     setBusy(true);setMessage('');
     try {
       let payload:Record<string,unknown>={};
-      if (action==='approve') payload={listening_checks:{whole_recording:listened}};
+      if (action==='approve') payload=production.checkpoint==='narrative'
+        ? {route:routeDraft} : {listening_checks:{whole_recording:listened}};
       if (action==='return') payload={reason,shot_id:shot || undefined,
         checkpoint:production.checkpoint || (production.phase==='delivery'?'final':undefined)};
       if (action==='update_timing') payload=JSON.parse(timing);
@@ -79,7 +81,7 @@ export function ReviewActions({apiBaseUrl, projectId, sessionId}: {
       const body=await fetchLiveJson<Production>(`${base}/commands`,{method:'POST',headers:{'content-type':'application/json'},
         body:JSON.stringify({action,checkpoint_id:production.checkpoint_id,
           target_version:production.target_version,session_id:sessionId,payload})});
-      setProduction(body);setDraft(null);setConflict(false);setMessage('操作已保存');
+      setProduction(body);setDraft(null);setRouteDraft(null);setConflict(false);setMessage('操作已保存');
       if (action==='return') {setReason('');setShot('');}
       if (action==='update_timing') setTiming('');
       if (action==='reconcile_request') {
@@ -116,6 +118,51 @@ export function ReviewActions({apiBaseUrl, projectId, sessionId}: {
       {typeof issue==='string'?issue:JSON.stringify(issue)}
     </p>)}
     <fieldset disabled={busy} className='space-y-4'>
+    {production?.checkpoint==='narrative' && production.narrative_options && <div className='space-y-4'>
+      <p>核心问题：{production.narrative_options.creative_brief.central_question}</p>
+      <p>传播目标：{production.narrative_options.creative_brief.communication_goal}</p>
+      <fieldset className='space-y-3'>
+        <legend className='font-medium'>选择一条叙事路线</legend>
+        {production.narrative_options.routes.map(route=><label key={route.id} className='block border rounded p-3'>
+          <input type='radio' name='narrative-route' checked={routeDraft?.id===route.id}
+            onChange={()=>{beginDraft();setRouteDraft({...route,content_ids:[...route.content_ids],narrative_arc:[...route.narrative_arc]});}}/>
+          {' '}<strong>{route.title}</strong>
+          <p className='mt-2'>{route.rationale}</p>
+          <ol className='list-decimal pl-5'>{route.narrative_arc.map((beat,index)=><li key={index}>{beat}</li>)}</ol>
+          <p className='mt-2'>最后回答：{route.ending_answer}</p>
+        </label>)}
+      </fieldset>
+      {routeDraft && <fieldset className='space-y-3'>
+        <legend className='font-medium'>按你的想法修改这条路线</legend>
+        {(['central_question','throughline','ending_answer'] as const).map(key=><label key={key} className='block'>
+          {({central_question:'核心问题',throughline:'如何推进主线',ending_answer:'最终给观众的答案'})[key]}
+          <textarea value={routeDraft[key]} onChange={event=>{beginDraft();setRouteDraft({...routeDraft,[key]:event.target.value});}}
+            className='block border rounded p-2 w-full'/>
+        </label>)}
+        <label className='block'>叙事顺序（每行一步）
+          <textarea value={routeDraft.narrative_arc.join('\n')}
+            onChange={event=>{beginDraft();setRouteDraft({...routeDraft,narrative_arc:event.target.value.split('\n')});}}
+            className='block border rounded p-2 w-full'/>
+        </label>
+      </fieldset>}
+      <details open>
+        <summary className='font-medium'>核对内容取舍</summary>
+        <ul className='space-y-3 mt-3'>{production.narrative_options.content_selection.map(item=><li key={item.id} className='border rounded p-3'>
+          <strong>{({KEEP:'主线必讲',SUPPORT:'按需辅助',OMIT:'本期不讲'})[item.decision]} · {item.title}</strong>
+          <p>{item.reason}</p>
+          {item.required_conditions.length>0 && <p>必要条件：{item.required_conditions.join('；')}</p>}
+          {routeDraft && item.decision==='SUPPORT' && <label>
+            <input type='checkbox' checked={routeDraft.content_ids.includes(item.id)} onChange={event=>{beginDraft();setRouteDraft({
+              ...routeDraft,content_ids:event.target.checked?[...routeDraft.content_ids,item.id]:routeDraft.content_ids.filter(id=>id!==item.id)});}}/>
+            {' '}在选中路线中使用
+          </label>}
+          {item.sources.length>0 && <details><summary>查看来源引文</summary>
+            {item.sources.map((source,index)=><blockquote key={index} className='my-2 border-l-2 pl-3'>{source.quote}</blockquote>)}
+          </details>}
+        </li>)}</ul>
+      </details>
+      <p>确认后批准这条路线，才会开放写稿；需要重新取舍时，可在下方填写修改意见退回。</p>
+    </div>}
     {production?.checkpoint==='audio' && production.available_actions.includes('approve') &&
       <label className='block'><input type='checkbox' checked={listened} onChange={event=>{beginDraft();setListened(event.target.checked);}}/>
         {' '}已完整试听并整体认可这条录音（识别与声学疑点供参考）</label>}
@@ -173,7 +220,10 @@ export function ReviewActions({apiBaseUrl, projectId, sessionId}: {
     </div>}
     <div className='flex gap-3 flex-wrap'>
       {production?.available_actions.map(action=><button key={action} type='button'
-        disabled={busy || needsReview || (action==='approve' && production.checkpoint==='audio' && !listened)
+        disabled={busy || needsReview || (action==='approve' && production.checkpoint==='narrative' && (!routeDraft
+            || !routeDraft.central_question.trim() || !routeDraft.throughline.trim() || !routeDraft.ending_answer.trim()
+            || !routeDraft.narrative_arc.length || routeDraft.narrative_arc.some(beat=>!beat.trim())))
+          || (action==='approve' && production.checkpoint==='audio' && !listened)
           || (action==='reconcile_request' && (!evidence.trim() || !selectedAttempt
             || (requestResolution==='response_received' && !providerResponse.trim())
             || (requestResolution==='retry_authorized' && !acceptDuplicateCost)

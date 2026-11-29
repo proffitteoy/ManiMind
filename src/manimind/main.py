@@ -148,7 +148,7 @@ def _configure_parser() -> argparse.ArgumentParser:
             control_parser.add_argument('--all',action='store_true')
             control_parser.add_argument('--output',type=Path)
         if name=='rework-plan':
-            control_parser.add_argument('--checkpoint',required=True,choices=['facts','script','audio','storyboard','batch','final'])
+            control_parser.add_argument('--checkpoint',required=True,choices=['facts','narrative','script','audio','storyboard','batch','final'])
             control_parser.add_argument('--segment')
             control_parser.add_argument('--shot')
     timeline_parser = subparsers.add_parser('timeline-update',help='导入人工句子/关键词时间标记JSON')
@@ -218,7 +218,7 @@ def _configure_parser() -> argparse.ArgumentParser:
         help="人工审核对应的会话标识",
     )
     review_parser.add_argument("--reason", type=str, default=None)
-    review_parser.add_argument('--checkpoint',choices=['facts','script','audio','storyboard','batch','final'])
+    review_parser.add_argument('--checkpoint',choices=['facts','narrative','script','audio','storyboard','batch','final'])
     review_parser.add_argument('--segment',default=None)
     review_parser.add_argument('--shot',default=None)
     review_parser.add_argument('--binding',default=None)

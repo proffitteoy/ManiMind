@@ -1,5 +1,7 @@
 # ManiMind
 
+新项目统一采用 Narrative-First：填写核心问题和传播目标 → 研究 → 人工选择或修改路线 → 写稿与独立审核。网页和终端均接入；已有制作记录保持原流程。示例见 [pipeline.example.json](configs/pipeline.example.json)，操作与验证边界见[制作质量流程](docs/制作质量流程.md#narrative-first2026-11-29)。
+
 **将论文和笔记转为数学讲解视频，在每个制作节点审阅和确认。**
 
 [![CI](https://github.com/proffitteoy/ManiMind/actions/workflows/ci.yml/badge.svg)](https://github.com/proffitteoy/ManiMind/actions/workflows/ci.yml)

@@ -30,6 +30,24 @@ def test_hybrid_segment_dispatches_all_expected_workers() -> None:
     assert workers == {WorkerKind.HTML, WorkerKind.MANIM, WorkerKind.SVG}
 
 
+def test_creative_brief_roundtrips_through_the_existing_manifest_builder(manifest_payload):
+    brief = {'central_question': '为什么需要跨尺度观察？', 'communication_goal': '理解尺度变化提供的信息',
+             'allowed_depth': ['环的出现与消失'], 'default_exclusions': ['实现参数']}
+    manifest_payload['source_bundle']['creative_brief'] = brief
+    plan = build_project_plan_from_manifest(manifest_payload)
+    assert plan.source_bundle.creative_brief == brief
+    assert plan.source_bundle.to_dict()['creative_brief'] == brief
+    assert build_project_plan_from_manifest(plan.to_dict()).source_bundle.creative_brief == brief
+    assert 'creative_brief' not in SourceBundle().to_dict()
+
+
+@pytest.mark.parametrize('brief', [None, [], {'central_question': '问题'},
+    {'central_question': ' ', 'communication_goal': '目标'}])
+def test_invalid_creative_brief_is_rejected_before_production(brief):
+    with pytest.raises(ValueError, match='creative_brief'):
+        SourceBundle(creative_brief=brief)
+
+
 def test_html_segment_only_dispatches_html_worker() -> None:
     plan = build_project_plan(
         project_id="demo",

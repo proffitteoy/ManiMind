@@ -70,6 +70,13 @@ def plan(tmp_path):
         SegmentSpec(id='s1',title='one',goal='explain',narration='可信事实。',modality=SegmentModality.HTML),
         SegmentSpec(id='s2',title='two',goal='explain',narration='继续解释。',modality=SegmentModality.MANIM)])
     result.runtime_layout = build_runtime_layout('control-test',root=tmp_path)
+    # Existing-flow fixtures represent a project created before Narrative-First
+    # became mandatory. New-project tests remove this actual legacy record.
+    from manimind.production_control import _legacy_control, state_path
+    from manimind.artifact_store import write_json
+    legacy = _legacy_control(result)
+    legacy.pop('narrative_first_required', None)
+    write_json(state_path(result), legacy)
     return result
 
 

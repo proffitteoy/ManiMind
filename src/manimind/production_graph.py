@@ -22,7 +22,7 @@ class ProductionState(TypedDict):
     control: dict
 
 
-ACTIONS = ('facts', 'script', 'audio', 'storyboard', 'samples', 'batch', 'repair', 'captions', 'final', 'delivery')
+ACTIONS = ('facts', 'narrative', 'script', 'audio', 'storyboard', 'samples', 'batch', 'repair', 'captions', 'final', 'delivery')
 
 
 def database_path(plan) -> Path:
@@ -58,9 +58,12 @@ def execute_stage(plan, state):
                 prompt_cache=PromptSectionCache(),call_role=role_executor.call_json_role)
         state['rebuild_facts'] = False
         state['facts_binding'] = control.checkpoint_binding(plan,'facts')
-        action = 'script'
-        state['action'] = 'script'
+        action = 'narrative' if plan.source_bundle.creative_brief else 'script'
+        state['action'] = action
         plan.production_context.update(state)
+    if action == 'narrative':
+        planning.run_narrative_stage(plan=plan, session_id=session_id, cfg=config(), prompt_cache=PromptSectionCache())
+        return control.wait_for_review(plan, state, 'narrative', 'script')
     if action == 'script':
         if state.get('reaudit_script'):
             planning.reaudit_preserved_script(plan,session_id,config())

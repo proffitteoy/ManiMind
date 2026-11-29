@@ -99,7 +99,19 @@ export type PendingRequest = {
   currency?: string | null;
 };
 
+export type NarrativeRoute = {
+  id: string; title: string; rationale: string; central_question: string;
+  throughline: string; ending_answer: string; content_ids: string[]; narrative_arc: string[];
+};
+
 export type Production = {
+  narrative_first_required?: boolean;
+  narrative_options?: {
+    creative_brief: {central_question: string; communication_goal: string};
+    routes: NarrativeRoute[];
+    content_selection: {id: string; title: string; decision: "KEEP"|"SUPPORT"|"OMIT"; reason: string;
+      required_conditions: string[]; sources: {path: string; quote: string}[]}[];
+  } | null;
   project_id?: string;
   session_id?: string | null;
   status: string;
@@ -153,9 +165,10 @@ const STAGE_ORDER = [
   'review', 'post_produce', 'package', 'done'
 ];
 
-export const PRODUCTION_STAGES = ['research', 'script', 'audio', 'storyboard', 'render', 'captions', 'final', 'delivery', 'done'];
+export const PRODUCTION_STAGES = ['research', 'narrative', 'script', 'audio', 'storyboard', 'render', 'captions', 'final', 'delivery', 'done'];
 
 export const STAGE_LABELS: Record<string, string> = {
+  narrative: "内容取舍与叙事路线",
   research:'资料研究', script:'讲稿审核', audio:'完整试听', storyboard:'分镜与样片', render:'分批渲染', captions:'字幕准备', final:'最终审核', delivery:'交付',
   ingest: '素材导入',
   summarize: '内容摘要',
@@ -177,7 +190,9 @@ export function runtimeState(runtime: RuntimeResponse | null): RuntimeState | nu
   return production ? {
     project_id: runtime.project_id,
     current_stage: production.status === 'complete' ? 'done' : production.phase,
-    stages: PRODUCTION_STAGES,
+    stages: production.narrative_first_required || production.narrative_options
+      || production.current_versions?.narrative || production.phase === 'narrative'
+      ? PRODUCTION_STAGES : PRODUCTION_STAGES.filter(stage => stage !== 'narrative'),
     updated_at: production.updated_at ?? runtime.state?.updated_at ?? ''
   } : runtime?.state ?? null;
 }

@@ -20,6 +20,12 @@ Windows workflows. Offline CI runs on Windows and Linux; complete media
 production on other platforms has not been validated. Model access, speech and
 rendering tools require configuration.
 
+New projects use Narrative-First: define the central question and communication goal,
+research the sources, then choose or edit a proposed narrative route before script writing.
+Writers and editors receive only the approved content and necessary conditions; independent
+reviewers retain the research context. Existing project checkpoints keep their current flow.
+See the [example manifest](configs/pipeline.example.json) and [workflow details](docs/制作质量流程.md#narrative-first2026-11-29).
+
 ## What it gives you
 
 - **A reviewable production process.** Inspect the script, full narration,
@@ -34,7 +40,10 @@ rendering tools require configuration.
 
 ```mermaid
 flowchart LR
-    Sources[Papers and notes] --> Script[Research and script]
+    Brief[Creative brief] --> Sources[Papers and notes]
+    Sources --> Research[Research and content selection]
+    Research --> Narrative[Choose and approve a narrative route]
+    Narrative --> Script[Script and independent review]
     Script --> Audio[Full narration]
     Audio --> Shots[Storyboard and sample shots]
     Shots --> Batches[Render batches]

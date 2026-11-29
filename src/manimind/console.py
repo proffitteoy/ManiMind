@@ -43,6 +43,7 @@ class ProductionConsole(App):
     def compose(self) -> ComposeResult:
         yield Header()
         yield Static(id='summary')
+        yield Select([], prompt='请选择叙事路线，确认后再写稿', id='narrative-route')
         with Horizontal(id='body'):
             with VerticalScroll():
                 yield Static('本轮工作、累计用量与费用')
@@ -96,6 +97,13 @@ class ProductionConsole(App):
                 return
             self.last_state = signature
             self.shown_state=current
+            narrative = current.get('narrative_options')
+            chooser = self.query_one('#narrative-route', Select)
+            chooser.display = bool(narrative)
+            if narrative and getattr(self, 'narrative_checkpoint', None) != current['checkpoint_id']:
+                chooser.set_options([(r['title'], r['id']) for r in narrative['routes']])
+                chooser.value = Select.NULL
+                self.narrative_checkpoint = current['checkpoint_id']
             timing_available='update_timing' in current['available_actions']
             editing=current.get('checkpoint')=='audio' and current['status']=='waiting_for_human'
             self.query_one('#timeline').display=timing_available
@@ -118,6 +126,7 @@ class ProductionConsole(App):
             from .production_control import _read
             checkpoint = current.get('checkpoint')
             payload = (_read(self.plan,'research.summary') if checkpoint=='facts' else
+                       narrative if narrative else
                        _read(self.plan,'narration.script') if checkpoint=='script' else
                        _read(self.plan,'storyboard.master') if checkpoint=='storyboard' else current.get('preview',{}))
             self.query_one('#artifacts',TextArea).load_text(json.dumps(payload,ensure_ascii=False,indent=2))
@@ -242,8 +251,12 @@ class ProductionConsole(App):
                     return
                 if current['status']=='waiting_for_human':
                     shown=self.shown_state
+                    choice = self.query_one('#narrative-route', Select).value
+                    if shown.get('checkpoint') == 'narrative' and not isinstance(choice, str):
+                        raise ValueError('请先选择叙事路线；需要调整时填写修改意见退回规划。')
                     submit_command(self.plan,action='approve',checkpoint_id=shown['checkpoint_id'],target_version=shown['target_version'],session_id=self.session_id,listening_checks={
-                        'whole_recording':self.query_one('#listen-whole_recording',Checkbox).value})
+                        'whole_recording':self.query_one('#listen-whole_recording',Checkbox).value},
+                        **({'route_id': choice} if shown.get('checkpoint') == 'narrative' else {}))
                 self.execute_child('finalize' if load_control(self.plan)['status']=='complete' else 'run-to-review')
             self.refresh_state()
         except (OSError,ValueError,RuntimeError) as exc:

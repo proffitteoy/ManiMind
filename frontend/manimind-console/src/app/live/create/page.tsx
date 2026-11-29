@@ -25,6 +25,10 @@ export default function CreateProjectPage() {
   const [projectId, setProjectId] = useState('');
   const [title, setTitle] = useState('');
   const [audience, setAudience] = useState('数学本科生');
+  const [centralQuestion, setCentralQuestion] = useState('');
+  const [communicationGoal, setCommunicationGoal] = useState('');
+  const [allowedDepth, setAllowedDepth] = useState('');
+  const [defaultExclusions, setDefaultExclusions] = useState('');
   const [styleRefs, setStyleRefs] = useState<string[]>([]);
   const [documents, setDocuments] = useState<DocEntry[]>([
     { file: null, role: 'raw_material', title: '', consumer_roles: '' },
@@ -47,7 +51,7 @@ export default function CreateProjectPage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!projectId.trim()) return;
+    if (!projectId.trim() || !centralQuestion.trim() || !communicationGoal.trim()) return;
     setSubmitting(true);
     setResult(null);
 
@@ -74,6 +78,13 @@ export default function CreateProjectPage() {
           title,
           audience,
           style_refs: styleRefs,
+          creative_brief: {
+            topic: title.trim(),
+            central_question: centralQuestion.trim(),
+            communication_goal: communicationGoal.trim(),
+            allowed_depth: allowedDepth.split('\n').map((line) => line.trim()).filter(Boolean),
+            default_exclusions: defaultExclusions.split('\n').map((line) => line.trim()).filter(Boolean),
+          },
           segments: [],
         }),
       });
@@ -89,10 +100,37 @@ export default function CreateProjectPage() {
     <div className="space-y-8">
       <div>
         <h1 className="text-2xl font-bold text-white">新建项目</h1>
-        <p className="mt-1 text-sm text-slate-400">创建新的数学科普动画项目，上传输入文档</p>
+        <p className="mt-1 text-sm text-slate-400">先确定视频要回答的问题，再研究资料；你选定叙事路线后才开始写稿。</p>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-6">
+        <div className="rounded-2xl border border-white/10 bg-white/5 p-6 backdrop-blur">
+          <h2 className="text-lg font-semibold text-white">视频创作目标</h2>
+          <p className="mt-1 text-sm text-slate-400">例如研究主题是持续同调，视频可以回答“数学家怎样从一堆散点中发现形状？”</p>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="central-question" className="block text-sm text-slate-300">本期要回答的核心问题</label>
+              <textarea id="central-question" value={centralQuestion} onChange={(event) => setCentralQuestion(event.target.value)} required
+                className="mt-1 w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2.5 text-white" />
+            </div>
+            <div>
+              <label htmlFor="communication-goal" className="block text-sm text-slate-300">希望观众看完后理解什么</label>
+              <textarea id="communication-goal" value={communicationGoal} onChange={(event) => setCommunicationGoal(event.target.value)} required
+                className="mt-1 w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2.5 text-white" />
+            </div>
+            <div>
+              <label htmlFor="allowed-depth" className="block text-sm text-slate-300">允许深入的内容（可选，每行一项）</label>
+              <textarea id="allowed-depth" value={allowedDepth} onChange={(event) => setAllowedDepth(event.target.value)}
+                className="mt-1 w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2.5 text-white" />
+            </div>
+            <div>
+              <label htmlFor="default-exclusions" className="block text-sm text-slate-300">本期默认不展开的内容（可选，每行一项）</label>
+              <textarea id="default-exclusions" value={defaultExclusions} onChange={(event) => setDefaultExclusions(event.target.value)}
+                className="mt-1 w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2.5 text-white" />
+            </div>
+          </div>
+        </div>
+
         <div className="rounded-2xl border border-white/10 bg-white/5 p-6 backdrop-blur">
           <h2 className="text-lg font-semibold text-white">基本信息</h2>
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -222,7 +260,7 @@ export default function CreateProjectPage() {
 
         <button
           type="submit"
-          disabled={submitting || !projectId.trim()}
+          disabled={submitting || !projectId.trim() || !centralQuestion.trim() || !communicationGoal.trim()}
           className="w-full rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 px-6 py-3 text-base font-semibold text-white shadow-lg transition hover:from-indigo-500 hover:to-purple-500 disabled:opacity-50"
         >
           {submitting ? '创建中...' : '创建项目'}

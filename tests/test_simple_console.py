@@ -147,6 +147,7 @@ def test_review_reader_escapes_source_html_and_has_no_remote_resources(plan):
 
 def test_unavailable_audio_actions_cannot_jump_a_new_project_past_research(plan):
     from manimind.production_control import decide
+    state_path(plan).unlink()
     with pytest.raises(ValueError,match='checkpoint_not_available'):
         decide(plan,'one',decision='return',checkpoint='audio',timing_only=True,reason='修正时间')
     assert not state_path(plan).exists()
@@ -382,3 +383,34 @@ def test_stale_audio_accepts_return_and_preserves_script_and_wave(
     assert audio.read_bytes() == wave_before
     record = json.loads(Path(result['feedback'][-1]['path']).read_text(encoding='utf-8'))
     assert record['checkpoint'] == 'audio' and record['reason'] == feedback and record['segment_id'] == target
+
+
+def test_new_project_console_collects_the_goal_without_starting_production(plan, tmp_path, monkeypatch):
+    from manimind import workflow
+    from manimind.bootstrap import build_runtime_layout
+    state_path(plan).unlink()
+    manifest = tmp_path / 'new-project.json'
+    manifest.write_text(json.dumps(plan.to_dict(), ensure_ascii=False), encoding='utf-8')
+    monkeypatch.setattr(workflow, 'build_runtime_layout', lambda project: build_runtime_layout(project, root=tmp_path))
+    answers = iter(['为什么要观察多个尺度？', '理解环的出现与消失。', '退出'])
+    ui.run_console(manifest, 'new-project', read=lambda _: next(answers), open_file=lambda _: None,
+                   run_part=lambda *_: pytest.fail('filling a brief must not start production'))
+    brief = json.loads(manifest.read_text(encoding='utf-8'))['source_bundle']['creative_brief']
+    assert brief == {'central_question': '为什么要观察多个尺度？', 'communication_goal': '理解环的出现与消失。'}
+    from manimind.production_graph import database_path
+    assert not database_path(plan).exists() and not state_path(plan).exists()
+
+
+@pytest.mark.parametrize('answers', [['退出'], ['问题', '退出'], ['问题', ' ']])
+def test_new_project_console_can_exit_without_saving_or_running(plan, tmp_path, monkeypatch, answers):
+    from manimind import workflow
+    from manimind.bootstrap import build_runtime_layout
+    state_path(plan).unlink()
+    manifest = tmp_path / 'new-project.json'
+    manifest.write_text(json.dumps(plan.to_dict(), ensure_ascii=False), encoding='utf-8')
+    before = manifest.read_bytes()
+    monkeypatch.setattr(workflow, 'build_runtime_layout', lambda project: build_runtime_layout(project, root=tmp_path))
+    responses = iter(answers)
+    ui.run_console(manifest, 'new-project', read=lambda _: next(responses), open_file=lambda _: None,
+                   run_part=lambda *_: pytest.fail('cancelled brief must not run'))
+    assert manifest.read_bytes() == before and not state_path(plan).exists()

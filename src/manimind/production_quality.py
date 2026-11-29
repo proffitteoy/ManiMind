@@ -268,7 +268,38 @@ def require_script_audit(audit: dict, candidate: dict, *, phase: str, require_la
             **({'scope':'narration'} if narration_only else {})}
 
 
+def require_narrative_audit(audit: dict, candidate: dict, approved: dict, *, contract_only=False) -> None:
+    route = approved['route']
+    if any(candidate['narrative_contract'].get(key) != route[key]
+           for key in ('central_question', 'throughline', 'ending_answer')):
+        raise ValueError('approved_narrative_contract_changed')
+    checks = audit.get('evidence_checks', [])
+    by_name = {row['name']: row for row in checks}
+    segments = {row['segment_id']: row['narration'] for row in candidate['segments']}
+    for name in ('mainline_relevance', 'abstraction_level', 'cognitive_continuity'):
+        row = by_name.get(name, {})
+        if row.get('status') not in {'ok', 'block', 'missing'} or not str(row.get('evidence') or '').strip():
+            raise ValueError('narrative_audit_missing:' + name)
+        if row['status'] != 'ok':
+            findings = row.get('findings', [])
+            if not findings or any(not isinstance(f, dict) or f.get('segment_id') not in segments
+                    or not isinstance(f.get('quote'), str) or not f['quote'] or f['quote'] not in segments[f['segment_id']]
+                    or not str(f.get('reason') or '').strip() or not str(f.get('suggestion') or '').strip()
+                    for f in findings):
+                raise ValueError('narrative_audit_location_required:' + name)
+            if not contract_only:
+                raise ValueError('narrative_audit_blocked:' + name)
+
+
 def require_preproduction(script: dict, plan=None) -> None:
+    quality = script.get('production_quality', {})
+    if plan is not None and plan.source_bundle.creative_brief:
+        from .context_assembly import approved_narrative
+        approved = approved_narrative(plan)
+        if quality.get('narrative_decision_sha256') != fingerprint(approved):
+            raise ValueError('script_narrative_decision_changed')
+        require_narrative_audit(quality.get('final_audit', {}).get('audit', {}),
+            script_content(script.get('script_outline', []), script.get('narrative_contract', {})), approved)
     if script.get('writing_version') == 3:
         from . import humanizer
         humanizer.bind_text(script['full_narration'], [dict(row) for row in script['script_outline']])
