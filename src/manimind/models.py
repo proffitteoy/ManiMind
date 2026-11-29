@@ -124,8 +124,15 @@ class SourceBundle:
     audience: str = "大众观众"
     style_refs: list[str] = field(default_factory=list)
     documents: list[InputDocument] = field(default_factory=list)
+    creative_brief: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.creative_brief, dict):
+            raise ValueError('creative_brief_must_be_object')
+        if self.creative_brief:
+            for name in ('central_question', 'communication_goal'):
+                if not isinstance(self.creative_brief.get(name), str) or not self.creative_brief[name].strip():
+                    raise ValueError('creative_brief_required:' + name)
         self.documents = [InputDocument(**item) if isinstance(item, dict) else item
                           for item in self.documents]
 
@@ -137,6 +144,8 @@ class SourceBundle:
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["documents"] = [doc.to_dict() for doc in self.documents]
+        if not self.creative_brief:
+            d.pop('creative_brief')
         return d
 
 

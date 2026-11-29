@@ -98,6 +98,9 @@ def _validate_production_response(raw, *, role_id, recipe, plan, payload, valida
             humanizer.source_documents(load_source_context(plan)['docs']), payload['full_narration'],
             parsed.get('humanizer_review'), task['reconstruction']['reconstruction_sha256'])
         humanizer.focus_coverage(payload.get('production_brief', []), parsed.get('focus_coverage', []), payload['full_narration'])
+        if payload.get('approved_narrative') and payload.get('baseline'):
+            from .production_quality import require_narrative_audit
+            require_narrative_audit(parsed, payload['candidate'], payload['approved_narrative'], contract_only=True)
     if role_id == 'coordinator' and recipe.name in {'continuous-script', 'humanizer-editorial', 'script-repair'}:
         from . import humanizer
         from .production_quality import validate_script
@@ -106,6 +109,11 @@ def _validate_production_response(raw, *, role_id, recipe, plan, payload, valida
         issues = validate_script(outline, narrative)
         if issues:
             raise ValueError('script_content_contract_failed:' + json.dumps(issues, ensure_ascii=False))
+        if plan.source_bundle.creative_brief:
+            from .context_assembly import approved_narrative
+            route = approved_narrative(plan)['route']
+            if any(narrative.get(key) != route[key] for key in ('central_question', 'throughline', 'ending_answer')):
+                raise ValueError('approved_narrative_contract_changed')
     if recipe.name == 'swiss-shot-plan':
         from .swiss_production import validate_shot_plan
         validate_shot_plan(parsed.get('swiss_shots'), payload['entries'])

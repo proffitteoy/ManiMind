@@ -12,10 +12,11 @@ import unicodedata
 from .audio_timeline import timeline_path
 from .bootstrap import sanitize_identifier
 from .workflow import load_project_plan
+from .artifact_store import write_json as _write_json
 from .production_control import (_read, decide, load_control,
                                  project_lock, rework_preview, save_timeline, status)
 
-PARTS = {'facts': '资料理解与方向', 'script': '完整讲稿', 'spoken-reading':'数学与英文口播转换', 'audio': '完整配音',
+PARTS = {'facts': '资料理解与方向', 'narrative': '内容取舍与叙事路线', 'script': '完整讲稿', 'spoken-reading':'数学与英文口播转换', 'audio': '完整配音',
          'storyboard': '分镜与代表样片', 'batch': '本批画面', 'final': '最终成片',
          'samples': '代表样片', 'repair': '局部修改', 'captions': '原稿字幕与 Manim 渐显', 'delivery': '正式交付'}
 CONTINUE = {'继续', 'c', 'continue'}
@@ -161,7 +162,20 @@ def review_page(plan, current, *, audio_review_error=None):
         if path and Path(path).is_file():
             uri = esc(Path(path).resolve().as_uri())
             body.append(f'<p><a href="{uri}">{esc(title)}</a></p>')
-    if checkpoint == 'facts':
+    if checkpoint == 'narrative':
+        options = _read(plan, 'narrative.options')
+        brief = options.get('creative_brief', {})
+        body.append(f'<p>核心问题：{esc(brief.get("central_question", ""))}</p>'
+                    f'<p>传播目标：{esc(brief.get("communication_goal", ""))}</p>')
+        for route in options.get('routes', []):
+            body.append(f'<h2>{esc(route["id"])} · {esc(route["title"])}</h2>'
+                        f'<p>{esc(route["rationale"])}</p><p>{esc(route["throughline"])}</p>'
+                        '<ol>'+''.join(f'<li>{esc(beat)}</li>' for beat in route['narrative_arc'])+'</ol>')
+        body.append('<h2>内容取舍</h2>')
+        for item in options.get('content_selection', []):
+            body.append(f'<p><strong>{esc(item["decision"])} · {esc(item["title"])}</strong>：{esc(item["reason"])}</p>')
+        body.append('<p>在终端输入“选择路线 ID”；需要调整时使用“导入路线 JSON路径”，或提交修改意见重新规划。</p>')
+    elif checkpoint == 'facts':
         def readable(value):
             if isinstance(value, dict):
                 return '<dl>'+''.join(f'<dt>{esc(k)}</dt><dd>{readable(v)}</dd>' for k,v in value.items())+'</dl>'
@@ -379,6 +393,20 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
     print('ManiMind：做完一部分就停下。输入“继续”往下做，直接打字提出修改，输入“退出”稍后再来。')
     shown = None
     try:
+        if status(plan).get('narrative_first_required') and not plan.source_bundle.creative_brief:
+            print('新项目先确定创作目标：填写后研究资料，再由你选择叙事路线。')
+            question = read('本期视频要回答的核心问题（输入“退出”取消） > ').strip()
+            if question.lower() in EXIT or not question:
+                print('尚未保存创作目标，项目未启动。')
+                return
+            goal = read('希望观众看完后理解什么（输入“退出”取消） > ').strip()
+            if goal.lower() in EXIT or not goal:
+                print('尚未保存创作目标，项目未启动。')
+                return
+            payload = json.loads(manifest.read_text(encoding='utf-8-sig'))
+            payload['source_bundle']['creative_brief'] = {'central_question': question, 'communication_goal': goal}
+            _write_json(manifest, payload)
+            plan = load_project_plan(manifest)
         while True:
             current = status(plan)
             if current['status'] == 'running':
@@ -458,6 +486,17 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                            **json.loads(path.read_text(encoding='utf-8-sig')))
                     print('对账决定已保存；没有发送新请求或批准制作。输入继续后再恢复。')
                     continue
+                if answer.startswith('选择路线 ') or answer.startswith('导入路线 '):
+                    if not waiting or current['checkpoint'] != 'narrative':
+                        raise ValueError('当前不在叙事路线审批点。')
+                    payload = ({'route_id': answer.removeprefix('选择路线 ').strip()}
+                        if answer.startswith('选择路线 ') else json.loads(Path(
+                            answer.removeprefix('导入路线 ').strip().strip(chr(34))).read_text(encoding='utf-8-sig')))
+                    if not isinstance(payload, dict) or set(payload) - {'route_id', 'route', 'content_selection'}:
+                        raise ValueError('路线文件只接受route_id、route和content_selection。')
+                    decide(plan, session_id, decision='approve', **payload)
+                    run_part(plan, manifest, session_id, 'run-to-review')
+                    continue
                 if answer=='重新对齐':
                     run_part(plan,manifest,session_id,'production-realign')
                     continue
@@ -468,6 +507,9 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                            session_id=session_id,**json.loads(path.read_text(encoding='utf-8-sig')))
                     continue
                 if answer.lower() in CONTINUE:
+                    if waiting and current['checkpoint'] == 'narrative':
+                        print('请明确输入“选择路线 ID”或导入修改后的路线，系统不会代选。')
+                        continue
                     if audio_review_error:
                         print('旧音频不能批准或继续制作。请提交音频修改意见，或输入“退出”。')
                         continue

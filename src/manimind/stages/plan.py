@@ -217,6 +217,30 @@ def resume_prepared_audio(*, plan: ProjectPlan, session_id: str, cfg: LLMRuntime
 
 
 
+def run_narrative_stage(*, plan, session_id, cfg, prompt_cache):
+    """Reuse the planner task; selection and options precede any manuscript."""
+    from ..context_assembly import validate_narrative_options
+    from ..prompt_system import narrative_options_recipe
+    from ..artifact_store import write_project_output
+    from ..production_quality import source_fingerprint
+    inputs = source_fingerprint(plan)
+    context = load_summarize_context(plan, session_id)
+    options, _ = role_executor.call_json_role(cfg=cfg, plan=plan, session_id=session_id, role_id='planner',
+        stage=PipelineStage.PLAN, task_id='plan.research_brief', recipe=narrative_options_recipe(),
+        payload={'project_id': plan.project_id, 'creative_brief': plan.source_bundle.creative_brief,
+            'audience': plan.source_bundle.audience, **context,
+            'documents': relevant_documents(plan, context)}, prompt_cache=prompt_cache,
+        validate=lambda value: validate_narrative_options(plan, value))
+    options = validate_narrative_options(plan, options)
+    if inputs != source_fingerprint(plan):
+        raise ValueError('inputs_changed_during_narrative_planning')
+    write_project_output(plan, 'narrative.options', {'project_id': plan.project_id,
+        'creative_brief': plan.source_bundle.creative_brief, 'source_sha256': inputs, **options})
+    complete_task(plan, session_id, 'plan.research_brief', 'planner')
+    return options
+
+
+
 def run_script_stage(
     *,
     plan: ProjectPlan,
@@ -225,6 +249,10 @@ def run_script_stage(
     prompt_cache: PromptSectionCache,
     script_draft: str | None = None,
 ) -> dict[str, Any]:
+    approved = None
+    if plan.source_bundle.creative_brief:
+        from ..context_assembly import approved_narrative
+        approved = approved_narrative(plan)
     draft = json.loads(Path(script_draft).read_text(encoding='utf-8-sig')) if script_draft else None
     if draft is not None and (not isinstance(draft, dict) or draft.get('project_id') != plan.project_id
             or not isinstance(draft.get('planner_brief'), dict)
@@ -259,17 +287,16 @@ def run_script_stage(
             "source_highlights": source_highlights,
         },
     }
-    planner_outputs, planner_meta = (draft['planner_brief'], {'source':'unreviewed_script_draft'}) if draft else role_executor.call_json_role(
-        cfg=cfg,
-        plan=plan,
-        session_id=session_id,
-        role_id="planner",
-        stage=PipelineStage.PLAN,
-        task_id="plan.research_brief",
-        recipe=planner_recipe(),
-        payload=planner_payload,
-        prompt_cache=prompt_cache,
-    )
+    if approved:
+        planner_outputs = {**approved['route'], 'must_checks': list(dict.fromkeys(
+            c for item in approved['selected_content'] for c in item['required_conditions']))}
+        planner_meta = {'source': 'human_approved_narrative'}
+    elif draft:
+        planner_outputs, planner_meta = draft['planner_brief'], {'source': 'unreviewed_script_draft'}
+    else:
+        planner_outputs, planner_meta = role_executor.call_json_role(
+            cfg=cfg, plan=plan, session_id=session_id, role_id='planner', stage=PipelineStage.PLAN,
+            task_id='plan.research_brief', recipe=planner_recipe(), payload=planner_payload, prompt_cache=prompt_cache)
     planner_brief = {
         "segment_priorities": normalize_segment_priorities(
             plan,
@@ -360,6 +387,8 @@ def run_script_stage(
             'research_summary':research_summary,'formula_catalog':formula_catalog,
             'humanizer_task':humanizer.stage('mathematical_audit',evidence,
                 baseline=continuous,candidate=continuous)}
+        if approved:
+            audit_input['approved_narrative'] = approved
         math_audit, _ = role_executor.call_json_role(cfg=cfg,plan=plan,session_id=session_id,
             role_id='reviewer',stage=PipelineStage.PLAN,task_id='plan.storyboard',
             recipe=script_audit_recipe(narration_only=True),payload=audit_input,prompt_cache=prompt_cache)
@@ -409,6 +438,9 @@ def run_script_stage(
             recipe=script_audit_recipe(narration_only=True),payload=final_input,prompt_cache=prompt_cache)
         try:
             final_receipt=require_script_audit(final_audit,candidate,phase='final_audit',narration_only=True)
+            if approved:
+                from ..production_quality import require_narrative_audit
+                require_narrative_audit(final_audit, candidate, approved)
             final_upstream=humanizer.audit(evidence,baseline_text,full_narration,final_audit.get('humanizer_review'))
             focus_checks=final_audit.get('focus_coverage',[])
             humanizer.focus_coverage(brief,focus_checks,full_narration)
@@ -433,6 +465,8 @@ def run_script_stage(
         'narration_profile':dict(NARRATION_PROFILE),'source_sha256':source_sha,'policy_sha256':policy_sha,
         'mathematical_audit':math_receipt,'final_audit':final_receipt,'humanizer_revision':humanizer.REVISION,
         'humanizer':{'baseline':baseline_text,'mathematical':upstream_audit,'final':final_upstream}}
+    if approved:
+        production_quality['narrative_decision_sha256'] = fingerprint(approved)
     sync_script_segments(plan,storyboard_outline)
     coordinator_outputs = edited
     coordinator_meta = editor_meta

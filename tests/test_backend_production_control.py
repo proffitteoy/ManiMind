@@ -41,6 +41,7 @@ def test_api_and_cli_core_share_the_same_approval_state(plan,monkeypatch):
 def test_api_rework_preview_is_read_only_and_scoped_to_physical_shot(plan,monkeypatch):
     from backend.api import reviews
     from manimind.production_control import state_path
+    state_path(plan).unlink()
     monkeypatch.setattr(reviews,'resolve_manifest_payload',lambda **_: {})
     monkeypatch.setattr(reviews,'build_plan_from_manifest_payload',lambda _:plan)
     write(plan,'storyboard.master',{'swiss_shots':[{'segment_id':'s1','shot_id':'target-shot'}]})
@@ -175,3 +176,36 @@ def test_finalize_rejects_retired_voice_option_before_loading_project(monkeypatc
             manifest_path='not-read.json', tts_provider='f5_tts'))
     assert error.value.status_code == 400
     assert 'finalize_tts_provider_retired' in error.value.detail
+
+
+@pytest.mark.parametrize('brief', [None, {}, {'central_question': '问题'}, 'invalid'])
+def test_new_project_creation_requires_a_complete_brief_without_writes(tmp_path, monkeypatch, brief):
+    import asyncio
+    from backend.api import inputs
+    monkeypatch.setattr(inputs, 'repo_root', lambda: tmp_path)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(inputs.create_project({'project_id': 'new-project', 'title': '新视频', 'creative_brief': brief}))
+    assert error.value.status_code == 400
+    assert 'creative_brief' in error.value.detail
+    assert not list(tmp_path.iterdir())
+
+
+def test_new_project_creation_persists_the_human_goal_and_cannot_overwrite_an_existing_project(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    from backend.api import inputs
+    from manimind.workflow import build_project_plan_from_manifest
+    from manimind.production_control import load_control
+    from manimind.bootstrap import build_runtime_layout
+    monkeypatch.setattr(inputs, 'repo_root', lambda: tmp_path)
+    monkeypatch.setattr('manimind.workflow.build_runtime_layout', lambda project: build_runtime_layout(project, root=tmp_path))
+    brief = {'central_question': '为什么观察多个尺度？', 'communication_goal': '理解环的持续性'}
+    body = {'project_id': 'new-project', 'title': '新视频', 'creative_brief': brief}
+    result = asyncio.run(inputs.create_project(body))
+    manifest = tmp_path / result['manifest_path']
+    original = manifest.read_bytes()
+    assert json.loads(original)['source_bundle']['creative_brief'] == brief
+    assert load_control(build_project_plan_from_manifest(result['manifest']))['narrative_first_required'] is True
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(inputs.create_project({**body, 'title': '不能覆盖旧项目'}))
+    assert error.value.status_code == 409 and manifest.read_bytes() == original

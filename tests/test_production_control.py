@@ -178,6 +178,7 @@ def test_audio_failure_diagnostics_persist_without_reverting_script_approval(pla
 
 
 def test_work_list_counts_all_operations_and_respects_local_tts(plan,monkeypatch):
+    state_path(plan).unlink()  # Preview an unstarted new project.
     monkeypatch.setenv('MANIMIND_TTS_PROVIDER','pocket_tts')
     write(plan,'narration.script',{'script_outline':[{'segment_id':'s1','narration':'你好。'}]})
     listing=work_list(plan,'audio')
@@ -197,6 +198,7 @@ def test_project_execution_lock_rejects_duplicate_executor(plan):
 
 
 def test_rework_preview_is_local_read_only_and_rejects_unknown_shots(plan):
+    state_path(plan).unlink()
     write(plan,'storyboard.master',{'swiss_shots':[
         {'segment_id':'s1','shot_id':'s1-first'},{'segment_id':'s1','shot_id':'s1-second'}]})
     preview=rework_preview(plan,'final','s1','s1-second')

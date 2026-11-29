@@ -238,6 +238,9 @@ def controlled_role(function):
                 'candidate': payload.get('candidate_sha256'),
                 'operation_key':payload.get('operation_key'),
                 'segments': [(s.id, s.narration, s.formulas) for s in plan.segments]}
+        if plan.source_bundle.creative_brief:
+            deps['creative_brief'] = plan.source_bundle.creative_brief
+            deps['narrative'] = (plan.production_context or {}).get('versions', {}).get('narrative')
         if payload.get('audit_scope') is not None:
             deps['audit_scope'] = payload['audit_scope']
         profile=profile_for(role,stage,recipe.name)

@@ -235,6 +235,8 @@ def capture_versions(plan, state):
         state['versions']['script'] = version(plan, 'script', {
             'full_text': text, 'blocks': blocks, 'narrative_contract': script.get('narrative_contract', {}),
             'source_sha256': script.get('production_quality', {}).get('source_sha256'),
+            **({'narrative_decision_sha256': script['production_quality']['narrative_decision_sha256']}
+               if script.get('production_quality', {}).get('narrative_decision_sha256') else {}),
             'source_references': script.get('source_references', script.get('focus_coverage', []))})
     spoken = Path(plan.runtime_layout.project_context_dir) / 'spoken-narration.json'
     if spoken.is_file() and json.loads(spoken.read_text(encoding='utf-8')).get('status')=='pass':
@@ -304,6 +306,9 @@ def capture_versions(plan, state):
 
 def checkpoint_identity(plan, checkpoint, state, targets=None):
     """Audio listening is independent of alignment and all visual fields."""
+    if checkpoint == 'narrative':
+        from .production_quality import source_fingerprint
+        return digest({'inputs': source_fingerprint(plan), 'options': _read(plan, 'narrative.options')})
     script = _read(plan, 'narration.script')
     text = script.get('full_narration') or ''.join(r['narration'] for r in script.get('script_outline', []))
     identity = {'sources': source_bindings(plan), 'facts': [_read(plan, k) for k in
@@ -311,6 +316,8 @@ def checkpoint_identity(plan, checkpoint, state, targets=None):
                 'narrative_contract': script.get('narrative_contract'),
                 'audits': {k: script.get('production_quality', {}).get(k)
                            for k in ('source_sha256', 'policy_sha256', 'mathematical_audit', 'final_audit')}}
+    if script.get('production_quality', {}).get('narrative_decision_sha256'):
+        identity['narrative_decision_sha256'] = script['production_quality']['narrative_decision_sha256']
     if checkpoint == 'facts':
         identity = {'sources': source_bindings(plan), 'facts': [_read(plan, k) for k in
                     ('research.summary', 'glossary', 'formula.catalog')]}

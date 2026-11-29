@@ -15,6 +15,148 @@ from .models import AgentMode, ContextRecord, ContextScope, PipelineStage, Proje
 RenderPromptSection = Callable[[], str | None]
 
 
+def validate_narrative_options(plan, value: dict, *, route_count=(2, 3)) -> dict:
+    """Validate selectable facts and exact source spans before human review."""
+    from .ingest import load_source_context
+    documents = {doc.path: doc.text for doc in load_source_context(plan)['docs']}
+
+    def text(item, key):
+        result = item.get(key)
+        if not isinstance(result, str) or not result.strip():
+            raise ValueError('narrative_field_required:' + key)
+        return result
+
+    def strings(item, key, *, nonempty=False):
+        result = item.get(key, [])
+        if (not isinstance(result, list) or any(not isinstance(s, str) or not s.strip() for s in result)
+                or (nonempty and not result)):
+            raise ValueError('narrative_list_invalid:' + key)
+        return result
+
+    selection = value.get('content_selection')
+    if not isinstance(selection, list) or not selection or any(not isinstance(item, dict) for item in selection):
+        raise ValueError('narrative_content_selection_required')
+    items = {}
+    for item in selection:
+        identity = text(item, 'id')
+        if identity in items or item.get('decision') not in {'KEEP', 'SUPPORT', 'OMIT'}:
+            raise ValueError('narrative_content_decision_invalid:' + identity)
+        sources = []
+        raw_sources = item.get('sources', [])
+        if not isinstance(raw_sources, list):
+            raise ValueError('narrative_sources_invalid')
+        for anchor in raw_sources:
+            if not isinstance(anchor, dict) or anchor.get('path') not in documents:
+                raise ValueError('narrative_source_unknown')
+            quote = text(anchor, 'quote')
+            source = documents[anchor['path']]
+            start, end = anchor.get('start_char'), anchor.get('end_char')
+            if start is None and end is None:
+                start = source.find(quote)
+                if start < 0 or source.find(quote, start + 1) >= 0:
+                    raise ValueError('narrative_source_quote_ambiguous_or_missing')
+                end = start + len(quote)
+            if (type(start) is not int or type(end) is not int or not 0 <= start < end <= len(source)
+                    or source[start:end] != quote):
+                raise ValueError('narrative_source_quote_mismatch')
+            sources.append({'path': anchor['path'], 'start_char': start, 'end_char': end, 'quote': quote})
+        if item['decision'] != 'OMIT' and not sources:
+            raise ValueError('narrative_selected_source_required:' + identity)
+        items[identity] = {'id': identity, 'title': text(item, 'title'), 'decision': item['decision'],
+            'reason': text(item, 'reason'), 'explanation': text(item, 'explanation'),
+            'required_conditions': strings(item, 'required_conditions'), 'sources': sources}
+    routes = value.get('routes')
+    if not isinstance(routes, list) or len(routes) not in route_count or any(not isinstance(r, dict) for r in routes):
+        raise ValueError('narrative_requires_two_or_three_routes')
+    normalized, ids = [], set()
+    keep = {key for key, item in items.items() if item['decision'] == 'KEEP'}
+    for route in routes:
+        identity = text(route, 'id')
+        chosen = strings(route, 'content_ids', nonempty=True)
+        if (identity in ids or len(chosen) != len(set(chosen)) or not keep.issubset(chosen)
+                or any(key not in items or items[key]['decision'] == 'OMIT' for key in chosen)):
+            raise ValueError('narrative_route_content_invalid:' + identity)
+        ids.add(identity)
+        normalized.append({**{key: text(route, key) for key in
+            ('id', 'title', 'rationale', 'central_question', 'throughline', 'ending_answer')},
+            'content_ids': chosen, 'narrative_arc': strings(route, 'narrative_arc', nonempty=True)})
+    return {'content_selection': list(items.values()), 'routes': normalized}
+
+
+def narrative_decision(plan, options, *, route_id=None, route=None, content_selection=None) -> dict:
+    """Freeze the human's chosen/edited route; never infer a default choice."""
+    from .production_quality import source_fingerprint
+    if route is not None and not isinstance(route, dict):
+        raise ValueError('narrative_route_must_be_object')
+    if route is not None and route_id is not None and route.get('id') != route_id:
+        raise ValueError('narrative_route_choice_conflict')
+    if route is None:
+        route = next((r for r in options['routes'] if r['id'] == route_id), None)
+    if route is None:
+        raise ValueError('narrative_route_choice_required')
+    checked = validate_narrative_options(plan, {'routes': [route],
+        'content_selection': content_selection if content_selection is not None else options['content_selection']},
+        route_count=(1,))
+    approved = checked['routes'][0]
+    selected = {item['id']: item for item in checked['content_selection']}
+    return {'creative_brief': plan.source_bundle.creative_brief, 'audience': plan.source_bundle.audience, 'route': approved,
+            'selected_content': [selected[key] for key in approved['content_ids']],
+            'source_sha256': source_fingerprint(plan)}
+
+
+def approved_narrative(plan) -> dict:
+    from .production_control import load_control, checkpoint_binding
+    from .production_assets import read_version
+    from .production_quality import source_fingerprint
+    state = load_control(plan)
+    approval = next((a for a in reversed(state.get('approvals', [])) if a['checkpoint'] == 'narrative'), None)
+    if not approval:
+        raise ValueError('narrative_approval_required')
+    reference = approval.get('version_refs', {}).get('narrative')
+    if (not reference or reference != state.get('versions', {}).get('narrative')
+            or approval['binding'] != checkpoint_binding(plan, 'narrative', control=state)):
+        raise ValueError('approved_narrative_changed')
+    result = read_version(reference)
+    if (result['creative_brief'] != plan.source_bundle.creative_brief
+            or result['source_sha256'] != source_fingerprint(plan)):
+        raise ValueError('approved_narrative_inputs_changed')
+    return result
+
+
+def script_writer_payload(plan, payload: dict) -> dict:
+    """Apply the same allowlist to initial writing, repairs and editorial work."""
+    approved = approved_narrative(plan)
+    route, selected = approved['route'], approved['selected_content']
+    result = {key: payload[key] for key in ('project_id', 'candidate', 'full_narration',
+        'protected_baseline', 'baseline') if key in payload}
+    if isinstance(payload.get('local_validation_error'), dict):
+        result['local_validation_error'] = {key: payload['local_validation_error'].get(key)
+                                          for key in ('error_type', 'message')}
+    result.update(creative_brief=approved['creative_brief'], audience=approved['audience'], narrative_plan=route,
+        narrative_contract={key: route[key] for key in ('central_question', 'throughline', 'ending_answer')},
+        selected_content=selected,
+        required_math_conditions=list(dict.fromkeys(c for item in selected for c in item['required_conditions'])),
+        necessary_sources=[source for item in selected for source in item['sources']])
+    task = payload.get('humanizer_task', {})
+    measured = task.get('measured_feedback', {})
+    result['humanizer_task'] = {key: task[key] for key in ('stage', 'candidate_sha256', 'presentation_policy') if key in task}
+    result['humanizer_task']['measured_feedback'] = {key: measured[key] for key in
+        ('schema', 'text_sha256', 'status', 'measurement', 'review_locations') if key in measured}
+    receipt = payload.get('mathematical_audit', {})
+    result['mathematical_audit'] = {key: receipt[key] for key in ('phase', 'candidate_sha256', 'status') if key in receipt}
+    # Feedback may request a factual correction, but must not forward the
+    # reviewer's full reconstruction or its original-document evidence.
+    audit = payload.get('audit', {})
+    result['review_feedback'] = [{'name': row.get('name'), 'status': row.get('status'),
+        'reason': row.get('reason') or row.get('evidence'), 'suggestion': row.get('suggestion'),
+        'findings': [{key: f.get(key) for key in ('segment_id', 'quote', 'reason', 'suggestion')}
+                     for f in row.get('findings', [])]}
+        for row in audit.get('evidence_checks', []) if row.get('status') not in {'ok', 'pass'}]
+    result['review_feedback'].extend({key: row.get(key) for key in ('id', 'status', 'quote', 'reason')}
+        for row in audit.get('humanizer_review', {}).get('checks', []) if row.get('status') != 'pass')
+    return result
+
+
 @dataclass(slots=True)
 class PromptSection:
     name: str
