@@ -13,7 +13,7 @@ from .context_assembly import (
     build_context_packet,
     build_default_prompt_sections,
 )
-from .executor import run_to_review
+from .production_control import advance as run_to_review
 from .models import (
     EventType,
     PipelineStage,
@@ -135,7 +135,7 @@ def _configure_parser() -> argparse.ArgumentParser:
 
     run_parser = subparsers.add_parser(
         "run-to-review",
-        help="按最小闭环把流程推进到 review 阶段",
+        help="执行当前获准工作并停在下一处人工检查点",
     )
     run_parser.add_argument("manifest", type=Path)
     for name, help_text in [('console','交互式制作终端'),('work-plan','离线工作清单'),('rework-plan','离线预览返工目标与影响'),('production-status','持久化制作状态'),('samples','生成当前分镜代表样片')]:
@@ -318,7 +318,7 @@ def main() -> None:
             run_console(args.manifest,args.session_id)
             return
         if args.command=='work-plan':
-            result = full_work_list(plan) if args.all else work_list(plan)
+            result = full_work_list(plan) if args.all else work_list(plan, read_only=True)
             if args.output:
                 from .runtime_store import _write_json
                 _write_json(args.output,result)
@@ -490,7 +490,7 @@ def main() -> None:
             json.dumps(
                 {
                     "result": result,
-                    "execution_tasks": [task.to_dict() for task in plan.execution_tasks],
+                    "execution_tasks": result["task_results"],
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -577,7 +577,7 @@ def main() -> None:
             json.dumps(
                 {
                     "result": result,
-                    "current_stage": plan.current_stage.value,
+                    "current_stage": result["current_stage"],
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -587,7 +587,7 @@ def main() -> None:
 
     if args.command == "finalize":
         plan = _build_plan_model_from_manifest(args.manifest)
-        from .production_control import ensure_control
+        from .production_control import ensure_control, status
         ensure_control(plan)
         try:
             result = finalize_delivery(
@@ -601,7 +601,7 @@ def main() -> None:
             json.dumps(
                 {
                     "result": result,
-                    "execution_tasks": [task.to_dict() for task in plan.execution_tasks],
+                    "execution_tasks": status(plan)["task_results"],
                 },
                 ensure_ascii=False,
                 indent=2,

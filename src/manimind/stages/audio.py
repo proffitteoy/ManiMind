@@ -303,3 +303,57 @@ def analyze_complete_audio(plan, session_id, *, storyboard_outline=None, timing=
                   audio_quality={'status':'advisory','issues':review.get('issues',[]),'complete_take_review':summary})
     _write_json(root/'timing_manifest.json',timing)
     return timing
+
+
+def run_audio_action(plan, state):
+    """Produce/reuse audio in the Graph-owned transient state, preserving failures."""
+    from ..artifact_store import read_project_output, write_json as _write_json
+    from ..audio_timeline import build_timeline
+    from ..execution_control import digest
+    from ..production_quality import require_audio_timing
+    session_id = state['session_id']
+    script = read_project_output(plan,'narration.script')
+    from ..production_quality import require_preproduction
+    require_preproduction(script,plan)
+    timing_path=Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
+    reuse=False
+    reading_path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
+    if reading_path.is_file():
+        reading=json.loads(reading_path.read_text(encoding='utf-8'))
+        source=''.join(r['narration'] for r in script['script_outline'])
+        if reading.get('source_sha256')!=hashlib.sha256(source.encode()).hexdigest():
+            state['redo_audio']=True
+    if not state.get('redo_audio') and timing_path.is_file():
+        require_audio_timing(plan,script)
+        reuse=True
+    if reuse:
+        timing=json.loads(timing_path.read_text(encoding='utf-8'))
+        if not timing.get('audio_quality'):
+            timing=analyze_complete_audio(plan,session_id,timing=timing)
+    else:
+        timing=synthesize_and_build_timing(plan=plan,session_id=session_id,
+            storyboard_outline=script['script_outline'],handoff_notes={},cfg=None,
+            only_segments=state.get('targets') if state.get('redo_audio') else None)
+    state['audio_master']=timing['complete_audio_path']
+    state['warnings']=list(timing.get('audio_quality',{}).get('issues',[]))
+    try:
+        build_timeline(plan,script,timing)
+    except (ValueError,RuntimeError) as exc:
+        from ..audio_timeline import narration_identity,timeline_path
+        diagnostic={'detail':str(exc),'complete_audio_sha256':timing['complete_audio_sha256'],
+                    'writer':'alignment','lifecycle':'this alignment attempt'}
+        from ..bootstrap import sanitize_identifier
+        reference=Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'artifacts'/('alignment-'+digest(diagnostic)+'.json')
+        _write_json(reference,diagnostic)
+        _write_json(timeline_path(plan),{'version':2,'narration_sha256':narration_identity(script),
+            'complete_audio_sha256':timing['complete_audio_sha256'],'segments':{},
+            'gaps':[r['segment_id'] for r in script['script_outline']]})
+        state['warnings'].append('时间映射无效，录音保留供完整试听；诊断：'+str(reference))
+    if timing.get('alignment_status')=='partial':
+        state['warnings'].append('时间映射尚有缺口；保留录音，补齐句级时间后交付。')
+    from ..production_quality import NARRATION_PROFILE
+    provider=timing.get('tts_provider','unknown')
+    state['preview']={'audio':state['audio_master'],'narration_profile':dict(NARRATION_PROFILE),
+        'voice_control':{'provider':provider,'text_direction_supported':provider=='remote_speech',
+            'note':'本地模型以参考音频控制声音，不声称支持文字语调指令。完整录音仍须实际转写、声学检查与人工试听。'}}
+    state['redo_audio'] = False

@@ -9,6 +9,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .artifact_store import write_role_output
+from .runtime_store import log_progress
+from .task_board import complete_task
 from .models import InputDocRole, InputDocument, ProjectPlan, SourceBundle
 
 
@@ -287,7 +290,7 @@ def document_payloads(docs: list[Any]) -> list[dict[str, Any]]:
     return payloads
 
 
-def load_source_context(plan: ProjectPlan) -> dict[str, Any]:
+def load_source_context(plan: ProjectPlan, *, persist: bool = True) -> dict[str, Any]:
     from dataclasses import asdict
     from .execution_control import digest
     paths = plan.source_bundle.source_paths()
@@ -311,7 +314,8 @@ def load_source_context(plan: ProjectPlan) -> dict[str, Any]:
         docs = load_source_documents(plan.source_bundle, base_dir=Path.cwd())
         from .runtime_store import _write_json
         rows=[asdict(doc) for doc in docs]
-        _write_json(cache,{'identity':identity,'documents':rows,'extraction_sha256':digest(rows)})
+        if persist:
+            _write_json(cache,{'identity':identity,'documents':rows,'extraction_sha256':digest(rows)})
     source_text = concatenate_documents(docs)
     source_excerpt = source_text[:12000] if source_text else ""
     return {
@@ -323,10 +327,10 @@ def load_source_context(plan: ProjectPlan) -> dict[str, Any]:
     }
 
 
-def source_chunks(plan: ProjectPlan) -> list[dict]:
+def source_chunks(plan: ProjectPlan, *, persist: bool = True) -> list[dict]:
     """Cover every source character once, preserving reproducible offsets."""
     chunks = []
-    for doc in load_source_context(plan)['docs']:
+    for doc in load_source_context(plan, persist=persist)['docs']:
         start = 0
         while start < len(doc.text) or (not doc.text and start==0):
             low, high = start, len(doc.text)
@@ -380,3 +384,42 @@ def relevant_documents(plan: ProjectPlan, candidate: Any, max_bytes: int = 72000
             'excerpt_truncated':used<len(doc.text.encode()),
             'coverage':'selected source windows; mark missing rather than approve claims requiring unseen material'})
     return result
+
+
+def run_ingest_stage(
+    *,
+    plan: ProjectPlan,
+    session_id: str,
+) -> dict[str, Any]:
+    bundle = load_source_context(plan)
+    docs = bundle["docs"]
+    source_text = bundle["source_text"]
+    log_progress(
+        session_id,
+        "ingest",
+        f"loaded_docs={len(docs)} source_chars={len(source_text)}",
+    )
+    ingest_payload = {
+        "source_bundle": plan.source_bundle.to_dict(),
+        "documents": [item.to_dict() for item in docs],
+        "note": "ingest complete",
+    }
+    write_role_output(
+        plan=plan,
+        session_id=session_id,
+        role_id="lead",
+        key=f"{plan.project_id}.session.handoff",
+        payload={
+            "project_id": plan.project_id,
+            "stage": "ingest",
+            "handoff": ingest_payload,
+        },
+    )
+    complete_task(plan, session_id, "ingest.sources", "lead")
+    log_progress(session_id, "ingest", "ingest.sources completed")
+    return {
+        "source_excerpt": bundle["source_excerpt"],
+        "seed_formulas": bundle["seed_formulas"],
+        "seed_glossary": bundle["seed_glossary"],
+        "documents": document_payloads(docs),
+    }

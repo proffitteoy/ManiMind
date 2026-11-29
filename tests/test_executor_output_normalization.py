@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from manimind.ingest import document_payloads
-from manimind.executor import _normalize_role_output
+from manimind.contract_store import normalize_role_output as _normalize_role_output
 from manimind.models import SegmentModality, SegmentSpec
 
 

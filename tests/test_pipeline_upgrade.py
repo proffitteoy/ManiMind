@@ -297,7 +297,7 @@ def test_api_spoken_reading_part_audits_exact_replacements_and_reuses_passed_art
     # Production must send this API result, rather than reapplying a dictionary
     # or passing the original written math/English to the voice provider.
     from production_fixtures import install_voice
-    from manimind import executor,tts
+    from manimind import tts
     from types import SimpleNamespace
     install_voice(monkeypatch)
     monkeypatch.setattr(audio_stage,'prepare_spoken_narration',prepare_spoken_narration)

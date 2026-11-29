@@ -23,7 +23,7 @@ from ..failure import classify_failure
 from ..llm_client import load_llm_runtime_config
 from ..models import EventType, ExecutionTask, PipelineStage, ProjectPlan
 from ..ownership import ensure_role_can_write_key
-from ..runtime_store import persist_agent_message
+from ..runtime_store import log_progress, persist_agent_message
 from ..task_board import complete_skipped_task, complete_task
 from ..worker_adapters import WorkerExecutionError, render_with_worker
 from . import StageInput, StageOutput
@@ -373,19 +373,42 @@ def run_dispatch_stage(
     }
 
 
+def run_dispatch_batch(*, plan, session_id, action, pending, shot_id, call_role):
+    """Render an already frozen batch, overlapping captions only when ready."""
+    if not pending:
+        return
+    from ..caption_track import _inputs, render_caption_track
+    caption_ready = False
+    if action=='batch':
+        try:
+            _inputs(plan)
+        except (ValueError, FileNotFoundError) as exc:
+            log_progress(session_id,'captions','提前渲染暂缓，最终字幕门禁仍需通过：'+str(exc))
+        else:
+            caption_ready = True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        captions = (pool.submit(render_caption_track,plan,session_id,prepare_review_frames=False)
+                    if caption_ready else None)
+        run_dispatch_stage(plan=plan,session_id=session_id,call_role=call_role,segment_ids=pending,
+                              segment_id=pending[0] if shot_id else None,
+                              shot_id=shot_id if action=='repair' else None)
+        if captions is not None:
+            captions.result()
+
+
 class DispatchRunner:
     name = "dispatch"
     stage = PipelineStage.DISPATCH
     task_ids = ()
 
     def run(self, stage_input: StageInput) -> StageOutput:
-        from .. import executor as _executor
+        from .. import role_executor
 
         try:
             data = run_dispatch_stage(
                 plan=stage_input.plan,
                 session_id=stage_input.session_id,
-                call_role=_executor._call_json_role,
+                call_role=role_executor.call_json_role,
                 segment_id=stage_input.segment_id,
             )
             return StageOutput(stage=self.stage, success=True, data=data)

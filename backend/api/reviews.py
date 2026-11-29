@@ -68,8 +68,8 @@ def submit_review_decision(request: ReviewDecisionRequest) -> dict[str, Any]:
     return {
         "result": result,
         "project_id": plan.project_id,
-        "current_stage": plan.current_stage.value,
-        "execution_tasks": [task.to_dict() for task in plan.execution_tasks],
+        "current_stage": result["current_stage"],
+        "execution_tasks": result["task_results"],
     }
 
 

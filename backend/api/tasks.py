@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from manimind.models import TaskStatus
-from manimind.runtime_store import load_execution_task_snapshot
+from manimind.production_control import status
 
 from .common import build_plan_from_manifest_payload
 
@@ -30,11 +30,11 @@ class TaskListRequest(BaseModel):
 @router.post("/tasks")
 def list_tasks(request: TaskListRequest) -> dict[str, Any]:
     plan = build_plan_from_manifest_payload(request.manifest)
-    load_execution_task_snapshot(plan)
+    current = status(plan)
     return {
         "project_id": plan.project_id,
-        "current_stage": plan.current_stage.value,
-        "execution_tasks": [task.to_dict() for task in plan.execution_tasks],
+        "current_stage": current["current_stage"],
+        "execution_tasks": current["task_results"],
     }
 
 

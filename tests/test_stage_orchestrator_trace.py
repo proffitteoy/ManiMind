@@ -1,5 +1,7 @@
 """Stage orchestrator / rerun / trace / selective rerun 测试。"""
 
+from manimind import role_executor
+
 from pathlib import Path
 
 import pytest
@@ -52,7 +54,7 @@ def _build_demo_plan(root: Path, source_file: Path):
 def _install_executor_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
     from production_fixtures import wrap_role,wrap_render,install_voice
     install_voice(monkeypatch)
-    monkeypatch.setattr("manimind.executor.load_llm_runtime_config", lambda: object())
+    monkeypatch.setattr("manimind.role_executor.load_llm_runtime_config", lambda: object())
     monkeypatch.setattr("manimind.stages.dispatch.load_llm_runtime_config", lambda: object())
 
     def _fake_call_json_role(**kwargs):
@@ -167,14 +169,14 @@ def _install_executor_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
         target.write_bytes(b"fake-mp4")
         return WorkerRunResult(task.owner_role, segment.id, "manim ok", [str(target)], {"worker": "manim"})
 
-    monkeypatch.setattr("manimind.executor._call_json_role", wrap_role(_fake_call_json_role))
+    monkeypatch.setattr("manimind.role_executor.call_json_role", wrap_role(_fake_call_json_role))
     monkeypatch.setattr("manimind.stages.dispatch.render_with_worker", wrap_render(_fake_render_with_worker))
 
 
 def _install_trace_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
     from production_fixtures import wrap_generator,wrap_render,install_voice
     install_voice(monkeypatch)
-    monkeypatch.setattr("manimind.executor.load_llm_runtime_config", lambda: object())
+    monkeypatch.setattr("manimind.role_executor.load_llm_runtime_config", lambda: object())
     monkeypatch.setattr("manimind.stages.dispatch.load_llm_runtime_config", lambda: object())
 
     def _fake_generate_json_for_role(*, cfg, role_id, instructions, prompt, **kwargs):
@@ -276,7 +278,7 @@ def _install_trace_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
         target.write_text("ok", encoding="utf-8")
         return WorkerRunResult(task.owner_role, segment.id, "ok", [str(target)], {"worker": task.owner_role})
 
-    monkeypatch.setattr("manimind.executor.generate_json_for_role", wrap_generator(_fake_generate_json_for_role))
+    monkeypatch.setattr("manimind.role_executor.generate_json_for_role", wrap_generator(_fake_generate_json_for_role))
     monkeypatch.setattr("manimind.stages.dispatch.render_with_worker", wrap_render(_fake_render_with_worker))
 
 

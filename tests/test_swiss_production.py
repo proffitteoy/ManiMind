@@ -210,7 +210,7 @@ def test_real_swiss_worker_render(tmp_path,monkeypatch,multiple):
 def test_live_coordinator_and_worker_use_the_swiss_skill(tmp_path):
     from test_worker_adapters import _plan,_task,_shared_context
     from manimind.worker_adapters import HtmlWorkerAdapter
-    from manimind.executor import _call_json_role
+    from manimind.role_executor import call_json_role as _call_json_role
     from manimind.llm_client import load_llm_runtime_config
     from manimind.prompt_system import swiss_shot_plan_recipe,PromptRecipe
     from manimind.context_assembly import PromptSectionCache

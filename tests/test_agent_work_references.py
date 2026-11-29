@@ -82,7 +82,7 @@ def test_prepare_is_before_dispatch_and_keeps_origin_after_blocked_restart(plan,
         assert resolve(plan, current) == ref
         raise RuntimeError('fixture dispatch failure')
 
-    monkeypatch.setattr(control, '_perform_stage', fail_after_reference)
+    monkeypatch.setattr(production_graph, 'execute_stage', fail_after_reference)
     for session in ('origin', 'reopened-console'):
         with pytest.raises(RuntimeError, match='fixture dispatch failure'):
             production_graph.advance(plan, session, 'offline fixture')
@@ -188,3 +188,64 @@ def test_reused_media_does_not_create_an_unused_work_directory(plan):
     control.prepare_agent_work_refs(plan, state)
     assert state['agent_work_refs'] == {}
     assert not Path(plan.runtime_layout.session_context_root).exists()
+
+
+@pytest.mark.parametrize('relative', ['post_produce.py', 'artifact_store.py'])
+def test_queued_delivery_rechecks_frozen_local_producer_before_export(plan, monkeypatch, relative):
+    control.ensure_control(plan)
+    state = control.load_control(plan)
+    state.update(status='ready', action='delivery', session_id='delivery-origin', active_work=None)
+    with production_graph.graph_for(plan) as (graph, config):
+        graph.invoke({'control': state}, config, interrupt_before=['delivery'], durability='sync')
+    saved = production_graph.snapshot(plan)
+    assert saved.next == ('delivery',)
+    frozen = deepcopy(saved.values['control']['active_work'])
+    implementation = Path(control.__file__).resolve().parent / relative
+    assert str(implementation) in frozen['bindings']
+    ledger = Path(plan.runtime_layout.project_context_dir) / 'request-ledger.sqlite3'
+    assert not ledger.exists()
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: read(path) + (b'changed local producer' if path == implementation else b''))
+    monkeypatch.setattr('manimind.stages.package.run_delivery_stage', lambda *a, **kw: pytest.fail('changed local producer must not export'))
+
+    with pytest.raises(RequestBlocked, match='work_inputs_changed:'):
+        production_graph.advance(plan, 'reopened-delivery', 'offline fixture')
+
+    current = control.load_control(plan)
+    assert current['status'] == 'blocked' and current['active_work'] is None
+    assert saved.values['control']['active_work'] == frozen
+    assert not ledger.exists() and 'delivery' not in current
+    assert not list(Path(plan.runtime_layout.output_dir).rglob('*.mp4'))
+    assert plan.production_context is None
+
+
+@pytest.mark.parametrize('action', ['storyboard', 'final'])
+def test_queued_role_stage_rechecks_its_moved_normalizer_before_any_producer(plan, monkeypatch, action):
+    control.ensure_control(plan)
+    state = control.load_control(plan)
+    state.update(status='ready', action=action, session_id='frozen-role-origin', active_work=None)
+    with production_graph.graph_for(plan) as (graph, config):
+        graph.invoke({'control': state}, config, interrupt_before=[action], durability='sync')
+    saved = production_graph.snapshot(plan)
+    assert saved.next == (action,)
+    frozen = deepcopy(saved.values['control']['active_work'])
+    implementation = Path(control.__file__).resolve().parent / 'contract_store.py'
+    assert str(implementation) in frozen['bindings']
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: read(path) + (b'changed normalizer' if path == implementation else b''))
+    def forbidden(*args, **kwargs):
+        pytest.fail('normalizer drift must stop before configuration, captions or model calls')
+    monkeypatch.setattr('manimind.role_executor.load_llm_runtime_config', forbidden)
+    monkeypatch.setattr('manimind.stages.storyboard.build_storyboard', forbidden)
+    monkeypatch.setattr('manimind.stages.review.run_review_stage', forbidden)
+    monkeypatch.setattr('manimind.caption_track.render_caption_track', forbidden)
+
+    with pytest.raises(RequestBlocked, match='work_inputs_changed:'):
+        production_graph.advance(plan, 'reopened-role-stage', 'offline fixture')
+
+    current = control.load_control(plan)
+    assert current['status'] == 'blocked' and current['active_work'] is None
+    assert saved.values['control']['active_work'] == frozen
+    assert not (Path(plan.runtime_layout.project_context_dir) / 'request-ledger.sqlite3').exists()
+    assert not list(Path(plan.runtime_layout.output_dir).rglob('*.mp4'))
+    assert plan.production_context is None

@@ -217,7 +217,7 @@ def _run_unattended(
         session_id=session_id,
         source_manifest=source_manifest,
     )
-    from manimind.executor import load_llm_runtime_config as _load_cfg
+    from manimind.role_executor import load_llm_runtime_config as _load_cfg
 
     cfg = _load_cfg()
     prompt_cache = PromptSectionCache()
@@ -286,7 +286,7 @@ def _rerun_unattended(
         session_id=session_id,
         source_manifest=source_manifest,
     )
-    from manimind.executor import load_llm_runtime_config as _load_cfg
+    from manimind.role_executor import load_llm_runtime_config as _load_cfg
 
     cfg = _load_cfg()
     prompt_cache = PromptSectionCache()

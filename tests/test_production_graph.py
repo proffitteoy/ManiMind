@@ -15,6 +15,7 @@ from test_execution_control import plan
 from test_executor_review_flow import _install_executor_stubs
 from test_production_control import write
 from manimind import production_control as control
+from manimind import production_graph, role_executor
 from manimind.production_graph import database_path, snapshot, update
 from manimind.production_assets import resolve_shots, shot_view
 from manimind.audio_timeline import timeline_path
@@ -26,6 +27,30 @@ def send(plan, action, **payload):
     current=control.status(plan)
     return control.command(plan,action=action,checkpoint_id=current['checkpoint_id'],
         target_version=current['target_version'],session_id='offline-resume',**payload)
+
+
+def test_graph_enforces_approval_before_direct_stage_and_preserves_original_error(plan, monkeypatch):
+    from manimind import role_executor
+    control.ensure_control(plan)
+    state = control.load_control(plan)
+    state.update(status='ready', action='captions', active_work=None)
+    update(plan, state)
+    failure = ValueError('approved_artifacts_changed:script')
+    failure.metadata = {'fixture': 'original provenance'}
+    def reject(*args):
+        raise failure
+    monkeypatch.setattr(control, 'require_prior_approvals', reject)
+    monkeypatch.setattr('manimind.caption_track.render_caption_track', lambda *a, **kw: pytest.fail('approval must precede producer'))
+    monkeypatch.setattr(role_executor, 'load_llm_runtime_config', lambda: pytest.fail('no model configuration before approval'))
+
+    with pytest.raises(ValueError) as caught:
+        production_graph.advance(plan, 'blocked-direct-stage', 'fixture')
+
+    assert caught.value is failure and caught.value.metadata == {'fixture': 'original provenance'}
+    saved = control.load_control(plan)
+    assert saved['status'] == 'blocked' and saved['active_work'] is None
+    assert saved['error_type'] == 'ValueError' and saved['task_results']
+    assert plan.production_context is None
 
 
 def prepare_audio(plan,monkeypatch):
@@ -50,7 +75,6 @@ def confirm_sentences(plan):
     ('manim', None, 1), ('html', None, 2), ('html', 'main', 1), ('html', 'html', 2),
 ])
 def test_storyboard_builder_does_not_commit_before_controller(plan, monkeypatch, renderer, fault, expected_calls):
-    from manimind import executor
     from manimind.stages.storyboard import build_storyboard
 
     prepare_audio(plan, monkeypatch)
@@ -66,7 +90,7 @@ def test_storyboard_builder_does_not_commit_before_controller(plan, monkeypatch,
                  for name in ['narration.script', 'storyboard.master']]
     protected += [Path(timing['complete_audio_path']), root / 'timing_manifest.json', timeline_path(plan)]
     contents = {path: path.read_bytes() for path in protected}
-    delegate = executor._call_json_role
+    delegate = role_executor.call_json_role
     calls = []
 
     def call(**kwargs):
@@ -150,6 +174,7 @@ from pathlib import Path
 from manimind.main import _build_plan_model_from_manifest
 from manimind.models import RuntimeLayout
 from manimind import production_control as c
+from manimind import production_graph as g
 from manimind.execution_control import request_task,execute_request
 p=_build_plan_model_from_manifest(Path(sys.argv[1]))
 p.runtime_layout=RuntimeLayout(**json.loads(Path(sys.argv[2]).read_text()))
@@ -163,7 +188,7 @@ def stage(plan,state):
                       dependencies='fixed-fixture',recipe='continuous-script'):
         execute_request(payload={'model':route['model'],'prompt':'fixture'},route=route['name'],endpoint=route['endpoint'],send=send)
     os._exit(23)
-c._perform_stage=stage
+g.execute_stage=stage
 c.advance(p,'killed-session','fixture')
 '''
     child_result=subprocess.run([sys.executable,'-c',child,str(manifest),str(root),str(sentinel)],
@@ -179,8 +204,8 @@ c.advance(p,'killed-session','fixture')
             response=execute_request(payload={'model':route['model'],'prompt':'fixture'},route=route['name'],
                 endpoint=route['endpoint'],send=lambda:pytest.fail('known success must not be resent'))
         assert response['_control']['cache_hit']
-        control._wait(plan,state,'script','audio')
-    monkeypatch.setattr(control,'_perform_stage',resumed)
+        control.wait_for_review(plan,state,'script','audio')
+    monkeypatch.setattr(production_graph,'execute_stage',resumed)
     assert send(plan,'continue')['checkpoint']=='script'
     assert ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends']==1
 
@@ -282,7 +307,6 @@ def test_endpoint_only_old_storyboard_replans_without_rendering_or_rerecording(p
     prepare_audio(plan,monkeypatch)
     send(plan,'approve',listening_checks={'whole_recording':True})
     send(plan,'continue')
-    from manimind import executor
     manuscript=output_path_for_key(plan,'unused',f'{plan.project_id}.narration.script')
     text_before=manuscript.read_bytes()
     timing_path=Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
@@ -304,8 +328,8 @@ def test_endpoint_only_old_storyboard_replans_without_rendering_or_rerecording(p
     board_path=output_path_for_key(plan,'unused',f'{plan.project_id}.storyboard.master')
     board_before=board_path.read_bytes()
     monkeypatch.setattr('manimind.stages.dispatch.run_dispatch_stage',lambda **_:pytest.fail('invalid old board cannot render'))
-    original=executor._call_json_role
-    monkeypatch.setattr(executor,'_call_json_role',lambda **_:pytest.fail('missing alignment must stop before model send'))
+    original=role_executor.call_json_role
+    monkeypatch.setattr(role_executor,'call_json_role',lambda **_:pytest.fail('missing alignment must stop before model send'))
     current=control.status(plan)
     assert current['work_list']['action']=='storyboard'
     assert {'realign','update_timing'}<=set(current['available_actions'])
@@ -318,7 +342,7 @@ def test_endpoint_only_old_storyboard_replans_without_rendering_or_rerecording(p
     assert control.load_control(plan)['approvals']==approvals
     # Measured alignment can be repaired separately; the next continue replans.
     timing_path.write_bytes(timing_before);timeline_path(plan).write_bytes(timeline_before)
-    monkeypatch.setattr(executor,'_call_json_role',original)
+    monkeypatch.setattr(role_executor,'call_json_role',original)
     assert send(plan,'continue')['checkpoint']=='storyboard'
     assert len(control._read(plan,'storyboard.master')['shots'])==2
     assert audio.read_bytes()==audio_before and manuscript.read_bytes()==text_before
@@ -356,22 +380,20 @@ def test_asr_word_markers_are_measured_and_verified_without_subtitle_confirmatio
     marks=measured_markers(plan,control._read(plan,'narration.script'))
     assert {round(t*rate) for t in (.12,.31,.42,.64)}<=marks
     assert all(not s['confirmed'] for s in json.loads(timeline_path(plan).read_text())['segments'].values())
-    from manimind import executor
-    original=executor._call_json_role
+    original=role_executor.call_json_role
     def call(**kwargs):
         if kwargs['recipe'].name=='audio-visual-plan':
             assert kwargs['payload']['measured_audio_words']==measured_audio_words(plan)
         return original(**kwargs)
-    monkeypatch.setattr('manimind.executor._call_json_role',call)
+    monkeypatch.setattr('manimind.role_executor.call_json_role',call)
     send(plan,'approve',listening_checks={'whole_recording':True})
     assert send(plan,'continue')['checkpoint']=='storyboard'
 
 
 @pytest.mark.parametrize('fault',['text_gap','blocking_issues'])
 def test_storyboard_harness_repairs_actual_coverage_and_handoff_failures(plan,monkeypatch,fault):
-    from manimind import executor
     from test_execution_control import Response, config
-    real_call=executor._call_json_role
+    real_call=role_executor.call_json_role
     prepare_audio(plan,monkeypatch)
     send(plan,'approve',listening_checks={'whole_recording':True})
     send(plan,'continue')
@@ -386,8 +408,8 @@ def test_storyboard_harness_repairs_actual_coverage_and_handoff_failures(plan,mo
     def provider(req,timeout):
         calls.append(json.loads(req.data))
         return Response({'choices':[{'message':{'content':json.dumps(bad if len(calls)==1 else good,ensure_ascii=False)}}]})
-    monkeypatch.setattr(executor,'_call_json_role',real_call)
-    monkeypatch.setattr(executor,'load_llm_runtime_config',config)
+    monkeypatch.setattr(role_executor,'call_json_role',real_call)
+    monkeypatch.setattr(role_executor,'load_llm_runtime_config',config)
     monkeypatch.setattr('manimind.llm_client.load_llm_runtime_config',lambda **_:config())
     monkeypatch.setattr('manimind.llm_client.request.urlopen',provider)
     assert send(plan,'continue')['checkpoint']=='storyboard'
@@ -404,8 +426,7 @@ def test_end_to_end_failure_restart_single_shot_rework_alignment_and_delivery(pl
     manuscript=output_path_for_key(plan,'unused',f'{plan.project_id}.narration.script')
     text_before=manuscript.read_bytes();audio=Path(current['artifacts']['audio']);audio_before=audio.read_bytes()
     send(plan,'approve',listening_checks={'whole_recording':True})
-    from manimind import executor
-    original_call=executor._call_json_role
+    original_call=role_executor.call_json_role
     def call(**kwargs):
         if kwargs['recipe'].name!='audio-visual-plan':return original_call(**kwargs)
         payload=kwargs['payload'];text=payload['full_text'];marks=payload['measured_sample_markers']
@@ -418,7 +439,7 @@ def test_end_to_end_failure_restart_single_shot_rework_alignment_and_delivery(pl
                 'title':f'shot {i+1}','reason':'offline measured scene','formula_refs':[]}
                for i in range(3)]
         return {'shots':shots,'storyboard_master':{'theme':'fixture'},'handoff_notes':{}},{}
-    monkeypatch.setattr(executor,'_call_json_role',call)
+    monkeypatch.setattr(role_executor,'call_json_role',call)
     current=send(plan,'continue')
     assert [r['shot_id'] for r in current['shots']]==['shot-1','shot-2','shot-3']
     assert resolve_shots(plan,'s1')==['shot-1','shot-2']
@@ -488,7 +509,7 @@ def test_migration_is_idempotent_preserves_originals_and_never_sends(plan,monkey
     before=control.state_path(plan).read_bytes()
     assert control.migration_preview(plan)['approvals'][0]['binding_matches']
     assert control.state_path(plan).read_bytes()==before and not original_db.exists()
-    monkeypatch.setattr('manimind.executor.generate_json_for_role',lambda **_:pytest.fail('migration must not send'))
+    monkeypatch.setattr('manimind.role_executor.generate_json_for_role',lambda **_:pytest.fail('migration must not send'))
     monkeypatch.setattr('manimind.stages.audio.generate_json_for_role',lambda **_:pytest.fail('migration must not send'))
     control.ensure_control(plan);first=snapshot(plan)
     control.ensure_control(plan);second=snapshot(plan)
@@ -503,7 +524,6 @@ def test_migration_is_idempotent_preserves_originals_and_never_sends(plan,monkey
 @pytest.mark.parametrize('accepted',[True,False])
 def test_migrated_recheck_keeps_verified_human_text_preference(plan,monkeypatch,accepted):
     from manimind.production_assets import legacy_checkpoint_identity
-    from manimind import executor
     _install_executor_stubs(monkeypatch)
     send(plan,'continue')
     original=control._read(plan,'narration.script')['full_narration']
@@ -517,13 +537,13 @@ def test_migrated_recheck_keeps_verified_human_text_preference(plan,monkeypatch,
     control.ensure_control(plan)
     assert control.load_control(plan)['reaudit_script']
     assert control.load_control(plan)['approvals']==[]
-    call=executor._call_json_role
+    call=role_executor.call_json_role
     seen=[]
     def recheck(**kwargs):
         if kwargs['recipe'].name=='script-preflight':
             seen.append(kwargs['payload']['narration_user_accepted'])
         return call(**kwargs)
-    monkeypatch.setattr(executor,'_call_json_role',recheck)
+    monkeypatch.setattr(role_executor,'call_json_role',recheck)
     current=send(plan,'continue')
     assert seen==[accepted]
     assert current['status']=='waiting_for_human' and current['checkpoint']=='script'
@@ -605,7 +625,6 @@ def test_legacy_unknown_speech_cannot_be_bypassed_with_full_take_identity(plan):
 
 def test_tool_result_reuse_revalidates_source_media_and_quality(plan,monkeypatch):
     from manimind.worker_adapters import _controlled_worker
-    from manimind import executor
     _install_executor_stubs(monkeypatch)
     from manimind.stages import dispatch as dispatch_stage
     renderer=dispatch_stage.render_with_worker;calls=[]

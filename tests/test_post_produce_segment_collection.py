@@ -175,3 +175,97 @@ def test_mixed_frame_rate_clips_keep_their_combined_real_duration(tmp_path,monke
             checked=subprocess.run([probe,'-v','error','-show_entries','format=duration','-of','json',str(clip)],
                                    capture_output=True,text=True,check=True)
             assert float(json.loads(checked.stdout)['format']['duration'])==pytest.approx(1,abs=.04)
+
+
+@pytest.mark.parametrize('targets,expected_start,expected_frames', [
+    (['shot-1', 'shot-2'], 0, 20),
+    (['shot-2'], 8, 12),
+])
+def test_locked_shot_audio_reuses_or_crops_original_samples_without_overwrite(
+    tmp_path, targets, expected_start, expected_frames,
+):
+    import hashlib
+    import json
+    import wave
+    from manimind.artifact_store import write_project_output
+    from manimind.post_produce import _join_locked_audio
+
+    plan = _build_hybrid_plan(tmp_path)
+    original = tmp_path / 'locked.wav'
+    samples = b''.join(value.to_bytes(2, 'little', signed=True) for value in range(20))
+    with wave.open(str(original), 'wb') as source:
+        source.setnchannels(1)
+        source.setsampwidth(2)
+        source.setframerate(8000)
+        source.writeframes(samples)
+    original_bytes = original.read_bytes()
+    timing = Path(plan.runtime_layout.project_context_dir) / 'timing_manifest.json'
+    timing.parent.mkdir(parents=True, exist_ok=True)
+    timing.write_text(json.dumps({'complete_audio_path': str(original),
+        'complete_audio_sha256': hashlib.sha256(original_bytes).hexdigest()}), encoding='utf-8')
+    write_project_output(plan, 'storyboard.master', {'shots': [
+        {'shot_id': 'shot-1', 'start_sample': 0, 'end_sample': 8},
+        {'shot_id': 'shot-2', 'start_sample': 8, 'end_sample': 20},
+    ]})
+
+    target = tmp_path / 'preview.wav'
+    result = Path(_join_locked_audio(plan, targets, target))
+    with wave.open(str(result), 'rb') as audio:
+        assert audio.getnframes() == expected_frames
+        assert audio.readframes(expected_frames) == samples[expected_start * 2:(expected_start + expected_frames) * 2]
+    assert original.read_bytes() == original_bytes
+    if len(targets) == 2:
+        assert result == original and not target.exists()
+    else:
+        assert result == target
+        with pytest.raises(ValueError, match='audio_would_overwrite_master'):
+            _join_locked_audio(plan, targets, original)
+        assert original.read_bytes() == original_bytes
+
+
+def test_locked_shot_audio_refuses_changed_master_before_writing_preview(tmp_path):
+    import hashlib
+    import json
+    from manimind.artifact_store import write_project_output
+    from manimind.post_produce import _join_locked_audio
+
+    plan = _build_hybrid_plan(tmp_path)
+    original = tmp_path / 'locked.wav'
+    original.write_bytes(b'changed recording')
+    timing = Path(plan.runtime_layout.project_context_dir) / 'timing_manifest.json'
+    timing.parent.mkdir(parents=True, exist_ok=True)
+    timing.write_text(json.dumps({'complete_audio_path': str(original),
+        'complete_audio_sha256': hashlib.sha256(b'approved recording').hexdigest()}), encoding='utf-8')
+    write_project_output(plan, 'storyboard.master', {'shots': [
+        {'shot_id': 'shot-1', 'start_sample': 0, 'end_sample': 8},
+    ]})
+    target = tmp_path / 'preview.wav'
+    with pytest.raises(ValueError, match='complete_narration_waveform_changed'):
+        _join_locked_audio(plan, ['shot-1'], target)
+    assert not target.exists() and original.read_bytes() == b'changed recording'
+
+
+def test_graph_delivery_stage_requires_actual_human_checkpoints_without_redispatch(tmp_path, monkeypatch):
+    import json
+    from manimind import production_control
+    from manimind.production_graph import snapshot
+    from manimind.stages.package import run_delivery_stage
+
+    plan = _build_hybrid_plan(tmp_path)
+    Path(plan.source_bundle.paper_path).write_text('fixture source', encoding='utf-8')
+    timing = Path(plan.runtime_layout.project_context_dir) / 'timing_manifest.json'
+    timing.parent.mkdir(parents=True, exist_ok=True)
+    timing.write_text(json.dumps({'tts_provider': 'vibevoice'}), encoding='utf-8')
+    production_control.ensure_control(plan)
+    before = snapshot(plan)
+    for name in ('command', 'advance'):
+        monkeypatch.setattr(production_control, name,
+            lambda *_, **__: pytest.fail('a delivery stage must not redispatch the production Graph'))
+    monkeypatch.setattr('manimind.post_produce.build_tts_adapter',
+        lambda *_: pytest.fail('unapproved delivery must not generate a new recording'))
+
+    with pytest.raises(RuntimeError, match='production_checkpoints_required'):
+        run_delivery_stage(plan, 'delivery-session')
+    after = snapshot(plan)
+    assert after.values == before.values and after.config == before.config
+    assert not list(Path(plan.runtime_layout.output_dir).rglob('*.wav'))

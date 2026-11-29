@@ -1,3 +1,5 @@
+
+from manimind import role_executor
 from production_fixtures import freeze_control
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -925,6 +927,50 @@ def test_scheduled_role_trace_preserves_output_metadata_and_context_option(plan,
     assert bool(packets) is persist
 
 
+@pytest.mark.parametrize('entry', ['production_json', 'independent_json', 'independent_text'])
+def test_shared_role_core_opens_exactly_one_frozen_request_scope(plan, monkeypatch, entry):
+    from contextlib import contextmanager
+    from manimind import execution_control as requests, production_control as control
+    from manimind.models import PipelineStage
+    from manimind.prompt_system import explorer_recipe
+
+    production = entry == 'production_json'
+    text = entry == 'independent_text'
+    role, stage, profile = (('html_worker', PipelineStage.DISPATCH, 'html') if text
+                            else ('explorer', PipelineStage.SUMMARIZE, 'research'))
+    task_id = 'explore.references' if production else 'role-exec'
+    work = {'work_id': 'one-frozen-scope', 'bindings': control._work_bindings(plan, 'facts'),
+            'allowed': [{'stage': stage.value, 'task_id': task_id, 'profile': profile,
+                         'targets': [''], 'resources': dict(requests.PROFILES[profile])}]}
+    freeze_control(plan, {'active_work': work, 'revisions': {}})
+    scopes, observations = [], []
+    request_task = requests.request_task
+    @contextmanager
+    def counted_scope(*args, **kwargs):
+        scopes.append(kwargs)
+        with request_task(*args, **kwargs):
+            yield
+    monkeypatch.setattr(requests, 'request_task', counted_scope)
+    output = ('<html>candidate</html>' if text else {key: [] for key in (
+        'document_findings', 'formula_candidates', 'glossary_candidates', 'story_beats', 'risk_flags', 'source_highlights')})
+    def generate(**kwargs):
+        observations.append(requests.current_task()['identity']['task_id'])
+        return (output if text else kwargs['validate'](output)), {'route': 'offline'}
+    monkeypatch.setattr(role_executor, 'generate_json_for_role', generate)
+    monkeypatch.setattr(role_executor, 'generate_text_for_role', generate)
+    if production:
+        from manimind.context_assembly import PromptSectionCache
+        result, _ = role_executor.call_json_role(
+            plan=plan, session_id='one-scope', cfg=object(), role_id=role, stage=stage,
+            task_id=task_id, recipe=explorer_recipe(), payload={}, prompt_cache=PromptSectionCache())
+    else:
+        result = role_executor.RoleExecutor(role, cfg='skip').execute(
+            plan=plan, session_id='one-scope', stage=stage, payload={}).output
+    assert result == output and observations == [task_id]
+    assert len(scopes) == 1 and scopes[0]['profile'] == profile
+    assert requests.current_task() is None
+
+
 @pytest.mark.parametrize('failure', ['schema', 'provider', 'ownership'])
 def test_independent_role_failure_keeps_its_existing_trace_and_context_contract(plan, monkeypatch, failure):
     from manimind import production_control as control, role_executor
@@ -961,7 +1007,7 @@ def test_independent_role_failure_keeps_its_existing_trace_and_context_contract(
 
 @pytest.mark.parametrize('outcome', ['success', 'failure'])
 def test_production_role_trace_keeps_corrections_and_failure_usage(plan, monkeypatch, outcome):
-    from manimind import executor, production_control as control
+    from manimind import production_control as control
     from manimind.context_assembly import PromptSectionCache
     from manimind.execution_control import PROFILES
     from manimind.models import PipelineStage
@@ -982,16 +1028,16 @@ def test_production_role_trace_keeps_corrections_and_failure_usage(plan, monkeyp
         output = {key: [] for key in ['document_findings', 'formula_candidates', 'glossary_candidates',
                                      'story_beats', 'risk_flags', 'source_highlights']}
         return kwargs['validate'](output), meta
-    monkeypatch.setattr(executor, 'generate_json_for_role', generate)
+    monkeypatch.setattr(role_executor, 'generate_json_for_role', generate)
     kwargs = {'plan': plan, 'session_id': 'production-trace', 'cfg': object(), 'role_id': 'explorer',
               'stage': PipelineStage.SUMMARIZE, 'task_id': 'explore.references', 'recipe': explorer_recipe(),
               'payload': {}, 'prompt_cache': PromptSectionCache()}
     if outcome == 'failure':
         with pytest.raises(LLMRequestError) as caught:
-            executor._call_json_role(**kwargs)
+            role_executor.call_json_role(**kwargs)
         assert caught.value is error
     else:
-        executor._call_json_role(**kwargs)
+        role_executor.call_json_role(**kwargs)
     traces = query_traces(plan, 'production-trace')
     assert len(traces) == 1 and traces[0]['task_id'] == 'explore.references'
     if outcome == 'failure':
