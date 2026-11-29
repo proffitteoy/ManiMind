@@ -9,24 +9,23 @@
 ## 目录结构
 
 - `resources/skills/`：项目流程 skill，以及固定版本的数学与动画资源
-- `resources/references/hyperframes/`：HyperFrames 精选参考与 registry 片段
 
 ## 同步方式
 
-使用 `scripts/sync-thirdparty-assets.ps1` 进行白名单同步，先检查 DryRun：
+使用 `scripts/sync-thirdparty-assets.ps1` 检查固定 HTML 资源；如需同步 Manim 文档，先检查 DryRun：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\sync-thirdparty-assets.ps1 -DryRun
 ```
 
-如果开源仓库不在根目录，使用显式参数：
+仅显式传入 Manim 源文件时才覆盖项目副本：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\sync-thirdparty-assets.ps1 `
-  -HyperframesSource "<hyperframes-main 路径>"
+  -ManimSkillSource "<上游 SKILL.md 路径>" -DryRun
 ```
 
-HTML 卡片墙已固定，不接受批量 HTML 同步。Manim 只有显式传入 `-ManimSkillSource` 才覆盖；覆盖前核对项目适配。项目原创流程 skill 不由第三方同步脚本管理。
+HTML 卡片墙已固定，不接受批量 HTML 同步；`-HtmlSkillSource` 非空会明确拒绝。Manim 覆盖前须核对项目适配。未给 Manim 源文件时只报告固定 HTML 资源；`-DryRun` 不写文件。项目原创流程 skill 不由第三方同步脚本管理。
 
 ## 全流程 skill 与实际入口
 
@@ -46,7 +45,9 @@ HTML 卡片墙已固定，不接受批量 HTML 同步。Manim 只有显式传入
 | 正文、分镜和实际媒体审核 | [production-review](skills/production-review/SKILL.md) | script-preflight、逐镜图片visual-unit-review、汇总review-draft，按当前范围检查 |
 | 审阅片、正式交付和恢复 | [delivery](skills/delivery/SKILL.md) | review-draft加载门禁说明；实际导出仍由production_control/review_workflow/post_produce执行，不新增模型调用 |
 
-`src/manimind/prompt_system.py` 的 `RECIPE_SKILLS` 按具体任务选择并读取全文，缺文件即停止装配；能力注册表只负责可发现性，不代替提示词注入。口播转换保留 shared 下的专用转换与审核提示词，主 skill 与专用提示词一起进入真实请求。HyperFrames/GSAP 是按需查阅的工具参考，当前卡片墙使用自己的 cue/tws，不自动混入另一套时间线。
+`src/manimind/prompt_system.py` 的 `RECIPE_SKILLS` 按具体任务选择并读取全文，缺文件即停止装配；能力注册表只负责可发现性，不代替提示词注入。口播转换保留 shared 下的专用转换与审核提示词，主 skill 与专用提示词一起进入真实请求。当前卡片墙使用原母版的 cue/tws；`export-bridge.js` 与 `scripts/html_to_video.js` 完成项目适配和帧导出。
+
+HyperFrames 参考目录、注册与同步入口于 2026-11-29 退役；来源、范围和删除原因见 [第三方整合](../docs/第三方整合.md#hyperframes-退役2026-11-29)。现有固定母版、字体、浏览器导出与 FFmpeg 编码继续使用。
 
 所有操作沿用现有长期/会话路径、请求账本和审核流程。相关skill参与请求身份，逐镜缓存绑定审核说明、角色规则、装配规则和共享样式；已通过口播保存instruction_sha256，复用音轨前核对现行指令。缺少该字段的旧口播不能视作按新规则通过，后续正式继续时须重验。此次不改写已有项目产物。
 
