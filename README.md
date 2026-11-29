@@ -3,7 +3,7 @@
 制作现在由本地 SQLite LangGraph 统一管理。`production-status` 与 Web 读取同一进度；旧控制和任务 JSON 仅保留兼容投影。先完整试听整体确认录音，再制作独立镜头；缺失字幕时间可单独补齐，不重新配音。
 
 - [当前架构、版本与状态归属](docs/通用项目架构模板.md)
-- [系统重构与验证记录](docs/系统重构实施记录-2026-11-28.md)：统一 manifest、制作命令、原子写入与文本角色 trace 构造，明确作品绑定、批准迁移、worker 上下文与材料缓存的归属，分离研究、讲稿、整轨音频、独立分镜规划、媒体派发与成片审核。
+- [系统重构与验证记录](docs/系统重构实施记录-2026-11-28.md)：既定路线 0–6 已统一收尾：入口、存储、文本角色与全部业务阶段各有唯一归属，Graph 直接调阶段，Web 共用真实状态/事件契约；包含跨版本恢复和完整回归证据。
 - 只读迁移预览：`python -m manimind.main migration-preview configs/your-project.json`
 - 统一命令：`python -m manimind.main production-command configs/your-project.json continue`
 - API：`GET /api/projects/{project_id}/production`、`POST /api/projects/{project_id}/production/commands`；修改命令携带当前 checkpoint 与目标版本，过期返回 409。
@@ -30,7 +30,7 @@ ManiMind 是一个面向数学科普动画生产的多 Agent 编排项目。输�
 2. 主 Agent 解析论文与笔记，产出研究总结、公式目录与项目状态。
 3. 通稿经数学与语言复核后停等人工确认；完整录音整体试听后安排独立镜头，缺失句级时间可单独补齐，正式交付前必须完整。
 4. 子 Agent 分别回写长期上下文和短期协作上下文。
-5. 实际音频与逐秒画面检查通过后生成 AI 草案；人工审核确认后进入字幕、剪辑拼接。
+5. 实测时间就绪后字幕轨与画面可并行；画面通过后补带字幕审核帧，独立 AI 审核及人工 final 确认后正式拼接交付。
 6. 唯一风格固定为用户指定的 AI_Animation `shot-4-5_卡片墙越攒越好用.html`：暖纸、金边集换卡、彩色属性槽与贴纸。HTML、SVG、Manim 共用 `configs/visual-style.json` 和项目本地字体；数学仍由 Manim 精确渲染。
 7. 实测音频 → coordinator 镜头表 → HTML worker 内容插槽 → 原样板与确定性 cue/tws 导出 → 实际 MP4 四关键帧/OCR/色板 → AI 逐镜审核 → 人工门禁。固定资源在 `resources/skills/html-animation/`；其他模板入口已移除。详见 [制作质量流程](docs/制作质量流程.md)。
 
