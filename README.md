@@ -60,6 +60,22 @@ ManiMind/
 └─ logs/
 ```
 
+## 持续集成
+
+[CI](.github/workflows/ci.yml) 在 Pull Request、推送到 `main` 或手动触发时运行：
+
+- Ubuntu / Windows、Python 3.11：安装 `dev,api,console,pdf,quality` 依赖并执行完整离线测试；Node.js 22 用于 Web API 的 TypeScript 契约测试。
+- Ubuntu、Node.js 22：使用 `npm ci` 按锁文件安装前端依赖，执行 `npm run build`，包含 TypeScript 检查。
+
+本地复现 Python 检查：
+
+```powershell
+python -m pip install -e ".[dev,api,console,pdf,quality]"
+python -m pytest -q -ra
+```
+
+前端在 `frontend/manimind-console/` 下执行 `npm ci`、`npm run build`。CI 无需配置模型或配音密钥，不安装 GPU 推理与完整渲染工具链；真实渲染和在线模型烟测显式关闭，依赖本机 FFmpeg 的可选检查会在工具缺失时报告跳过。离线测试与前端构建通过不代表正式成片质量已验收。
+
 ## 输入素材放置
 
 默认上传多份原始资料和一份重点笔记，使用 `source_bundle.documents` 分别声明 `raw_material` 与 `focus_points`。笔记决定重点和取舍，科学事实以原始资料为据；显式 documents 优先，旧字段仍兼容。示例见 `configs/pipeline.example.json`。
