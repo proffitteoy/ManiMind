@@ -39,7 +39,8 @@ const data = JSON.parse(input);
     ('script', 'waiting_for_human', '讲稿审核'),
     ('captions', 'running', '字幕准备'),
 ])
-def test_actual_event_and_graph_runtime_responses_reach_live_consumers(plan, monkeypatch, action, production_status, label):
+@pytest.mark.parametrize('narrative_first', [False, True])
+def test_actual_event_and_graph_runtime_responses_reach_live_consumers(plan, monkeypatch, action, production_status, label, narrative_first):
     from backend.api import common, events, execution, projects
     from manimind import bootstrap
     from manimind.production_control import load_control
@@ -58,7 +59,8 @@ def test_actual_event_and_graph_runtime_responses_reach_live_consumers(plan, mon
     (project / 'state.json').write_text(json.dumps({'project_id': plan.project_id,
         'current_stage': 'dispatch', 'stages': ['dispatch', 'done'], 'updated_at': 'old'}), encoding='utf-8')
     state = load_control(plan)
-    state.update(action=action, status=production_status, checkpoint='script' if action == 'script' else None,
+    state.update(action=action, status=production_status, narrative_first_required=narrative_first,
+                 checkpoint='script' if action == 'script' else None,
                  next_action='audio' if action == 'script' else 'final', binding={},
                  session_id='contract-session', task_results=[task.to_dict() for task in plan.execution_tasks])
     freeze_control(plan, state)
@@ -66,6 +68,7 @@ def test_actual_event_and_graph_runtime_responses_reach_live_consumers(plan, mon
     monkeypatch.setattr(projects, 'build_runtime_layout', lambda _: plan.runtime_layout)
     monkeypatch.setattr(common, 'plan_for_project', lambda _: plan)
     payload = {
+        'narrativeFirst': narrative_first,
         'expectedPhase': action,
         'expectedLabel': label,
         'production': execution.get_production(plan.project_id),
@@ -82,11 +85,12 @@ assert.equal(view.runtimeState(data.runtime).current_stage, data.expectedPhase);
 assert.deepEqual(data.runtime.execution_tasks.execution_tasks, data.production.task_results);
 const dashboard = view.transformApiToDashboardProps(data.runtime, data.sessionEvents);
 assert.equal(dashboard.stages.find(stage => stage.status === 'active').title, data.expectedLabel);
-assert.deepEqual(dashboard.stages.slice(4, 7).map(stage => stage.title), ['分批渲染', '字幕准备', '最终审核']);
+assert.equal(dashboard.stages.some(stage => stage.title === '内容取舍与叙事路线'), data.narrativeFirst);
+assert.deepEqual(dashboard.stages.slice(data.narrativeFirst ? 5 : 4, data.narrativeFirst ? 8 : 7).map(stage => stage.title), ['分批渲染', '字幕准备', '最终审核']);
 assert.equal(dashboard.events[0].type, 'worker.progress');
 data.runtime.production.status = 'complete';
 assert.equal(view.runtimeState(data.runtime).current_stage, 'done');
-assert.equal(view.transformStages(view.runtimeState(data.runtime), []).filter(stage => stage.status === 'done').length, 8);
+assert.equal(view.transformStages(view.runtimeState(data.runtime), []).filter(stage => stage.status === 'done').length, data.narrativeFirst ? 9 : 8);
 assert.deepEqual(view.selectEvents({project_events: data.projectEvents.project_events, session_events: []}), []);
 """, payload)
 
