@@ -167,3 +167,58 @@ def planner_segment_priority_fields() -> list[str]:
         return []
     fields = [key for key in item_props.keys() if isinstance(key, str)]
     return fields
+
+
+def coerce_str_list(value: Any, *, limit: int) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    output: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        stripped = item.strip()
+        if not stripped:
+            continue
+        output.append(stripped)
+        if len(output) >= limit:
+            break
+    return output
+
+
+def coerce_formula_catalog(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    output: list[dict[str, Any]] = []
+    for item in value:
+        if isinstance(item, dict):
+            formula = item.get("formula")
+            if not isinstance(formula, str) or not formula.strip():
+                continue
+            output.append(
+                {
+                    "formula": formula.strip(),
+                    "explanation": str(item.get("explanation") or "").strip(),
+                    "usage": str(item.get("usage") or "").strip(),
+                }
+            )
+            continue
+        if isinstance(item, str) and item.strip():
+            output.append(
+                {
+                    "formula": item.strip(),
+                    "explanation": "",
+                    "usage": "",
+                }
+            )
+    return output[:16]
+
+
+def coerce_summary_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        for key in ("text", "summary", "content"):
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+    return ""

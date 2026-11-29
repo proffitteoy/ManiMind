@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import hashlib
@@ -16,9 +16,12 @@ from typing import Any
 from uuid import uuid4
 
 from .artifact_store import (output_path_for_key, read_output_payload,
-                             require_output_payload, write_output_key)
+                             require_output_payload, write_output_key, write_role_output)
 from .bootstrap import sanitize_identifier
 from .contract_store import (
+    coerce_formula_catalog,
+    coerce_str_list,
+    coerce_summary_text,
     load_contract_for_role,
     planner_segment_priority_fields,
     required_fields_for_role,
@@ -26,9 +29,9 @@ from .contract_store import (
 )
 from .context_assembly import PromptSectionCache
 from .failure import classify_failure
-from .execution_control import bounded_map, worker_limit
+from .execution_control import worker_limit
 from .ingest import (document_payloads, extract_formulas, load_source_context,
-                     relevant_documents, source_chunks)
+                     relevant_documents)
 from .llm_client import (
     LLMRequestError,
     LLMRuntimeConfig,
@@ -41,8 +44,6 @@ from .prompt_system import (
     PromptRecipe,
     build_prompt_bundle,
     coordinator_recipe,
-    explorer_recipe,
-    lead_summary_recipe,
     planner_recipe,
     reviewer_recipe,
 )
@@ -58,22 +59,6 @@ from .stages import audio as audio_stage
 from .task_board import complete_task, update_execution_task_status
 from .trace_store import LLMTrace, persist_llm_trace
 from .worker_adapters import WorkerExecutionError, render_with_worker
-
-
-def _coerce_str_list(value: Any, *, limit: int) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    output: list[str] = []
-    for item in value:
-        if not isinstance(item, str):
-            continue
-        stripped = item.strip()
-        if not stripped:
-            continue
-        output.append(stripped)
-        if len(output) >= limit:
-            break
-    return output
 
 
 def _coerce_str(value: Any, *, default: str = "") -> str:
@@ -99,45 +84,6 @@ def _coerce_positive_int(value: Any, *, default: int) -> int:
             if converted > 0:
                 return converted
     return default
-
-
-def _coerce_formula_catalog(value: Any) -> list[dict[str, Any]]:
-    if not isinstance(value, list):
-        return []
-    output: list[dict[str, Any]] = []
-    for item in value:
-        if isinstance(item, dict):
-            formula = item.get("formula")
-            if not isinstance(formula, str) or not formula.strip():
-                continue
-            output.append(
-                {
-                    "formula": formula.strip(),
-                    "explanation": str(item.get("explanation") or "").strip(),
-                    "usage": str(item.get("usage") or "").strip(),
-                }
-            )
-            continue
-        if isinstance(item, str) and item.strip():
-            output.append(
-                {
-                    "formula": item.strip(),
-                    "explanation": "",
-                    "usage": "",
-                }
-            )
-    return output[:16]
-
-
-def _coerce_summary_text(value: Any) -> str:
-    if isinstance(value, str):
-        return value.strip()
-    if isinstance(value, dict):
-        for key in ("text", "summary", "content"):
-            candidate = value.get(key)
-            if isinstance(candidate, str) and candidate.strip():
-                return candidate.strip()
-    return ""
 
 
 def _field_has_value(value: Any) -> bool:
@@ -193,15 +139,15 @@ def _normalize_role_output(
         summary_source = payload.get("research_summary")
         if summary_source is None:
             summary_source = payload.get("summary")
-        normalized["research_summary"] = _coerce_summary_text(summary_source)
-        normalized["glossary_terms"] = _coerce_str_list(
+        normalized["research_summary"] = coerce_summary_text(summary_source)
+        normalized["glossary_terms"] = coerce_str_list(
             payload.get("glossary_terms"),
             limit=32,
         )
-        normalized["formula_catalog"] = _coerce_formula_catalog(
+        normalized["formula_catalog"] = coerce_formula_catalog(
             payload.get("formula_catalog")
         )
-        normalized["style_guide"] = _coerce_str_list(
+        normalized["style_guide"] = coerce_str_list(
             payload.get("style_guide"),
             limit=32,
         )
@@ -212,10 +158,10 @@ def _normalize_role_output(
             plan,
             payload.get("segment_priorities"),
         )
-        normalized["must_checks"] = _coerce_str_list(payload.get("must_checks"), limit=32)
-        normalized["risk_flags"] = _coerce_str_list(payload.get("risk_flags"), limit=32)
+        normalized["must_checks"] = coerce_str_list(payload.get("must_checks"), limit=32)
+        normalized["risk_flags"] = coerce_str_list(payload.get("risk_flags"), limit=32)
         normalized["visual_briefs"] = _coerce_list(payload.get("visual_briefs"))
-        normalized["narrative_arc"] = _coerce_str_list(payload.get("narrative_arc"), limit=32)
+        normalized["narrative_arc"] = coerce_str_list(payload.get("narrative_arc"), limit=32)
         return normalized
 
     if role_id == "coordinator":
@@ -239,13 +185,13 @@ def _normalize_role_output(
         return normalized
 
     if role_id == "reviewer":
-        normalized["summary"] = _coerce_summary_text(payload.get("summary"))
+        normalized["summary"] = coerce_summary_text(payload.get("summary"))
         normalized["decision"] = _coerce_str(
             payload.get("decision"),
             default="pending_human_confirmation",
         )
-        normalized["risk_notes"] = _coerce_str_list(payload.get("risk_notes"), limit=32)
-        normalized["must_check"] = _coerce_str_list(payload.get("must_check"), limit=32)
+        normalized["risk_notes"] = coerce_str_list(payload.get("risk_notes"), limit=32)
+        normalized["must_check"] = coerce_str_list(payload.get("must_check"), limit=32)
         normalized["evidence_checks"] = _coerce_list(payload.get("evidence_checks"))
         labels={'pass':'ok','fail':'block','unresolved':'missing'}
         for field in ('evidence_checks','continuity_pairs','language_checks'):
@@ -307,11 +253,11 @@ def _normalize_storyboard_outline(
         raw_narration = item.get('narration') or item.get('narration_text')
         narration = raw_narration if isinstance(raw_narration,str) and raw_narration.strip() else segment.narration
 
-        formulas = _coerce_str_list(item.get("formulas"), limit=10)
+        formulas = coerce_str_list(item.get("formulas"), limit=10)
         if not formulas:
             formulas = segment.formulas
 
-        motion_notes = _coerce_str_list(item.get("html_motion_notes"), limit=10)
+        motion_notes = coerce_str_list(item.get("html_motion_notes"), limit=10)
         if not motion_notes:
             motion_notes = segment.html_motion_notes
 
@@ -339,7 +285,7 @@ def _normalize_storyboard_outline(
                 "hook_sentence": _coerce_str(item.get("hook_sentence")),
                 "bridge_to_next": _coerce_str(item.get("bridge_to_next")),
                 "visual_beats": item.get("visual_beats") if isinstance(item.get("visual_beats"), list) else [],
-                "scene_beats": _coerce_str_list(item.get("scene_beats"), limit=10),
+                "scene_beats": coerce_str_list(item.get("scene_beats"), limit=10),
                 "worker_instructions": {
                     "html": str(worker_instructions.get("html") or "").strip(),
                     "manim": str(worker_instructions.get("manim") or "").strip(),
@@ -397,7 +343,7 @@ def _normalize_segment_priorities(
             "cognitive_goal": _coerce_str(cognitive_goal, default=""),
             "why_this_worker": _coerce_str(why_this_worker, default=""),
             "density_level": _coerce_str(density_level, default="medium"),
-            "prerequisites": _coerce_str_list(prerequisites, limit=5),
+            "prerequisites": coerce_str_list(prerequisites, limit=5),
         }
         for key, field_value in optional_values.items():
             if schema_fields and key not in schema_fields:
@@ -414,23 +360,6 @@ def _ensure_role_ownership(
 ) -> None:
     for key in output_keys:
         ensure_role_can_write_key(plan, role_id, key)
-
-
-def _write_role_output(
-    *,
-    plan: ProjectPlan,
-    session_id: str,
-    role_id: str,
-    key: str,
-    payload: dict[str, Any],
-) -> Path:
-    _ensure_role_ownership(plan, role_id, [key])
-    return write_output_key(
-        plan=plan,
-        session_id=session_id,
-        key=key,
-        payload=payload,
-    )
 
 
 def _load_summarize_context(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
@@ -452,12 +381,12 @@ def _load_summarize_context(plan: ProjectPlan, session_id: str) -> dict[str, Any
     return {
         "research_summary": str(summary_payload.get("summary") or "").strip(),
         "production_brief": summary_payload.get('production_brief', []),
-        "glossary_terms": _coerce_str_list(glossary_payload.get("terms"), limit=12),
-        "formula_catalog": _coerce_formula_catalog(formula_payload.get("items")),
-        "style_guide": _coerce_str_list(style_payload.get("items"), limit=12),
-        "source_highlights": _coerce_str_list(summary_payload.get("source_highlights"), limit=12),
-        "explorer_story_beats": _coerce_str_list(explorer_payload.get("story_beats"), limit=12),
-        "explorer_risk_flags": _coerce_str_list(summary_payload.get("risk_flags"), limit=12),
+        "glossary_terms": coerce_str_list(glossary_payload.get("terms"), limit=12),
+        "formula_catalog": coerce_formula_catalog(formula_payload.get("items")),
+        "style_guide": coerce_str_list(style_payload.get("items"), limit=12),
+        "source_highlights": coerce_str_list(summary_payload.get("source_highlights"), limit=12),
+        "explorer_story_beats": coerce_str_list(explorer_payload.get("story_beats"), limit=12),
+        "explorer_risk_flags": coerce_str_list(summary_payload.get("risk_flags"), limit=12),
     }
 
 
@@ -903,7 +832,7 @@ def run_ingest_stage(
         "documents": [item.to_dict() for item in docs],
         "note": "ingest complete",
     }
-    _write_role_output(
+    write_role_output(
         plan=plan,
         session_id=session_id,
         role_id="lead",
@@ -921,366 +850,6 @@ def run_ingest_stage(
         "seed_formulas": bundle["seed_formulas"],
         "seed_glossary": bundle["seed_glossary"],
         "documents": document_payloads(docs),
-    }
-
-
-def _source_findings_cache(plan, chunks):
-    """Resume source scans as unreviewed candidates, never as approvals."""
-    from .execution_control import digest
-    root = Path(__file__).resolve().parents[2]
-    paths = [root/'src/manimind/prompt_system.py',root/'src/manimind/context_assembly.py',
-             root/'resources/prompts/roles/explorer.md',*list((root/'resources/prompts/shared').glob('*.md'))]
-    prompt_hashes = {str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
-    coverage = [{k:v for k,v in chunk.items() if k!='excerpt'} for chunk in chunks]
-    identity = digest({'coverage':coverage,'source_bundle':plan.source_bundle.to_dict(),
-        'title':plan.title,'segments':[s.to_dict() for s in plan.segments],
-        'recipe':asdict(explorer_recipe()),'prompts':prompt_hashes})
-    path = Path(plan.runtime_layout.project_context_dir)/'source-findings.json'
-    try:
-        cached = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError,ValueError):
-        return path,identity,None
-    findings = cached.get('findings')
-    valid = (cached.get('coverage')==coverage and isinstance(findings,list) and len(findings)==len(chunks)
-             and all(isinstance(row,dict) and validate_role_output('explorer',row) is None for row in findings))
-    if valid and cached.get('identity')==identity and cached.get('findings_sha256')==digest(findings):
-        return path,identity,findings
-    # Upgrade the complete scans from the reported pre-cache failure. Require
-    # the exact source ranges and unchanged explorer prompts from its work list.
-    if valid and 'identity' not in cached:
-        try:
-            from .production_control import load_control
-            control=load_control(plan)
-            failure_path=Path(control['error_ref']).resolve()
-            if not failure_path.is_relative_to(Path(plan.runtime_layout.session_context_root).resolve()):
-                return path,identity,None
-            failure=json.loads(failure_path.read_text(encoding='utf-8'))
-            bindings=failure['work']['bindings']
-            completed=any(t.id=='explore.references' and t.status==TaskStatus.COMPLETED for t in plan.execution_tasks)
-            if (completed and failure.get('detail')=='model_output_not_json_object'
-                    and all(bindings.get(name)==sha for name,sha in prompt_hashes.items())
-                    and path.stat().st_mtime<=failure_path.stat().st_mtime):
-                return path,identity,findings
-        except (OSError,ValueError,KeyError,TypeError):
-            pass
-    return path,identity,None
-
-
-def _research_payload_fits(plan, session_id, payload, recipe, prompt_cache):
-    from .execution_control import PROFILES
-    policy_path=Path(plan.runtime_layout.project_context_dir)/'execution-policy.json'
-    policy=json.loads(policy_path.read_text(encoding='utf-8')) if policy_path.is_file() else {}
-    limit=policy.get('profiles',{}).get('research',{}).get('input_bytes',PROFILES['research']['input_bytes'])
-    bundle=build_prompt_bundle(plan=plan,session_id=session_id,role_id='lead',stage=PipelineStage.SUMMARIZE,
-        recipe=recipe,payload=payload,cache=prompt_cache)
-    # Include JSON escaping and reserve space for either supported wire envelope.
-    return len(json.dumps({'instructions':bundle.system_prompt,'input':bundle.user_prompt},ensure_ascii=False).encode())+2048<=limit
-
-
-def run_summarize_stage(
-    *,
-    plan: ProjectPlan,
-    session_id: str,
-    cfg: LLMRuntimeConfig,
-    prompt_cache: PromptSectionCache,
-) -> dict[str, Any]:
-    source_bundle = load_source_context(plan)
-    docs = source_bundle["docs"]
-    from . import humanizer
-    from .ingest import production_brief
-    papers = humanizer.source_documents(docs)
-    brief = production_brief(docs)
-    source_excerpt = source_bundle["source_excerpt"]
-    seed_formulas = source_bundle["seed_formulas"]
-    seed_glossary = source_bundle["seed_glossary"]
-    explorer_payload = {
-        'production_brief': brief,
-        'humanizer_tasks': [humanizer.stage(name, {'document':papers[0]}) for name in ('structure','proof','literature')],
-        "project_id": plan.project_id,
-        "title": plan.title,
-        "audience": plan.source_bundle.audience,
-        "style_refs": plan.source_bundle.style_refs,
-        "segments": [segment.to_dict() for segment in plan.segments],
-        "documents": document_payloads(docs),
-        "source_excerpt": source_excerpt,
-        "seed_formulas": seed_formulas,
-        "seed_glossary": seed_glossary,
-    }
-    chunks = source_chunks(plan)
-    cache_path,cache_identity,findings=_source_findings_cache(plan,chunks)
-    explorer_meta={'source':'source_findings_cache','cache_hit':True}
-    pending_chunks = chunks if findings is None else []
-    if findings is None:
-        findings=[]
-    else:
-        log_progress(session_id,'explorer-findings',f'复用已完成的 {len(findings)} 个材料读取结果')
-    def scan_chunk(chunk):
-        from .execution_control import digest
-        part={**explorer_payload,'documents':[chunk],'source_excerpt':'',
-              'humanizer_document_id':next((d['document_id'] for d in papers if d['source']==chunk['path']),None),
-              'operation_key':digest([chunk['path'],chunk['source_sha256'],chunk['start_char'],chunk['end_char']])}
-        return _call_json_role(cfg=cfg,plan=plan,session_id=session_id,role_id='explorer',
-            stage=PipelineStage.SUMMARIZE,task_id='explore.references',recipe=explorer_recipe(),payload=part,
-            prompt_cache=PromptSectionCache())
-    scanned = bounded_map(scan_chunk, pending_chunks,
-                          max_workers=worker_limit('MANIMIND_RESEARCH_MAX_WORKERS'))
-    for finding, explorer_meta in scanned:
-        findings.append(finding)
-    explorer_findings = {key:[item for finding in findings for item in finding.get(key,[])] for key in
-        ('document_findings','formula_candidates','glossary_candidates','story_beats','risk_flags','source_highlights')}
-    from .runtime_store import _write_json
-    from .execution_control import digest
-    _write_json(cache_path,{'identity':cache_identity,'findings_sha256':digest(findings),
-        'writer':'explorer/executor','consumer_roles':['lead','reviewer'],
-        'lifecycle':'current source ranges and explorer input/prompt identity',
-        'invalidation':'source, recipe, input outline or explorer rules change; not a mathematical approval',
-        'coverage':[{k:v for k,v in c.items() if k!='excerpt'} for c in chunks], 'findings':findings})
-    explorer_formulas = _coerce_str_list(explorer_findings.get("formula_candidates"), limit=16)
-    if not explorer_formulas:
-        explorer_formulas = seed_formulas
-    explorer_glossary = _coerce_str_list(explorer_findings.get("glossary_candidates"), limit=12)
-    if not explorer_glossary:
-        explorer_glossary = seed_glossary
-    explorer_story_beats = _coerce_str_list(explorer_findings.get("story_beats"), limit=12)
-    explorer_risk_flags = _coerce_str_list(explorer_findings.get("risk_flags"), limit=12)
-    source_highlights = _coerce_str_list(explorer_findings.get("source_highlights"), limit=12)
-    document_findings = explorer_findings.get("document_findings")
-    if not isinstance(document_findings, list):
-        document_findings = document_payloads(docs)
-
-    persist_agent_message(
-        plan=plan,
-        session_id=session_id,
-        event_type=EventType.WORKER_PROGRESS,
-        role_id="explorer",
-        stage=PipelineStage.SUMMARIZE,
-        task_id="explore.references",
-        payload={"progress_label": "scan_sources"},
-    )
-    if next(t for t in plan.execution_tasks if t.id=='explore.references').status!=TaskStatus.COMPLETED:
-        complete_task(plan, session_id, "explore.references", "explorer")
-    persist_agent_message(
-        plan=plan,
-        session_id=session_id,
-        event_type=EventType.WORKER_RESULT,
-        role_id="explorer",
-        stage=PipelineStage.SUMMARIZE,
-        task_id="explore.references",
-        payload={
-            "summary": "Explorer findings prepared.",
-            "llm_generation": explorer_meta,
-            "risk_flags": explorer_risk_flags,
-        },
-    )
-
-    lead_payload = {
-        'production_brief': brief,
-        'humanizer_sources': [{k:v for k,v in doc.items() if k!='text'} for doc in papers],
-        'humanizer_contract': (humanizer.RESOURCES/'references/mathematical-understanding.md').read_text(encoding='utf-8'),
-        "project_id": plan.project_id,
-        "title": plan.title,
-        "audience": plan.source_bundle.audience,
-        "style_refs": plan.source_bundle.style_refs,
-        "segments": [segment.to_dict() for segment in plan.segments],
-        "source_excerpt": '',
-        "documents": [{k:v for k,v in c.items() if k!='excerpt'} for c in chunks],
-        "explorer_findings": {
-            "document_findings": document_findings,
-            "formula_candidates": explorer_formulas,
-            "glossary_candidates": explorer_glossary,
-            "story_beats": explorer_story_beats,
-            "risk_flags": explorer_risk_flags,
-            "source_highlights": source_highlights,
-        },
-    }
-    lead_payload['documents'] = relevant_documents(plan,{'explorer_findings':findings})
-    level=0
-    while len(findings)>4 and not _research_payload_fits(plan,session_id,
-            {**lead_payload,'explorer_findings':findings},lead_summary_recipe(),prompt_cache):
-        def merge_group(index):
-            result,_ = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,role_id='lead',
-                stage=PipelineStage.SUMMARIZE,task_id='summarize.research',recipe=lead_summary_recipe(),
-                payload={**lead_payload,'explorer_findings':findings[index:index+4],
-                         'operation_key':digest(['merge',level,index,[c['source_sha256'] for c in chunks]])},
-                prompt_cache=PromptSectionCache())
-            return result
-        findings=bounded_map(merge_group, range(0,len(findings),4),
-                             max_workers=worker_limit('MANIMIND_RESEARCH_MAX_WORKERS'))
-        level+=1
-    lead_payload['explorer_findings'] = findings
-    lead_payload['documents'] = relevant_documents(plan,{'explorer_findings':findings})
-    lead_payload['operation_key'] = digest(['final',[c['source_sha256'] for c in chunks]])
-    lead_outputs, lead_meta = _call_json_role(
-        cfg=cfg,
-        plan=plan,
-        session_id=session_id,
-        role_id="lead",
-        stage=PipelineStage.SUMMARIZE,
-        task_id="summarize.research",
-        recipe=lead_summary_recipe(),
-        payload=lead_payload,
-        prompt_cache=prompt_cache,
-    )
-    ranges = []
-    for attempt in range(2):
-        try:
-            research_summary = _coerce_summary_text(lead_outputs.get('research_summary')) or _coerce_summary_text(lead_outputs.get('summary'))
-            if not research_summary:
-                raise ValueError('invalid_research_summary')
-            evidence = humanizer.understanding(papers, lead_outputs.get('humanizer_annotations'), ranges=ranges)
-            break
-        except ValueError as exc:
-            if attempt:
-                raise
-            # Re-read the actual source, not a summary of a missing definition.
-            # Explicit range references are expanded locally only after the
-            # model declares them; scan delivery never fabricates review.
-            ranges = humanizer.reading_ranges(papers)
-            issues = getattr(exc, 'issues', None)
-            feedback = [{k:v for k,v in row.items() if k!='quote'} for row in issues] if issues else str(exc)
-            retry_payload = {k:v for k,v in lead_payload.items()
-                             if k not in {'documents','explorer_findings','humanizer_sources'}}
-            retry_payload.update(
-                humanizer_sources=[{'document_id':d['document_id'], 'source':d['source'],
-                                    'characters':len(d['text'])} for d in papers],
-                source_ranges=ranges, previous_candidate=lead_outputs,
-                humanizer_validation=feedback, humanizer_adapter_contract=humanizer.understanding_contract(),
-                repair_instruction='修复同一次汇总：重新读所提供原文，解决全部证据、枚举、目标ID、阅读覆盖'
-                    '及必要论证缺口；保留实验条件与未能核实的限制。返回完整原输出对象及修正后的'
-                    'humanizer_annotations。只给引文或range_id，由本地计算位置。不要只修报错第一项。')
-            # Always include the full primary source. If external sources make
-            # the task too large, their selected windows remain explicitly partial.
-            if not _research_payload_fits(plan,session_id,retry_payload,lead_summary_recipe(),prompt_cache):
-                selected = relevant_documents(plan,lead_outputs,max_bytes=18000)
-                ranges = humanizer.reading_ranges(papers[:1])
-                for doc in papers[1:]:
-                    selection = next((d for d in selected if d['path']==doc['source']), {})
-                    for window in selection.get('windows', []):
-                        start, end = window['start_char'], window['end_char']
-                        ranges.append({'range_id':f"{doc['document_id'][:12]}:{start}:{end}",
-                            'document_id':doc['document_id'],'start':start,'end':end,'quote':doc['text'][start:end]})
-                retry_payload['source_ranges'] = ranges
-            diagnostic_path = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'humanizer-repair'/f"{lead_payload['operation_key']}.json"
-            # Keep the exact submitted repair input across local locator fixes.
-            # Otherwise changed diagnostics buy another response or hit the
-            # two-send limit despite an already cached, usable correction.
-            try:
-                previous_repair = json.loads(diagnostic_path.read_text(encoding='utf-8'))
-                frozen_input = previous_repair['repair_input']
-                frozen_ranges = frozen_input['source_ranges']
-                source_texts = {d['document_id']:d['text'] for d in papers}
-                stable_input = lambda value: {k:v for k,v in value.items()
-                                              if k not in {'humanizer_validation','source_ranges'}}
-                if (previous_repair.get('candidate_sha256')==digest(lead_outputs)
-                        and previous_repair.get('source_ranges_sha256')==digest(frozen_ranges)
-                        and stable_input(frozen_input)==stable_input(retry_payload)
-                        and [r for r in frozen_ranges if r['document_id']==papers[0]['document_id']]
-                            ==humanizer.reading_ranges(papers[:1])
-                        and all(source_texts[r['document_id']][r['start']:r['end']]==r['quote'] for r in frozen_ranges)):
-                    retry_payload = frozen_input
-                    ranges = frozen_ranges
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-            _write_json(diagnostic_path, {'writer':'executor','consumer_roles':['lead','reviewer'],
-                'scope':'short_term','lifecycle':'current source, lead candidate and adapter contract',
-                'invalidation':'source, candidate, runtime or adapter contract changes',
-                'candidate_sha256':digest(lead_outputs),'source_ranges_sha256':digest(ranges),
-                'validation_error':str(exc),'repair_input':retry_payload})
-            log_progress(session_id,'humanizer','原文证据校验退回，复用已有汇总并补读原文修复')
-            def validate_summary(value):
-                if not (_coerce_summary_text(value.get('research_summary')) or _coerce_summary_text(value.get('summary'))):
-                    raise ValueError('invalid_research_summary')
-                humanizer.understanding(papers,value.get('humanizer_annotations'),ranges=ranges)
-                return value
-            lead_outputs, lead_meta = _call_json_role(cfg=cfg,plan=plan,session_id=session_id,
-                role_id='lead',stage=PipelineStage.SUMMARIZE,task_id='summarize.research',
-                recipe=lead_summary_recipe(),payload=retry_payload,prompt_cache=prompt_cache,validate=validate_summary)
-    _write_json(Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json',
-        {'writer':'lead','consumer_roles':['planner','coordinator','reviewer'],
-         'lifecycle':'current source texts and Humanizer runtime', **evidence})
-
-    glossary_terms = _coerce_str_list(lead_outputs.get("glossary_terms"), limit=12)
-    if not glossary_terms:
-        glossary_terms = explorer_glossary
-    formula_catalog = _coerce_formula_catalog(lead_outputs.get("formula_catalog"))
-    if not formula_catalog and explorer_formulas:
-        formula_catalog = [
-            {"formula": item, "explanation": "", "usage": ""}
-            for item in explorer_formulas
-        ]
-    style_guide = _coerce_str_list(lead_outputs.get("style_guide"), limit=12)
-    if not style_guide:
-        style_guide = list(plan.source_bundle.style_refs)
-
-    _write_role_output(
-        plan=plan,
-        session_id=session_id,
-        role_id="lead",
-        key=f"{plan.project_id}.research.summary",
-        payload={
-            "project_id": plan.project_id,
-            "summary": research_summary.strip(),
-            'production_brief': brief,
-            'humanizer': {k:evidence[k] for k in ('revision','version','runtime_sha256')},
-            "source_highlights": source_highlights,
-            "risk_flags": explorer_risk_flags,
-            "llm_generation": lead_meta,
-        },
-    )
-    _write_role_output(
-        plan=plan,
-        session_id=session_id,
-        role_id="lead",
-        key=f"{plan.project_id}.glossary",
-        payload={
-            "project_id": plan.project_id,
-            "terms": glossary_terms,
-            "llm_generation": lead_meta,
-        },
-    )
-    _write_role_output(
-        plan=plan,
-        session_id=session_id,
-        role_id="lead",
-        key=f"{plan.project_id}.formula.catalog",
-        payload={
-            "project_id": plan.project_id,
-            "items": formula_catalog,
-            "llm_generation": lead_meta,
-        },
-    )
-    _write_role_output(
-        plan=plan,
-        session_id=session_id,
-        role_id="lead",
-        key=f"{plan.project_id}.style.guide",
-        payload={
-            "project_id": plan.project_id,
-            "items": style_guide,
-            "llm_generation": lead_meta,
-        },
-    )
-    _write_role_output(
-        plan=plan,
-        session_id=session_id,
-        role_id="lead",
-        key=f"{plan.project_id}.session.explorer.findings",
-        payload={
-            "project_id": plan.project_id,
-            "story_beats": explorer_story_beats,
-            "risk_flags": explorer_risk_flags,
-            "source_highlights": source_highlights,
-        },
-    )
-    complete_task(plan, session_id, "summarize.research", "lead")
-    return {
-        "research_summary": research_summary.strip(),
-        "glossary_terms": glossary_terms,
-        "formula_catalog": formula_catalog,
-        "style_guide": style_guide,
-        "explorer_story_beats": explorer_story_beats,
-        "explorer_risk_flags": explorer_risk_flags,
-        "source_highlights": source_highlights,
     }
 
 
@@ -1352,11 +921,11 @@ def replan_approved_visuals(*, plan: ProjectPlan, session_id: str, cfg: LLMRunti
         'mode':'accepted_prose_visual_recheck', 'accepted_prose_sha256':fingerprint(
             [(row['segment_id'],row['narration'],row['formulas']) for row in outline])}
     script.update(script_outline=outline, production_quality=quality, llm_generation=meta)
-    _write_role_output(plan=plan, session_id=session_id, role_id='coordinator',
+    write_role_output(plan=plan, session_id=session_id, role_id='coordinator',
                        key=f'{plan.project_id}.narration.script', payload=script)
     master = {**script, 'storyboard_master':revised.get('storyboard_master', {}),
               'handoff_notes':revised.get('handoff_notes', {})}
-    _write_role_output(plan=plan, session_id=session_id, role_id='coordinator',
+    write_role_output(plan=plan, session_id=session_id, role_id='coordinator',
                        key=f'{plan.project_id}.storyboard.master', payload=master)
     return {'script_prepared':True, 'audio_pending':True, 'accepted_prose_preserved':True}
 
@@ -1399,7 +968,7 @@ def reaudit_preserved_script(plan, session_id, cfg):
         'humanizer':{'baseline':baseline,'final':humanizer.audit(evidence,baseline,text,audit.get('humanizer_review'))}}
     # A return leaves the exact candidate untouched and stops in the harness.
     require_preproduction(script,plan)
-    _write_role_output(plan=plan,session_id=session_id,role_id='coordinator',
+    write_role_output(plan=plan,session_id=session_id,role_id='coordinator',
         key=f'{plan.project_id}.narration.script',payload=script)
 
 def resume_prepared_audio(*, plan: ProjectPlan, session_id: str, cfg: LLMRuntimeConfig) -> dict[str, Any]:
@@ -1445,7 +1014,7 @@ def resume_prepared_audio(*, plan: ProjectPlan, session_id: str, cfg: LLMRuntime
             raise ValueError('policy_changed_during_recheck')
         script['production_quality']={**quality,'policy_sha256':policy_sha,'mathematical_audit':receipt,
                                       'final_audit':receipt,'mode':'accepted_text_policy_recheck'}
-        _write_role_output(plan=plan,session_id=session_id,role_id='coordinator',
+        write_role_output(plan=plan,session_id=session_id,role_id='coordinator',
                            key=f'{plan.project_id}.narration.script',payload=script)
         require_preproduction(script,plan)
     storyboard = require_output_payload(plan, session_id, f'{plan.project_id}.storyboard.master')
@@ -1521,11 +1090,11 @@ def run_script_stage(
             plan,
             planner_outputs.get("segment_priorities"),
         ),
-        "must_checks": _coerce_str_list(planner_outputs.get("must_checks"), limit=12),
-        "risk_flags": _coerce_str_list(planner_outputs.get("risk_flags"), limit=12)
+        "must_checks": coerce_str_list(planner_outputs.get("must_checks"), limit=12),
+        "risk_flags": coerce_str_list(planner_outputs.get("risk_flags"), limit=12)
         or explorer_risk_flags,
         "visual_briefs": planner_outputs.get("visual_briefs", []),
-        "narrative_arc": _coerce_str_list(planner_outputs.get("narrative_arc"), limit=8),
+        "narrative_arc": coerce_str_list(planner_outputs.get("narrative_arc"), limit=8),
     }
     persist_agent_message(
         plan=plan,
@@ -1697,7 +1266,7 @@ def run_script_stage(
         storyboard_master = {}
     storyboard_master.setdefault('segments',storyboard_outline)
 
-    _write_role_output(
+    write_role_output(
         plan=plan,
         session_id=session_id,
         role_id="coordinator",
@@ -1717,7 +1286,7 @@ def run_script_stage(
             "llm_generation": coordinator_meta,
         },
     )
-    _write_role_output(
+    write_role_output(
         plan=plan,
         session_id=session_id,
         role_id="coordinator",
@@ -1738,7 +1307,7 @@ def run_script_stage(
             "llm_generation": coordinator_meta,
         },
     )
-    _write_role_output(
+    write_role_output(
         plan=plan,
         session_id=session_id,
         role_id="coordinator",
@@ -2040,7 +1609,7 @@ def run_dispatch_stage(
                     record['artifact_files'] = entry['artifact_files']
                     write_output_key(plan, session_id, record['output_key'], record)
                 break
-    review_evidence_path = _write_role_output(
+    review_evidence_path = write_role_output(
         plan=plan,
         session_id=session_id,
         role_id="lead",
@@ -2193,8 +1762,8 @@ def run_review_stage(
         "summary": str(review_draft.get("summary") or "").strip()
         or "AI reviewer draft generated. Awaiting human approval.",
         "decision": "pending_human_confirmation",
-        "risk_notes": _coerce_str_list(review_draft.get("risk_notes"), limit=12),
-        "must_check": _coerce_str_list(review_draft.get("must_check"), limit=12),
+        "risk_notes": coerce_str_list(review_draft.get("risk_notes"), limit=12),
+        "must_check": coerce_str_list(review_draft.get("must_check"), limit=12),
         "evidence_checks": evidence_checks,
         "script_quality": review_draft.get("script_quality"),
         "overall_quality": review_draft.get("overall_quality"),

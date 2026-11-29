@@ -7,6 +7,32 @@ from manimind.ingest import source_chunks,relevant_documents,load_source_context
 from manimind.production_control import work_list
 
 
+def test_research_business_uses_the_supplied_role_engine_without_importing_executor(plan, monkeypatch):
+    import builtins
+    from manimind import executor
+    from manimind.context_assembly import PromptSectionCache
+    from manimind.stages.summarize import run_summarize_stage
+    from test_executor_review_flow import _install_executor_stubs
+
+    _install_executor_stubs(monkeypatch)
+    executor.run_ingest_stage(plan=plan, session_id='research-boundary')
+    delegate = executor._call_json_role
+    calls = []
+    def role(**kwargs):
+        calls.append(kwargs['role_id'])
+        return delegate(**kwargs)
+    original = builtins.__import__
+    def importing(name, globals=None, locals=None, fromlist=(), level=0):
+        if name in {'manimind.executor', 'executor'} or ('executor' in (fromlist or ()) and name in {'manimind', ''}):
+            pytest.fail('research business must use the supplied engine')
+        return original(name, globals, locals, fromlist, level)
+    monkeypatch.setattr(builtins, '__import__', importing)
+    result = run_summarize_stage(plan=plan, session_id='research-boundary', cfg=object(),
+                                 prompt_cache=PromptSectionCache(), call_role=role)
+    assert calls == ['explorer', 'lead'] and result['research_summary']
+    assert next(task.status.value for task in plan.execution_tasks if task.id == 'summarize.research') == 'completed'
+
+
 def test_source_implementation_change_rebuilds_local_cache_once_and_preserves_old_bytes(plan, monkeypatch):
     from manimind import ingest
 
@@ -143,7 +169,7 @@ def test_extraction_contract_bounds_answer_without_silently_slicing_it():
 
 
 def test_source_scan_cache_resumes_without_buying_reads_and_invalidates_changed_sources(plan):
-    from manimind.executor import _source_findings_cache
+    from manimind.stages.summarize import _source_findings_cache
     from manimind.execution_control import digest
     from manimind.runtime_store import _write_json
     chunks=source_chunks(plan)
@@ -161,7 +187,7 @@ def test_source_scan_cache_resumes_without_buying_reads_and_invalidates_changed_
 
 
 def test_five_small_findings_go_directly_to_final_summary(plan,monkeypatch):
-    from manimind.executor import _research_payload_fits
+    from manimind.stages.summarize import _research_payload_fits
     from manimind.prompt_system import lead_summary_recipe
     from manimind.context_assembly import PromptSectionCache
     assert _research_payload_fits(plan,'offline',{'explorer_findings':[{'summary':'事实'}]*5},
@@ -169,7 +195,7 @@ def test_five_small_findings_go_directly_to_final_summary(plan,monkeypatch):
 
 
 def test_reported_legacy_json_failure_can_reuse_finished_scans_only_with_matching_rules(plan):
-    from manimind.executor import _source_findings_cache
+    from manimind.stages.summarize import _source_findings_cache
     from manimind.models import TaskStatus
     from manimind.runtime_store import _write_json
     from manimind.production_control import state_path
@@ -195,7 +221,9 @@ def test_summarize_five_materials_needs_one_final_lead_call(plan,tmp_path,monkey
     import threading
     from manimind.models import SourceBundle
     from manimind.context_assembly import PromptSectionCache
-    from manimind.executor import run_ingest_stage,run_summarize_stage
+    from manimind.executor import run_ingest_stage
+    from manimind.stages.summarize import run_summarize_stage
+    from manimind import executor
     from production_fixtures import wrap_role
     files=[]
     for index in range(5):
@@ -208,7 +236,7 @@ def test_summarize_five_materials_needs_one_final_lead_call(plan,tmp_path,monkey
     merge_barrier=threading.Barrier(2,timeout=3)
     monkeypatch.setenv('MANIMIND_RESEARCH_MAX_WORKERS','3')
     if merge:
-        monkeypatch.setattr('manimind.executor._research_payload_fits',lambda *args:False)
+        monkeypatch.setattr('manimind.stages.summarize._research_payload_fits',lambda *args:False)
     def call(**kwargs):
         calls.append(kwargs['role_id'])
         if kwargs['role_id']=='explorer':
@@ -231,6 +259,6 @@ def test_summarize_five_materials_needs_one_final_lead_call(plan,tmp_path,monkey
             'formula_catalog':[],'style_guide':[]},{'source':'offline-fixture'}
     monkeypatch.setattr('manimind.executor._call_json_role',wrap_role(call))
     run_ingest_stage(plan=plan,session_id='offline')
-    run_summarize_stage(plan=plan,session_id='offline',cfg=object(),prompt_cache=PromptSectionCache())
+    run_summarize_stage(plan=plan,session_id='offline',cfg=object(),prompt_cache=PromptSectionCache(),call_role=executor._call_json_role)
     assert calls==['explorer']*5+['lead']*(3 if merge else 1)
     assert len({id(c) for c in caches})==5
