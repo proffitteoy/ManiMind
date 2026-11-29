@@ -1,0 +1,100 @@
+# ManiMind
+
+**将论文和笔记转为数学讲解视频，在每个制作节点审阅和确认。**
+
+[![CI](https://github.com/proffitteoy/ManiMind/actions/workflows/ci.yml/badge.svg)](https://github.com/proffitteoy/ManiMind/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](pyproject.toml)
+
+[English](README.md) | 简体中文
+
+ManiMind 是面向数学讲解的本地视频制作工具。它组织资料研究、完整讲稿、整稿配音、HTML / Manim / SVG 镜头、字幕和审阅片。你可以审稿、完整试听、检查代表样片与画面批次，在最终观看确认后交付。
+
+**项目仍处于早期。** 当前主要面向中文口播和 Windows 本地制作。离线 CI 覆盖 Windows 与 Linux，其他平台的完整音视频制作尚未验证。模型、配音与渲染工具需要单独配置。
+
+## 能做什么
+
+- **分阶段审阅。** 依次查看讲稿、完整录音、分镜、代表样片、画面批次和带字幕审阅片，再决定是否继续。
+- **按内容选媒介。** Manim 表达数学对象，HTML 承载讲解卡片，SVG 制作关系图。
+- **保存进度并局部返工。** LangGraph 持久保存制作状态和批准；可以退回某个镜头，保留未受影响的画面和已批准录音。
+- **保留结果的依据。** 来源引用、生成源码、版本化资产、请求记录和审核报告随项目保存。
+
+```mermaid
+flowchart LR
+    Sources[论文与笔记] --> Script[研究与完整讲稿]
+    Script --> Audio[整稿配音]
+    Audio --> Shots[分镜与代表样片]
+    Shots --> Batches[分批渲染]
+    Batches --> Review[字幕与最终审阅]
+    Review --> Delivery[交付]
+```
+
+各制作节点之间设置人工确认。独立 AI 审核检查内容和媒体，数学判断、完整试听与观看仍由使用者完成。
+
+## 快速开始：查看示例
+
+需要 **Python 3.11+** 和 **Git**。请从源码仓库安装，当前流程还会读取 Python 包之外的仓库资源。安装时会从 GitHub 获取固定版本的公开 `Mathematician-Humanizer` 依赖。
+
+```bash
+git clone https://github.com/proffitteoy/ManiMind.git
+cd ManiMind
+python -m venv .venv
+```
+
+激活环境：
+
+```powershell
+# Windows PowerShell
+.\.venv\Scripts\Activate.ps1
+```
+
+```bash
+# Linux / macOS
+source .venv/bin/activate
+```
+
+随后在仓库根目录执行：
+
+```bash
+python -m pip install -e ".[pdf,quality]"
+python -m manimind.main doctor
+python -m manimind.main work-plan configs/pipeline.example.json --all
+```
+
+示例用随仓库提供的[原创教学笔记](inputs/notes/pythagoras.md)讲解勾股定理。`doctor` 显示工具可用情况，尚未配置制作环境时缺少媒体工具是正常的；`work-plan` 输出工作计划。这两个命令不调用模型、不下载声音权重、不渲染视频，也不产生制作批准；它们用于了解流程，还不会生成成片。
+
+## 开始制作
+
+按[配置与制作指南](docs/getting-started.md)准备文字模型、支持图片的审核模型、配音后端与独立 ASR，以及渲染工具。制作时，资料摘录与审核帧会发送到配置的模型服务；使用外部配音服务时会发送口播文本。开始前核对服务商配置。
+
+配置完成后启动逐阶段终端：
+
+```bash
+python -m manimind.main console configs/pipeline.example.json --session-id pythagoras-demo
+```
+
+终端在审阅节点停下，可以输入“继续”“退出”或修改意见；重新运行相同命令可重开项目。Python CLI 读取环境变量，**不会自动加载 `.env`**。
+
+另有 [Web 控制台](frontend/manimind-console/README.md)和可选 Textual 面板。项目状态保存在 `runtime/projects/<project_id>/`，会话证据位于 `runtime/sessions/<session_id>/`，媒体输出位于 `outputs/<project_id>/`。
+
+## 文档
+
+| 入口 | 内容 |
+| --- | --- |
+| [配置与制作指南](docs/getting-started.md) | 模型、配音、渲染环境、制作命令与常见问题 |
+| [文档索引](docs/README.md) | 当前规范和单独列出的历史记录；详细文档主要为中文 |
+| [项目架构](docs/通用项目架构模板.md)与[白板](docs/architecture.canvas) | 工作流、状态归属、版本和恢复 |
+| [资源说明](resources/README.md) | skill、模板及其实际调用入口 |
+| [贡献指南](CONTRIBUTING.md) | 开发环境、离线测试和 PR |
+
+## 求助与参与
+
+遇到问题或有建议，可以[提交 Issue](https://github.com/proffitteoy/ManiMind/issues)。请提供操作系统、执行命令、相关版本和最小复现；分享日志前移除 API 密钥与私人资料。欢迎可复现的问题修复、文档改进和小型示例。
+
+维护者：[proffitteoy](https://github.com/proffitteoy)。
+
+## 许可与致谢
+
+ManiMind 原创代码和文档采用 [MIT 许可](LICENSE)。并入的模板、字体、Humanizer 参考和示例论文保留各自许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)。
+
+项目使用 [LangGraph](https://github.com/langchain-ai/langgraph)、[LangChain](https://github.com/langchain-ai/langchain)、[Manim](https://github.com/ManimCommunity/manim)、[Mathematician-Humanizer](https://github.com/proffitteoy/Mathematician-Humanizer)，并使用 [AI_Animation](https://github.com/Unclecheng-li/AI_Animation) 的精选卡片墙模板。

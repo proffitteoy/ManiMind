@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "manimind"
 version = "0.1.0"
 description = "Multi-agent orchestration for mathematical explainer animation production."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.11"
 dependencies = [
   "langchain==1.5.2",
@@ -15,6 +17,11 @@ dependencies = [
   "langgraph-checkpoint-sqlite==3.1.3",
   "style-compiler @ git+https://github.com/proffitteoy/Mathematician-Humanizer.git@82013b34476389d39d92a16ab78fc4291207e152",
 ]
+
+[project.urls]
+Repository = "https://github.com/proffitteoy/ManiMind"
+Documentation = "https://github.com/proffitteoy/ManiMind/blob/main/docs/README.md"
+Issues = "https://github.com/proffitteoy/ManiMind/issues"
 
 [project.optional-dependencies]
 console = ["textual>=0.89,<9"]

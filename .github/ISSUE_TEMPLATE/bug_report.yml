@@ -1,0 +1,29 @@
+name: Bug report / 问题反馈
+description: Report a reproducible setup or production problem.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the expected result and what actually happened. 中文也可以。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the command, a minimal input and the production checkpoint if relevant. Remove API keys, private papers and voice recordings.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python / Node versions, ManiMind commit and relevant renderer or speech backend.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Relevant diagnostics
+      description: Share a short sanitized error excerpt or doctor output. Do not upload an entire runtime directory.

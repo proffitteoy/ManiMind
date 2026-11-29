@@ -36,11 +36,11 @@ CAPABILITY_DEFINITIONS: list[dict[str, object]] = [
         "rel_path": "pdf",
         "roles": ["lead", "explorer"],
         "stages": ["ingest", "summarize"],
-        "purpose": "PDF text/OCR/table/form/image extraction",
+        "purpose": "PDF text ingestion with pypdf",
         "summary": (
-            "本地 PDF 处理能力包，支持 pypdf 文本抽取、pdfplumber 表格解析、"
-            "OCR 扫描件处理、表单字段提取和页面图像导出。"
-            "入口文档：pdf/SKILL.md；辅助脚本：pdf/scripts/。"
+            "项目现有 ingest 使用 pypdf 提取可读文本，并记录来源与读取警告。"
+            "扫描件、复杂表格和公式需要另行核对；不自带 OCR 或表单编辑脚本。"
+            "入口文档：pdf/SKILL.md。"
         ),
     },
     {
