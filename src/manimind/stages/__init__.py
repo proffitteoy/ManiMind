@@ -1,4 +1,4 @@
-"""Stage Runner 协议定义。"""
+"""历史 StageRunner 组件契约；正式 Graph 直接调用阶段业务函数。"""
 
 from __future__ import annotations
 

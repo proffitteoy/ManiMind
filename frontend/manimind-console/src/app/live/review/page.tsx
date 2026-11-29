@@ -1,18 +1,12 @@
 import { Panel } from '@/components/ui/panel';
 import { Badge } from '@/components/ui/badge';
+import { API_BASE_URL, fetchLiveJson, liveSelection, outputUrl, projectApiPath, SERVER_API_BASE_URL,
+  type LiveSearchParams } from '@/lib/live-api';
+import type { Production, RenderEvidence } from '@/lib/live-transform';
 
 import { ReviewActions } from './review-actions';
 
 export const dynamic = 'force-dynamic';
-
-const API_BASE =
-  process.env.NEXT_PUBLIC_MANIMIND_API_BASE_URL ??
-  process.env.MANIMIND_API_BASE_URL ??
-  'http://127.0.0.1:8000';
-
-const PROJECT_ID = process.env.NEXT_PUBLIC_MANIMIND_PROJECT_ID || 'max-function-review-demo';
-const SESSION_ID = 'manual-session';
-const MANIFEST_PATH = 'configs/max-function-review-demo.json';
 
 type ScriptSegment = {
   segment_id: string;
@@ -21,15 +15,6 @@ type ScriptSegment = {
   narration: string;
   modality: string;
   formulas: string[];
-};
-
-type RenderEvidence = {
-  task_id: string;
-  worker_role: string;
-  segment_id: string;
-  summary: string;
-  artifact_files: string[];
-  metadata: { title?: string; worker?: string; scene_class?: string };
 };
 
 type Checkpoint = {
@@ -54,33 +39,19 @@ type ContractResponse = {
   contracts?: Record<string, ContractSchema | null>;
 };
 
-async function fetchJson<T>(url: string): Promise<T | null> {
-  try {
-    const res = await fetch(url, { cache: 'no-store' });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  }
-}
-
-export default async function ReviewPage() {
+export default async function ReviewPage({ searchParams }: { searchParams: Promise<LiveSearchParams> }) {
+  const { projectId, sessionId } = liveSelection(await searchParams);
+  const base = `${SERVER_API_BASE_URL}${projectApiPath(projectId)}`;
   const [evidenceResp, scriptResp, returnResp, runtimeResp, contractResp] = await Promise.all([
-    fetchJson<{ evidence: { render_evidence: RenderEvidence[]; checkpoints: Checkpoint[] } | null }>(
-      `${API_BASE}/api/projects/${PROJECT_ID}/review-evidence`
-    ),
-    fetchJson<{ script: { script_outline: ScriptSegment[] } | null }>(
-      `${API_BASE}/api/projects/${PROJECT_ID}/narration-script`
-    ),
-    fetchJson<{ payload: ReviewReturnPayload | null }>(
-      `${API_BASE}/api/projects/${PROJECT_ID}/review-return?session_id=${SESSION_ID}`
-    ),
-    fetchJson<{ phase: string; available_actions: string[] }>(
-      `${API_BASE}/api/projects/${PROJECT_ID}/production`
-    ),
-    fetchJson<ContractResponse>(
-      `${API_BASE}/api/projects/contracts?roles=planner,coordinator,reviewer`
-    ),
+    fetchLiveJson<{ evidence: { render_evidence: RenderEvidence[]; checkpoints: Checkpoint[] } | null }>(
+      `${base}/review-evidence`).catch(() => null),
+    fetchLiveJson<{ script: { script_outline: ScriptSegment[] } | null }>(
+      `${base}/narration-script`).catch(() => null),
+    fetchLiveJson<{ payload: ReviewReturnPayload | null }>(
+      `${base}/review-return?${new URLSearchParams({ session_id: sessionId })}`).catch(() => null),
+    fetchLiveJson<Production>(`${base}/production`).catch(() => null),
+    fetchLiveJson<ContractResponse>(
+      `${SERVER_API_BASE_URL}/api/projects/contracts?roles=planner,coordinator,reviewer`).catch(() => null),
   ]);
 
   const evidence = evidenceResp?.evidence;
@@ -142,7 +113,7 @@ export default async function ReviewPage() {
           {segments.map((seg) => {
             const renders = renderItems.filter((r) => r.segment_id === seg.segment_id);
             return (
-              <SegmentCard key={seg.segment_id} segment={seg} renders={renders} projectId={PROJECT_ID} />
+              <SegmentCard key={seg.segment_id} segment={seg} renders={renders} projectId={projectId} />
             );
           })}
         </div>
@@ -156,7 +127,7 @@ export default async function ReviewPage() {
         </Panel>
       )}
 
-      <ReviewActions apiBaseUrl={API_BASE} projectId={PROJECT_ID} sessionId={SESSION_ID} />
+      <ReviewActions key={`${projectId}:${sessionId}`} apiBaseUrl={API_BASE_URL} projectId={projectId} sessionId={sessionId} />
     </>
   );
 }
@@ -232,13 +203,6 @@ function RenderPreview({ render, projectId }: { render: RenderEvidence; projectI
   const mp4File = render.artifact_files.find((f) => f.endsWith('.mp4'));
   const svgFile = render.artifact_files.find((f) => f.endsWith('.svg'));
 
-  function toOutputUrl(absPath: string): string {
-    const marker = `outputs/${projectId}/`;
-    const idx = absPath.replace(/\\/g, '/').indexOf(marker);
-    if (idx === -1) return '';
-    return '/outputs/' + absPath.replace(/\\/g, '/').slice(idx + 'outputs/'.length);
-  }
-
   return (
     <div className='rounded-xl border border-slate-200 bg-white p-4'>
       <div className='mb-2 flex items-center justify-between'>
@@ -248,7 +212,7 @@ function RenderPreview({ render, projectId }: { render: RenderEvidence; projectI
 
       {worker === 'html' && htmlFile && (
         <iframe
-          src={toOutputUrl(htmlFile)}
+          src={outputUrl(htmlFile, projectId)}
           className='h-64 w-full rounded-lg border border-slate-200'
           sandbox='allow-scripts'
           title={render.metadata.title ?? render.segment_id}
@@ -257,7 +221,7 @@ function RenderPreview({ render, projectId }: { render: RenderEvidence; projectI
 
       {worker === 'manim' && mp4File && (
         <video
-          src={toOutputUrl(mp4File)}
+          src={outputUrl(mp4File, projectId)}
           controls
           className='h-64 w-full rounded-lg bg-black'
         />
@@ -265,7 +229,7 @@ function RenderPreview({ render, projectId }: { render: RenderEvidence; projectI
 
       {worker === 'svg' && svgFile && (
         <iframe
-          src={toOutputUrl(svgFile)}
+          src={outputUrl(svgFile, projectId)}
           className='h-48 w-full rounded-lg border border-slate-200 bg-white'
           title={render.metadata.title ?? render.segment_id}
         />

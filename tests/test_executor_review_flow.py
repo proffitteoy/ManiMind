@@ -1,5 +1,8 @@
 """执行器与人工审核闭环测试。"""
 
+from manimind import role_executor
+from manimind.stages import plan as script_stage
+
 from manimind.stages import audio as audio_stage
 from manimind.stages import dispatch as dispatch_stage
 
@@ -105,7 +108,7 @@ def _build_demo_plan(root: Path, source_file: Path):
 def _install_executor_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
     from production_fixtures import wrap_role,wrap_render,install_voice
     install_voice(monkeypatch)
-    monkeypatch.setattr("manimind.executor.load_llm_runtime_config", lambda: object())
+    monkeypatch.setattr("manimind.role_executor.load_llm_runtime_config", lambda: object())
     monkeypatch.setattr(dispatch_stage, "load_llm_runtime_config", lambda: object())
 
     def _fake_call_json_role(**kwargs):
@@ -262,7 +265,7 @@ def _install_executor_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
             metadata={"worker": "manim"},
         )
 
-    monkeypatch.setattr("manimind.executor._call_json_role", wrap_role(_fake_call_json_role))
+    monkeypatch.setattr("manimind.role_executor.call_json_role", wrap_role(_fake_call_json_role))
     monkeypatch.setattr(dispatch_stage, "render_with_worker", wrap_render(_fake_render_with_worker))
 
 
@@ -312,7 +315,7 @@ def test_planner_can_skip_non_primary_worker_routes(
     plan = _build_demo_plan(tmp_path, source_file)
     _install_executor_stubs(monkeypatch)
 
-    from manimind.executor import _call_json_role as original_call
+    from manimind.role_executor import call_json_role as original_call
 
     def _planner_prefers_html(**kwargs):
         payload, meta = original_call(**kwargs)
@@ -320,7 +323,7 @@ def test_planner_can_skip_non_primary_worker_routes(
             payload["segment_priorities"][0]["primary_worker_path"] = "html"
         return payload, meta
 
-    monkeypatch.setattr("manimind.executor._call_json_role", _planner_prefers_html)
+    monkeypatch.setattr("manimind.role_executor.call_json_role", _planner_prefers_html)
 
     run_to_review(plan=plan, session_id="session-1", source_manifest="demo.json")
 
@@ -457,16 +460,15 @@ def prepared_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def test_review_uses_supplied_engine_for_images_and_final_summary(prepared_review, monkeypatch):
     from types import SimpleNamespace
-    from manimind import executor
     from manimind.context_assembly import PromptSectionCache
     from manimind.stages.review import run_review_stage
 
-    original = executor._call_json_role
+    original = role_executor.call_json_role
     calls = []
     def supplied(**kwargs):
         calls.append(kwargs['recipe'].name)
         return original(**kwargs)
-    monkeypatch.setattr(executor, '_call_json_role', lambda **_: pytest.fail('review must use its supplied engine'))
+    monkeypatch.setattr(role_executor, 'call_json_role', lambda **_: pytest.fail('review must use its supplied engine'))
     cfg = SimpleNamespace(review=SimpleNamespace(model='supplied-engine-fixture'))
     result = run_review_stage(plan=prepared_review, session_id='session-1', cfg=cfg,
                               prompt_cache=PromptSectionCache(), call_role=supplied)
@@ -475,13 +477,12 @@ def test_review_uses_supplied_engine_for_images_and_final_summary(prepared_revie
 
 
 def test_review_model_cannot_complete_the_human_confirmation_task(prepared_review):
-    from manimind import executor
     from manimind.context_assembly import PromptSectionCache
     from manimind.models import TaskStatus
     from manimind.stages.review import run_review_stage
 
     def supplied(**kwargs):
-        reply, meta = executor._call_json_role(**kwargs)
+        reply, meta = role_executor.call_json_role(**kwargs)
         return {**reply, 'decision': 'approved'}, meta
     run_review_stage(plan=prepared_review, session_id='session-1', cfg=object(),
                      prompt_cache=PromptSectionCache(), call_role=supplied)
@@ -495,7 +496,6 @@ def test_review_model_cannot_complete_the_human_confirmation_task(prepared_revie
 
 @pytest.mark.parametrize('message', ['model_output_not_json_object', 'empty_output_text'])
 def test_review_parse_fallback_records_error_once_and_still_blocks_approval(prepared_review, message):
-    from manimind import executor
     from manimind.context_assembly import PromptSectionCache
     from manimind.llm_client import LLMRequestError
     from manimind.stages.review import run_review_stage
@@ -505,7 +505,7 @@ def test_review_parse_fallback_records_error_once_and_still_blocks_approval(prep
         if kwargs['recipe'].name == 'review-draft':
             calls.append(True)
             raise LLMRequestError(message, metadata={'sent': True, 'fixture': 'saved diagnostic'})
-        return executor._call_json_role(**kwargs)
+        return role_executor.call_json_role(**kwargs)
     result = run_review_stage(plan=prepared_review, session_id='session-1', cfg=object(),
                               prompt_cache=PromptSectionCache(), call_role=supplied)
     assert calls == [True] and result['review_status'] == 'in_progress'
@@ -520,7 +520,6 @@ def test_review_parse_fallback_records_error_once_and_still_blocks_approval(prep
 
 @pytest.mark.parametrize('failure', ['provider', 'input_change'])
 def test_review_failure_does_not_publish_a_new_draft(prepared_review, failure):
-    from manimind import executor
     from manimind.context_assembly import PromptSectionCache
     from manimind.llm_client import LLMRequestError
     from manimind.models import TaskStatus
@@ -536,11 +535,11 @@ def test_review_failure_does_not_publish_a_new_draft(prepared_review, failure):
         if kwargs['recipe'].name == 'review-draft':
             if failure == 'provider':
                 raise error
-            reply, meta = executor._call_json_role(**kwargs)
+            reply, meta = role_executor.call_json_role(**kwargs)
             source = Path(plan.source_bundle.paper_path)
             source.write_bytes(source.read_bytes() + b' changed during review')
             return reply, meta
-        return executor._call_json_role(**kwargs)
+        return role_executor.call_json_role(**kwargs)
     expected, message = (LLMRequestError, 'provider_unavailable') if failure == 'provider' else (ValueError, 'inputs_changed_during_review')
     with pytest.raises(expected, match=message) as caught:
         run_review_stage(plan=plan, session_id='session-1', cfg=object(),
@@ -637,7 +636,6 @@ def test_return_recommendation_blocks_even_when_evidence_is_ok(prepared_review):
 def test_script_only_stops_before_audio_and_resets_downstream(prepared_review, monkeypatch):
     from legacy_stage_harness import _rerun_unattended as rerun
     from manimind.models import TaskStatus
-    from manimind import executor
 
     def unexpected_audio(**kwargs):
         pytest.fail('script-only must not synthesize audio')
@@ -654,8 +652,7 @@ def test_script_only_stops_before_audio_and_resets_downstream(prepared_review, m
 
 
 def test_failed_preproduction_audit_never_calls_tts(prepared_review, monkeypatch):
-    from manimind import executor
-    original_call = executor._call_json_role
+    original_call = role_executor.call_json_role
 
     def reject_audit(**kwargs):
         reply, meta = original_call(**kwargs)
@@ -666,15 +663,14 @@ def test_failed_preproduction_audit_never_calls_tts(prepared_review, monkeypatch
     def unexpected_audio(**kwargs):
         pytest.fail('failed text audit must stop before audio')
 
-    monkeypatch.setattr(executor, '_call_json_role', reject_audit)
+    monkeypatch.setattr(role_executor, 'call_json_role', reject_audit)
     monkeypatch.setattr(audio_stage, 'synthesize_and_build_timing', unexpected_audio)
     with pytest.raises(ValueError, match='return_recommended'):
-        executor.run_script_stage(plan=prepared_review, session_id='session-1', cfg=object(), prompt_cache=None)
+        script_stage.run_script_stage(plan=prepared_review, session_id='session-1', cfg=object(), prompt_cache=None)
 
 
 def test_language_only_preflight_return_reaches_existing_editor_without_extra_repair(prepared_review,monkeypatch):
-    from manimind import executor
-    original=executor._call_json_role
+    original=role_executor.call_json_role
     calls=[]
     def call(**kwargs):
         recipe=kwargs['recipe'].name;calls.append(recipe)
@@ -695,9 +691,9 @@ def test_language_only_preflight_return_reaches_existing_editor_without_extra_re
             assert kwargs['payload']['full_narration']
             assert not {'segments','seed_storyboard_outline','planner_brief','research_summary'} & kwargs['payload'].keys()
         return reply,meta
-    monkeypatch.setattr(executor,'_call_json_role',call)
+    monkeypatch.setattr(role_executor,'call_json_role',call)
     monkeypatch.setattr(audio_stage,'synthesize_and_build_timing',lambda **_:pytest.fail('script stop must not synthesize'))
-    result=executor.run_script_stage(plan=prepared_review,session_id='session-1',cfg=object(),prompt_cache=None)
+    result=script_stage.run_script_stage(plan=prepared_review,session_id='session-1',cfg=object(),prompt_cache=None)
     assert result['script_prepared']
     assert calls.count('humanizer-editorial')==1 and calls.count('script-preflight')==2
     assert 'script-repair' not in calls
@@ -705,8 +701,7 @@ def test_language_only_preflight_return_reaches_existing_editor_without_extra_re
 
 def test_editor_spacing_is_restored_before_mandatory_final_audit(prepared_review,monkeypatch):
     import copy
-    from manimind import executor
-    original=executor._call_json_role
+    original=role_executor.call_json_role
     seen=[];expected=[]
     def call(**kwargs):
         reply,meta=original(**kwargs)
@@ -718,9 +713,9 @@ def test_editor_spacing_is_restored_before_mandatory_final_audit(prepared_review
             seen.append('full-final-audit')
             assert [row['formulas'] for row in kwargs['payload']['candidate']['segments']]==expected
         return reply,meta
-    monkeypatch.setattr(executor,'_call_json_role',call)
+    monkeypatch.setattr(role_executor,'call_json_role',call)
     monkeypatch.setattr(audio_stage,'synthesize_and_build_timing',lambda **_:pytest.fail('must remain at script stop'))
-    result=executor.run_script_stage(plan=prepared_review,session_id='session-1',cfg=object(),prompt_cache=None)
+    result=script_stage.run_script_stage(plan=prepared_review,session_id='session-1',cfg=object(),prompt_cache=None)
     assert result['script_prepared'] and seen==['full-final-audit']
 
 
@@ -737,12 +732,11 @@ def test_source_changes_invalidate_preproduction(prepared_review):
 
 
 def test_prepared_script_audio_never_rewrites_accepted_prose(prepared_review, monkeypatch):
-    from manimind import executor
     from manimind.artifact_store import output_path_for_key
     from legacy_stage_harness import _rerun_unattended as rerun
     path = output_path_for_key(prepared_review, 'session-1', f'{prepared_review.project_id}.narration.script')
     original = path.read_bytes()
-    monkeypatch.setattr(executor, '_call_json_role', lambda **kwargs: pytest.fail('accepted script must not be rewritten'))
+    monkeypatch.setattr(role_executor, 'call_json_role', lambda **kwargs: pytest.fail('accepted script must not be rewritten'))
     result = rerun(plan=prepared_review, session_id='session-1', source_manifest='demo.json', runner_name='plan',
                    use_prepared_script=True)
     assert result['data']['reused_prepared_script'] is True
@@ -750,14 +744,13 @@ def test_prepared_script_audio_never_rewrites_accepted_prose(prepared_review, mo
 
 
 def test_prepared_manuscript_policy_recheck_does_not_require_future_visuals(prepared_review,monkeypatch):
-    from manimind import executor
     from manimind.artifact_store import output_path_for_key
     path=output_path_for_key(prepared_review,'session-1',f'{prepared_review.project_id}.narration.script')
     script=json.loads(path.read_text(encoding='utf-8'))
     text=script['full_narration']
     script['production_quality']['policy_sha256']='previous-text-policy'
     path.write_text(json.dumps(script,ensure_ascii=False),encoding='utf-8')
-    original=executor._call_json_role
+    original=role_executor.call_json_role
     calls=[]
     def call(**kwargs):
         calls.append(kwargs['recipe'].name)
@@ -766,16 +759,15 @@ def test_prepared_manuscript_policy_recheck_does_not_require_future_visuals(prep
         assert kwargs['payload']['full_narration']==text
         assert kwargs['payload']['humanizer_task']['reconstruction']
         return original(**kwargs)
-    monkeypatch.setattr(executor,'_call_json_role',call)
-    result=executor.resume_prepared_audio(plan=prepared_review,session_id='session-1',cfg=object())
+    monkeypatch.setattr(role_executor,'call_json_role',call)
+    result=script_stage.resume_prepared_audio(plan=prepared_review,session_id='session-1',cfg=object())
     current=json.loads(path.read_text(encoding='utf-8'))
     assert result['reused_prepared_script'] and calls==['script-preflight']
     assert current['full_narration']==text and current['production_quality']['final_audit']['scope']=='narration'
 
 
 def test_visual_replan_rejects_a_single_changed_word(prepared_review, monkeypatch):
-    from manimind import executor
-    original = executor._call_json_role
+    original = role_executor.call_json_role
 
     def change_prose(**kwargs):
         reply, meta = original(**kwargs)
@@ -783,13 +775,12 @@ def test_visual_replan_rejects_a_single_changed_word(prepared_review, monkeypatc
             reply['script_outline'][0]['narration'] += '额外一句。'
         return reply, meta
 
-    monkeypatch.setattr(executor, '_call_json_role', change_prose)
+    monkeypatch.setattr(role_executor, 'call_json_role', change_prose)
     with pytest.raises(ValueError, match='visual_replan_changed_accepted_script'):
-        executor.replan_approved_visuals(plan=prepared_review, session_id='session-1', cfg=object(), prompt_cache=None)
+        script_stage.replan_approved_visuals(plan=prepared_review, session_id='session-1', cfg=object(), prompt_cache=None)
 
 
 def test_unreviewed_draft_still_requires_math_editor_and_final_audit(prepared_review, monkeypatch, tmp_path):
-    from manimind import executor
     from manimind.artifact_store import output_path_for_key
     from legacy_stage_harness import _rerun_unattended as rerun
     plan = prepared_review
@@ -797,7 +788,7 @@ def test_unreviewed_draft_still_requires_math_editor_and_final_audit(prepared_re
     draft = tmp_path/'unreviewed.json'
     script['revision_request'] = {'summary':'untrusted prior feedback; never an approval'}
     draft.write_text(json.dumps(script), encoding='utf-8')
-    original = executor._call_json_role
+    original = role_executor.call_json_role
     calls = []
 
     def spy(**kwargs):
@@ -805,7 +796,7 @@ def test_unreviewed_draft_still_requires_math_editor_and_final_audit(prepared_re
         assert kwargs['recipe'].name not in {'continuous-script', 'coordinator-storyboard', 'planner-research'}
         return original(**kwargs)
 
-    monkeypatch.setattr(executor, '_call_json_role', spy)
+    monkeypatch.setattr(role_executor, 'call_json_role', spy)
     result = rerun(plan=plan, session_id='session-1', source_manifest='demo.json', runner_name='plan',
                    script_only=True, script_draft=str(draft))
     assert result['data']['script_prepared'] is True
@@ -815,8 +806,7 @@ def test_unreviewed_draft_still_requires_math_editor_and_final_audit(prepared_re
 
 
 def test_preproduction_repair_is_reviewed_again_before_editor(prepared_review, monkeypatch):
-    from manimind import executor
-    original = executor._call_json_role
+    original = role_executor.call_json_role
     calls = []
 
     def reject_first(**kwargs):
@@ -828,8 +818,8 @@ def test_preproduction_repair_is_reviewed_again_before_editor(prepared_review, m
                 status='block',evidence='数学条件需要定向修正后重审。')
         return result, meta
 
-    monkeypatch.setattr(executor, '_call_json_role', reject_first)
-    result = executor.run_script_stage(plan=prepared_review, session_id='session-1', cfg=object(),
+    monkeypatch.setattr(role_executor, 'call_json_role', reject_first)
+    result = script_stage.run_script_stage(plan=prepared_review, session_id='session-1', cfg=object(),
                                      prompt_cache=None)
     assert result['script_prepared'] is True
     assert calls.count('script-repair') == 1
@@ -898,7 +888,6 @@ def test_selective_dispatch_preserves_other_segment_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from manimind.artifact_store import review_input_bindings
-    from manimind import executor
     from manimind.stages.dispatch import run_dispatch_stage
 
     source = tmp_path / "source.md"
@@ -911,7 +900,7 @@ def test_selective_dispatch_preserves_other_segment_evidence(
     expanded.runtime_layout = plan.runtime_layout
     _install_executor_stubs(monkeypatch)
     run_to_review(plan=expanded, session_id="session-1", source_manifest="demo.json")
-    result = run_dispatch_stage(plan=expanded, session_id="session-1", segment_id="seg-1", call_role=executor._call_json_role)
+    result = run_dispatch_stage(plan=expanded, session_id="session-1", segment_id="seg-1", call_role=role_executor.call_json_role)
     assert {item["segment_id"] for item in result["render_evidence"]} == {"seg-1", "seg-2"}
     assert review_input_bindings(expanded, "session-1")["files"]
 
@@ -973,7 +962,6 @@ def test_remote_speech_failure_does_not_fall_back_to_silent_success(
 
 
 def test_dispatch_failure_keeps_successful_evidence(prepared_review, monkeypatch):
-    from manimind import executor
     from manimind.artifact_store import output_path_for_key
     from manimind.worker_adapters import WorkerExecutionError
 
@@ -987,7 +975,7 @@ def test_dispatch_failure_keeps_successful_evidence(prepared_review, monkeypatch
 
     monkeypatch.setattr(dispatch_stage, "render_with_worker", fail_one)
     with pytest.raises(RuntimeError, match="render_failed"):
-        dispatch_stage.run_dispatch_stage(plan=plan, session_id="session-1", call_role=executor._call_json_role)
+        dispatch_stage.run_dispatch_stage(plan=plan, session_id="session-1", call_role=role_executor.call_json_role)
     path = output_path_for_key(plan, "session-1", f"{plan.project_id}.review.evidence")
     evidence = json.loads(path.read_text(encoding="utf-8"))["render_evidence"]
     assert any(item["artifact_files"] for item in evidence if item["worker_role"] == "html_worker")
@@ -995,21 +983,19 @@ def test_dispatch_failure_keeps_successful_evidence(prepared_review, monkeypatch
 
 
 def test_dispatch_uses_the_supplied_role_engine_for_legacy_shot_planning(prepared_review, monkeypatch):
-    from manimind import executor
 
-    original = executor._call_json_role
+    original = role_executor.call_json_role
     calls = []
     def supplied(**kwargs):
         calls.append(kwargs['recipe'].name)
         return original(**kwargs)
-    monkeypatch.setattr(executor, '_call_json_role', lambda **_: pytest.fail('dispatch must use its supplied engine'))
+    monkeypatch.setattr(role_executor, 'call_json_role', lambda **_: pytest.fail('dispatch must use its supplied engine'))
     result = dispatch_stage.run_dispatch_stage(plan=prepared_review, session_id='session-1', call_role=supplied)
     assert calls == ['swiss-shot-plan']
     assert result['rendered_tasks']
 
 
 def test_dispatch_receives_measured_audio_duration_after_reload(prepared_review, monkeypatch):
-    from manimind import executor
     from manimind.artifact_store import output_path_for_key
 
     plan = prepared_review
@@ -1040,7 +1026,7 @@ def test_dispatch_receives_measured_audio_duration_after_reload(prepared_review,
         return render(**kwargs)
 
     monkeypatch.setattr(dispatch_stage, "render_with_worker", capture)
-    dispatch_stage.run_dispatch_stage(plan=plan, session_id="session-1", segment_id="seg-1", call_role=executor._call_json_role)
+    dispatch_stage.run_dispatch_stage(plan=plan, session_id="session-1", segment_id="seg-1", call_role=role_executor.call_json_role)
     assert captured
     for segment, shared in captured:
         assert segment.estimated_seconds == 4

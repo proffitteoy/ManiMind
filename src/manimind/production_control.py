@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import hashlib
 import json
@@ -13,17 +12,10 @@ from functools import wraps
 
 from .artifact_store import (output_path_for_key, read_project_output as _read,
                              write_project_output as _write)
-from .context_assembly import PromptSectionCache
 from .execution_control import PROFILES, digest, ledger_summary, now, work_input_sha256, worker_limit
 from .models import PipelineStage, SegmentModality, TaskStatus
 from .production_assets import source_bindings as _sources, visual_bindings as _visual_bindings
-from .runtime_store import _write_json, load_execution_task_snapshot, log_progress, persist_plan_snapshot
-from .stages import audio as audio_stage
-from .stages import dispatch as dispatch_stage
-from .stages import review as review_stage
-from .stages import summarize as summarize_stage
-from .stages.storyboard import build_storyboard
-from .task_board import complete_task
+from .runtime_store import _write_json, load_execution_task_snapshot, persist_plan_snapshot
 
 CHECKPOINTS = ('facts', 'script', 'audio', 'storyboard', 'batch', 'final')
 HUMAN_CHECKPOINTS = CHECKPOINTS[1:]
@@ -165,6 +157,14 @@ def _work_bindings(plan,action: str) -> dict:
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.review.evidence'))
     if action in {'facts','script','audio','storyboard','batch','samples','repair','final'}:
         paths.append(root/'src/manimind/trace_store.py')
+    paths.append(root/'src/manimind/production_graph.py')
+    if action in {'facts','script','audio','storyboard','batch','samples','repair','final'}:
+        paths += [root/'src/manimind/role_executor.py',root/'src/manimind/contract_store.py']
+    if action in {'facts','script'}:
+        paths.append(root/'src/manimind/stages/plan.py')
+    if action == 'delivery':
+        paths += [root/'src/manimind/stages/package.py',root/'src/manimind/post_produce.py',
+                  root/'src/manimind/artifact_store.py']
     bindings={**_sources(plan),**{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}}
     if action=='audio' and os.environ.get('MANIMIND_TTS_PROVIDER')=='vibevoice':
         bindings['local_speech_configuration']=work_input_sha256('local_speech_configuration')
@@ -257,7 +257,7 @@ def _media_valid(plan,task_id: str) -> bool:
 
 
 def work_list(plan, action: str | None = None, targets: list[str] | None = None, *,
-              shot_id: str | None = None, new_revision: bool = False) -> dict:
+              shot_id: str | None = None, new_revision: bool = False, read_only: bool = False) -> dict:
     """Offline task estimates; finite limits exist only in explicit policy."""
     state = load_control(plan)
     action = action or state.get('action', 'facts')
@@ -282,7 +282,7 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
     if action == 'facts':
         from .ingest import source_chunks
         from .stages.summarize import research_merge_count
-        count=len(source_chunks(plan))
+        count=len(source_chunks(plan, persist=False) if read_only else source_chunks(plan))
         add('summarize', 'explore.references', 'research',count)
         add('summarize', 'summarize.research', 'research',research_merge_count(count))
     if action in {'facts', 'script'}:
@@ -551,14 +551,26 @@ def status(plan) -> dict:
     view = deepcopy(plan)
     sync_routes(view)
     from .production_graph import restore_tasks
-    if saved and saved.values:restore_tasks(view,state)
+    if saved and saved.values:
+        restore_tasks(view,state)
+    else:
+        load_execution_task_snapshot(view)
+    from .runtime import derive_current_stage
+    rendered_tasks = [t.id for t in view.execution_tasks
+                      if t.stage == PipelineStage.DISPATCH and t.status == TaskStatus.COMPLETED]
+    review_status = next((t.status.value for t in view.execution_tasks if t.id == 'review.outputs'), 'pending')
+    evidence = output_path_for_key(view, state.get('session_id') or 'unused', f'{view.project_id}.review.evidence')
     output=Path(plan.runtime_layout.output_dir).resolve()
     links={}
     for key,value in {**state.get('preview',{}),**({'audio':state['audio_master']} if state.get('audio_master') else {})}.items():
         if isinstance(value,str) and Path(value).is_file() and Path(value).resolve().is_relative_to(output):
             from urllib.parse import quote
             links[key]='/outputs/'+quote(plan.project_id)+'/'+quote(Path(value).resolve().relative_to(output).as_posix())
-    return {**state, 'phase': {'facts':'research','batch':'render','samples':'storyboard',
+    return {**state, 'project_id': plan.project_id, 'session_id': state.get('session_id'),
+            'task_results': [task.to_dict() for task in view.execution_tasks],
+            'current_stage': derive_current_stage(view).value, 'rendered_tasks': rendered_tasks,
+            'review_status': review_status, 'review_evidence': str(evidence) if evidence.is_file() else None,
+            'phase': {'facts':'research','batch':'render','samples':'storyboard',
                              'repair':'render'}.get(state.get('action'),state.get('action')),
             'checkpoint_id':checkpoint_id, 'target_version':version_token(state), 'available_actions':actions,
             'updated_at':saved.created_at if saved else None,
@@ -571,8 +583,8 @@ def status(plan) -> dict:
                           'detail':storyboard_issue}] if storyboard_issue else []),
             'artifacts':state.get('preview',{}), 'links':links,
             'shots':_read(plan,'storyboard.master').get('shots',[]),
-            'costs':ledger_summary(Path(plan.runtime_layout.project_context_dir)),
-            'work_list':work_list(view,next_action,targets)}
+            'costs':ledger_summary(Path(plan.runtime_layout.project_context_dir),read_only=True),
+            'work_list':work_list(view,next_action,targets,read_only=True)}
 
 
 def writer_active(plan):
@@ -597,10 +609,10 @@ def full_work_list(plan) -> dict:
     from copy import deepcopy
     plan=deepcopy(plan)
     sync_routes(plan)
-    phases = [work_list(plan,action) for action in ('facts','script','audio','storyboard')]
-    phases.append(work_list(plan,'batch',[s.id for s in plan.segments]))
-    phases.append(work_list(plan,'captions'))
-    phases.append(work_list(plan,'final'))
+    phases = [work_list(plan,action,read_only=True) for action in ('facts','script','audio','storyboard')]
+    phases.append(work_list(plan,'batch',[s.id for s in plan.segments],read_only=True))
+    phases.append(work_list(plan,'captions',read_only=True))
+    phases.append(work_list(plan,'final',read_only=True))
     from .review_evidence import measure_review_packets
     try:
         evidence=_read(plan,'review.evidence').get('render_evidence',[])
@@ -611,7 +623,7 @@ def full_work_list(plan) -> dict:
     return {'project_id':plan.project_id,'phases':phases,'current_visual_packets':measured,
             'totals':{key:None if any(p['totals'][key] is None for p in phases) else sum(p['totals'][key] for p in phases)
                       for key in ('max_sends','max_input_bytes','max_output_tokens','max_images','estimated_sends')},
-            'ledger':ledger_summary(Path(plan.runtime_layout.project_context_dir)),
+            'ledger':ledger_summary(Path(plan.runtime_layout.project_context_dir),read_only=True),
             'pricing':{'known_cost_upper':{currency:sum(p['pricing']['known_cost_upper'].get(currency,0) for p in phases)
                         for currency in {currency for p in phases for currency in p['pricing']['known_cost_upper']}},
                        'unknown_cost_sends':sum(p['pricing']['unknown_cost_sends'] for p in phases)},
@@ -695,7 +707,7 @@ def _sample_targets(plan) -> list[str]:
     return targets
 
 
-def _wait(plan, state: dict, checkpoint: str, next_action: str, targets=None) -> dict:
+def wait_for_review(plan, state: dict, checkpoint: str, next_action: str, targets=None) -> dict:
     state.update(status='waiting_for_human', checkpoint=checkpoint, next_action=next_action,
                  targets=targets or [], active_work=None, error=None)
     from .production_assets import capture_versions
@@ -704,198 +716,65 @@ def _wait(plan, state: dict, checkpoint: str, next_action: str, targets=None) ->
     return state
 
 
-def _existing_script(plan, session, cfg) -> bool:
-    from .production_quality import require_preproduction
-    script = _read(plan,'narration.script')
-    if not script or script.get('writing_version')!=3:
-        return False
-    try:
-        require_preproduction(script,plan)
-    except (ValueError,KeyError,OSError):
-        return False
-    return True
-
-
-def _perform_stage(plan, state):
-    from . import executor as ex
-    from .production_quality import require_audio_timing
-    from .audio_timeline import build_timeline
-    session_id, source_manifest = state['session_id'], state.get('source_manifest','graph')
+def begin_stage(plan, state):
+    """Apply command/approval constraints before a Graph stage can produce work."""
     load_execution_task_snapshot(plan)
     sync_routes(plan)
-    require_prior_approvals(plan,state)
+    require_prior_approvals(plan, state)
     active_feedback(plan)
+    # Local producers such as delivery do not enter request_task. Recheck the
+    # original frozen list here too; never replace or extend an old work list.
+    from .execution_control import RequestBlocked
+    for name, expected in (state.get('active_work') or {}).get('bindings', {}).items():
+        if work_input_sha256(name) != expected:
+            raise RequestBlocked('work_inputs_changed:' + name)
+
+
+def commit_storyboard(plan, session_id, master, previous, source_manifest):
+    """Commit a verified storyboard and apply the existing route invalidation."""
+    # Save only the fully verified view; manuscript approval stays independent.
+    _write(plan,'storyboard.master',master)
+    sync_routes(plan)
+    changed={r['shot_id'] for r in master['shots'] if r not in previous.get('shots',[])}
+    for task in plan.execution_tasks:
+        if (task.stage==PipelineStage.DISPATCH and task.id.split('.')[1] in changed
+                or task.stage in {PipelineStage.REVIEW,PipelineStage.POST_PRODUCE,PipelineStage.PACKAGE}):
+            task.status=TaskStatus.PENDING
+    persist_plan_snapshot(plan=plan,session_id=session_id,source_manifest=source_manifest)
+
+
+def prepare_dispatch(plan, state):
+    """Freeze the current batch before any worker or caption thread starts."""
     action = state['action']
-    cfg = None
-    def config():
-        nonlocal cfg
-        if cfg is None:
-            cfg = ex.load_llm_runtime_config()
-        return cfg
-    if action == 'facts':
-        if next(t for t in plan.execution_tasks if t.id=='ingest.sources').status!=TaskStatus.COMPLETED:
-            ex.run_ingest_stage(plan=plan,session_id=session_id)
-        if (not all(_read(plan,key) for key in ('research.summary','glossary','formula.catalog'))
-                or not (Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').is_file()
-                or state.get('rebuild_facts')):
-            summarize_stage.run_summarize_stage(plan=plan,session_id=session_id,cfg=config(),
-                prompt_cache=PromptSectionCache(),call_role=ex._call_json_role)
-        state['rebuild_facts'] = False
-        state['facts_binding'] = checkpoint_binding(plan,'facts')
-        action = 'script'
-        state['action'] = 'script'
-        plan.production_context.update(state)
-    if action == 'script':
-        if state.get('reaudit_script'):
-            ex.reaudit_preserved_script(plan,session_id,config())
-            state['reaudit_script']=False
-        elif state.get('rewrite_script') or not _existing_script(plan,session_id,None):
-            ex.run_script_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache(),
-                                script_draft=state.get('script_draft'))
-        state['rewrite_script'] = False
-        if next(t for t in plan.execution_tasks if t.id=='plan.research_brief').status!=TaskStatus.COMPLETED:
-            complete_task(plan,session_id,'plan.research_brief','planner')
-        return _wait(plan,state,'script','audio')
-    if action == 'audio':
-        script = _read(plan,'narration.script')
-        from .production_quality import require_preproduction
-        require_preproduction(script,plan)
-        timing_path=Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
-        reuse=False
-        reading_path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
-        if reading_path.is_file():
-            reading=json.loads(reading_path.read_text(encoding='utf-8'))
-            source=''.join(r['narration'] for r in script['script_outline'])
-            if reading.get('source_sha256')!=hashlib.sha256(source.encode()).hexdigest():
-                state['redo_audio']=True
-        if not state.get('redo_audio') and timing_path.is_file():
-            require_audio_timing(plan,script)
-            reuse=True
-        if reuse:
-            timing=json.loads(timing_path.read_text(encoding='utf-8'))
-            if not timing.get('audio_quality'):
-                timing=audio_stage.analyze_complete_audio(plan,session_id,timing=timing)
-        else:
-            timing=audio_stage.synthesize_and_build_timing(plan=plan,session_id=session_id,
-                storyboard_outline=script['script_outline'],handoff_notes={},cfg=None,
-                only_segments=state.get('targets') if state.get('redo_audio') else None)
-        state['audio_master']=timing['complete_audio_path']
-        state['warnings']=list(timing.get('audio_quality',{}).get('issues',[]))
-        try:
-            build_timeline(plan,script,timing)
-        except (ValueError,RuntimeError) as exc:
-            from .audio_timeline import narration_identity,timeline_path
-            diagnostic={'detail':str(exc),'complete_audio_sha256':timing['complete_audio_sha256'],
-                        'writer':'alignment','lifecycle':'this alignment attempt'}
-            from .bootstrap import sanitize_identifier
-            reference=Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'artifacts'/('alignment-'+digest(diagnostic)+'.json')
-            _write_json(reference,diagnostic)
-            _write_json(timeline_path(plan),{'version':2,'narration_sha256':narration_identity(script),
-                'complete_audio_sha256':timing['complete_audio_sha256'],'segments':{},
-                'gaps':[r['segment_id'] for r in script['script_outline']]})
-            state['warnings'].append('时间映射无效，录音保留供完整试听；诊断：'+str(reference))
-        if timing.get('alignment_status')=='partial':
-            state['warnings'].append('时间映射尚有缺口；保留录音，补齐句级时间后交付。')
-        from .production_quality import NARRATION_PROFILE
-        provider=timing.get('tts_provider','unknown')
-        state['preview']={'audio':state['audio_master'],'narration_profile':dict(NARRATION_PROFILE),
-            'voice_control':{'provider':provider,'text_direction_supported':provider=='remote_speech',
-                'note':'本地模型以参考音频控制声音，不声称支持文字语调指令。完整录音仍须实际转写、声学检查与人工试听。'}}
-        state['redo_audio'] = False
-        task = next(t for t in plan.execution_tasks if t.id=='plan.storyboard')
-        if task.status != TaskStatus.COMPLETED:
-            complete_task(plan,session_id,'plan.storyboard','coordinator')
-        from .production_assets import capture_versions
-        capture_versions(plan,state)
-        if any(a['checkpoint']=='audio' and a['binding']==checkpoint_binding(plan,'audio',control=state)
-               for a in state['approvals']):
-            state.update(status='ready',action='storyboard',targets=[],active_work=None)
-            return
-        return _wait(plan,state,'audio','storyboard')
-    if action == 'storyboard':
-        cfg = config()
-        script = _read(plan, 'narration.script')
-        previous = _read(plan,'storyboard.master')
-        master = build_storyboard(plan=plan,session_id=session_id,cfg=cfg,
-            script=script,previous=previous,call_role=ex._call_json_role)
-        # Write the rendering view only after both harness-validated operations.
-        # The manuscript file (and its approval identity) is never rewritten.
-        _write(plan,'storyboard.master',master)
-        sync_routes(plan)
-        changed={r['shot_id'] for r in master['shots'] if r not in previous.get('shots',[])}
+    state['batch_size'] = worker_limit('MANIMIND_BATCH_SIZE')
+    targets = state.get('targets') or _pending_segments(plan)[:state['batch_size']]
+    # Keep the original exact targets frozen before starting either producer.
+    state['active_work'] = work_list(plan,action,targets)
+    plan.production_context.update(state)
+    for sid in targets:
         for task in plan.execution_tasks:
-            if (task.stage==PipelineStage.DISPATCH and task.id.split('.')[1] in changed
-                    or task.stage in {PipelineStage.REVIEW,PipelineStage.POST_PRODUCE,PipelineStage.PACKAGE}):
+            if task.id.startswith('render.'+sid+'.') and task.status==TaskStatus.COMPLETED and not _media_valid(plan,task.id):
                 task.status=TaskStatus.PENDING
-        persist_plan_snapshot(plan=plan,session_id=session_id,source_manifest=source_manifest)
-        return _wait(plan,state,'storyboard','batch')
-    if action in {'batch','samples','repair'}:
-        state['batch_size'] = worker_limit('MANIMIND_BATCH_SIZE')
-        targets = state.get('targets') or _pending_segments(plan)[:state['batch_size']]
-        # Freeze exact targets before workers enter their threads.
-        state['active_work'] = work_list(plan,action,targets)
-        plan.production_context.update(state)
+    pending=[sid for sid in targets if any(t.id.startswith('render.'+sid+'.') and t.status!=TaskStatus.COMPLETED
+                                         for t in plan.execution_tasks)]
+    return targets, pending
+
+
+def batch_preview_targets(plan, action, targets):
+    """Include only completed, valid neighbors of a targeted visual repair."""
+    preview_targets=list(targets)
+    if action=='repair':
+        order=[s.id for s in plan.segments]
         for sid in targets:
-            for task in plan.execution_tasks:
-                if task.id.startswith('render.'+sid+'.') and task.status==TaskStatus.COMPLETED and not _media_valid(plan,task.id):
-                    task.status=TaskStatus.PENDING
-        pending=[sid for sid in targets if any(t.id.startswith('render.'+sid+'.') and t.status!=TaskStatus.COMPLETED
-                                             for t in plan.execution_tasks)]
-        if pending:
-            from .caption_track import _inputs, render_caption_track
-            caption_ready = False
-            if action=='batch':
-                try:
-                    _inputs(plan)
-                except (ValueError, FileNotFoundError) as exc:
-                    log_progress(session_id,'captions','提前渲染暂缓，最终字幕门禁仍需通过：'+str(exc))
-                else:
-                    caption_ready = True
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                captions = (pool.submit(render_caption_track,plan,session_id,prepare_review_frames=False)
-                            if caption_ready else None)
-                dispatch_stage.run_dispatch_stage(plan=plan,session_id=session_id,call_role=ex._call_json_role,segment_ids=pending,
-                                      segment_id=pending[0] if state.get('shot_id') else None,
-                                      shot_id=state.get('shot_id') if action=='repair' else None)
-                if captions is not None:
-                    captions.result()
-        from .post_produce import export_batch_preview
-        preview_targets=list(targets)
-        if action=='repair':
-            order=[s.id for s in plan.segments]
-            for sid in targets:
-                for index in (order.index(sid)-1,order.index(sid)+1):
-                    if 0<=index<len(order):
-                        neighbor=order[index]
-                        tasks=[t for t in plan.execution_tasks if t.stage==PipelineStage.DISPATCH and t.id.startswith('render.'+neighbor+'.')]
-                        if tasks and all(t.status==TaskStatus.COMPLETED and _media_valid(plan,t.id) for t in tasks):
-                            preview_targets.append(neighbor)
-            preview_targets=[sid for sid in order if sid in preview_targets]
-        preview = export_batch_preview(plan,session_id,preview_targets)
-        state['preview'] = preview
-        if action=='samples':state['samples_verified']=True
-        return _wait(plan,state,'storyboard' if action=='samples' else 'batch','batch',targets)
-    if action == 'captions':
-        from .caption_track import render_caption_track
-        render_caption_track(plan,session_id)
-        state.update(status='ready',action='final',active_work=None)
-        return
-    if action == 'final':
-        # Older checkpoints can resume directly at final; they must also create
-        # the caption part before the independent image review.
-        from .caption_track import render_caption_track
-        render_caption_track(plan,session_id)
-        review_stage.run_review_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache(),call_role=ex._call_json_role)
-        from .post_produce import export_review_video
-        state['preview'] = export_review_video(plan,session_id)
-        return _wait(plan,state,'final','delivery')
-    if action == 'delivery':
-        from .post_produce import _finalize_delivery
-        timing=json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
-        state['delivery'] = _finalize_delivery(plan,session_id,tts_provider=timing.get('tts_provider','powershell_sapi'))
-        state.update(status='complete',action='delivery',active_work=None)
-        return
-    raise ValueError('unknown_production_action:'+action)
+            for index in (order.index(sid)-1,order.index(sid)+1):
+                if 0<=index<len(order):
+                    neighbor=order[index]
+                    tasks=[t for t in plan.execution_tasks if t.stage==PipelineStage.DISPATCH and t.id.startswith('render.'+neighbor+'.')]
+                    if tasks and all(t.status==TaskStatus.COMPLETED and _media_valid(plan,t.id) for t in tasks):
+                        preview_targets.append(neighbor)
+        preview_targets=[sid for sid in order if sid in preview_targets]
+    return preview_targets
+
 
 def _record_failure(plan, state, exc):
     from .bootstrap import sanitize_identifier
@@ -953,7 +832,7 @@ def rework_preview(plan, checkpoint: str, segment_id: str | None = None, shot_id
               else list(CHECKPOINTS[CHECKPOINTS.index(checkpoint):]))
     return {'checkpoint':checkpoint,'segment_targets':targets,'physical_shot':physical,'shot_targets':targets,
             'affected':affected,'audio_locked':visual or checkpoint=='storyboard',
-            'work_list':work_list(plan,action,targets,shot_id=physical or '',new_revision=True)}
+            'work_list':work_list(plan,action,targets,shot_id=physical or '',new_revision=True,read_only=True)}
 
 
 def validate_decision(plan,state,answer):
@@ -1217,6 +1096,7 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
         elif action in {'approve','return'}:
             graph.decide(plan,{'session_id':session_id,'decision':action,**payload})
         elif action in {'realign','update_timing'}:
+            from .stages import audio as audio_stage
             from .audio_timeline import build_timeline,update_timeline,update_ranges,validate_timeline
             from .production_assets import capture_versions
             script=_read(plan,'narration.script')
@@ -1267,4 +1147,4 @@ def migration_preview(plan):
         records.append({'checkpoint':record['checkpoint'],'binding_matches':valid,'original':record})
     return {'migrated':False,'read_only':True,'project_id':plan.project_id,'approvals':records,
             'media':'原始文件保留；旧分块录音只作历史产物','model_calls':0,
-            'unresolved_sends':ledger_summary(Path(plan.runtime_layout.project_context_dir)).get('unresolved_sends',0)}
+            'unresolved_sends':ledger_summary(Path(plan.runtime_layout.project_context_dir),read_only=True).get('unresolved_sends',0)}

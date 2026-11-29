@@ -1,40 +1,20 @@
 import { ArtifactCard } from './artifact-card';
+import { fetchLiveJson, liveSelection, projectApiPath, SERVER_API_BASE_URL, type LiveSearchParams } from '@/lib/live-api';
+import type { RenderEvidence } from '@/lib/live-transform';
 
 export const dynamic = 'force-dynamic';
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_MANIMIND_API_BASE_URL ??
-  process.env.MANIMIND_API_BASE_URL ??
-  'http://127.0.0.1:8000';
-
-const PROJECT_ID = process.env.NEXT_PUBLIC_MANIMIND_PROJECT_ID || 'max-function-review-demo';
-
-type EvidenceItem = {
-  task_id: string;
-  worker_role: string;
-  segment_id: string;
-  summary: string;
-  artifact_files: string[];
-  metadata: { title?: string; worker?: string };
-};
-
 type EvidenceResponse = {
   evidence: {
-    render_evidence: EvidenceItem[];
+    render_evidence: RenderEvidence[];
   } | null;
 };
 
-export default async function ArtifactsPage() {
-  let evidence: EvidenceResponse['evidence'] = null;
-  try {
-    const res = await fetch(`${API_BASE}/api/projects/${PROJECT_ID}/review-evidence`, { cache: 'no-store' });
-    if (res.ok) {
-      const data: EvidenceResponse = await res.json();
-      evidence = data.evidence;
-    }
-  } catch {}
-
-  const items = evidence?.render_evidence ?? [];
+export default async function ArtifactsPage({ searchParams }: { searchParams: Promise<LiveSearchParams> }) {
+  const { projectId } = liveSelection(await searchParams);
+  const response = await fetchLiveJson<EvidenceResponse>(
+    `${SERVER_API_BASE_URL}${projectApiPath(projectId)}/review-evidence`).catch(() => null);
+  const items = response?.evidence?.render_evidence ?? [];
 
   return (
     <div className="space-y-8">
@@ -50,7 +30,7 @@ export default async function ArtifactsPage() {
       ) : (
         <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
           {items.map((item) => (
-            <ArtifactCard key={item.task_id} item={item} projectId={PROJECT_ID} />
+            <ArtifactCard key={item.task_id} item={item} projectId={projectId} />
           ))}
         </div>
       )}

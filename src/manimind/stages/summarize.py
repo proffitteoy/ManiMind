@@ -399,7 +399,7 @@ class SummarizeRunner:
     task_ids = ("explore.references", "summarize.research")
 
     def run(self, stage_input: StageInput) -> StageOutput:
-        from .. import executor as _executor
+        from .. import role_executor
 
         try:
             data = run_summarize_stage(
@@ -407,7 +407,7 @@ class SummarizeRunner:
                 session_id=stage_input.session_id,
                 cfg=stage_input.cfg,
                 prompt_cache=stage_input.prompt_cache,
-                call_role=_executor._call_json_role,
+                call_role=role_executor.call_json_role,
             )
             return StageOutput(stage=self.stage, success=True, data=data)
         except Exception as exc:  # pragma: no cover - defensive fallback

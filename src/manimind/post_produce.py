@@ -773,8 +773,8 @@ def _build_final_video(
 def _join_locked_audio(plan, targets: list[str], output: Path) -> str:
     import wave
     timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
-    from .production_control import _read
-    board=_read(plan,'storyboard.master')
+    from .artifact_store import read_project_output
+    board=read_project_output(plan,'storyboard.master')
     master=Path(timing.get('complete_audio_path',''))
     if board.get('shots'):
         chosen=[r for r in board['shots'] if r['shot_id'] in targets]
@@ -839,8 +839,8 @@ def export_batch_preview(plan, session_id: str, targets: list[str]) -> dict:
     # A preview does not invent subtitle times when written sentence mapping
     # is incomplete. The full recording is still available for listening.
     subtitles=None
-    from .production_control import _read
-    if not _read(plan,'storyboard.master').get('shots'):
+    from .artifact_store import read_project_output
+    if not read_project_output(plan,'storyboard.master').get('shots'):
         try:
             validate_timeline(plan,script)
         except (ValueError,OSError):
@@ -904,8 +904,8 @@ def _finalize_delivery(
         from .audio_timeline import validate_timeline
         script=json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
         validate_timeline(plan,script)
-        from .production_control import _read
-        shots=_read(plan,'storyboard.master').get('shots',[])
+        from .artifact_store import read_project_output
+        shots=read_project_output(plan,'storyboard.master').get('shots',[])
         if shots:
             import wave
             timing=json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))

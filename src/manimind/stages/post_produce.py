@@ -1,4 +1,4 @@
-"""Post-produce runner。"""
+"""历史 PostProduceRunner 组件适配；正式交付由 Graph 统一调度。"""
 
 from __future__ import annotations
 

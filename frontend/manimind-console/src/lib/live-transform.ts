@@ -83,13 +83,56 @@ export type ApiEvent = {
   timestamp: string;
   role_id?: string;
   task_id?: string;
+  stage?: string;
   payload?: Record<string, unknown>;
   from_stage?: string;
   to_stage?: string;
 };
 
+export type PendingRequest = {
+  attempt_id: number;
+  operation_id: string;
+  request_hash: string;
+  identity: { task_id?: string; target?: string };
+  model?: string;
+  kind: 'execution' | 'cost';
+  currency?: string | null;
+};
+
+export type Production = {
+  project_id?: string;
+  session_id?: string | null;
+  status: string;
+  phase: string;
+  current_stage?: string;
+  updated_at: string | null;
+  checkpoint?: string | null;
+  checkpoint_id: string | null;
+  target_version: string;
+  available_actions: string[];
+  issues: unknown[];
+  current_versions: Record<string, { version: string }>;
+  task_results?: ApiExecutionTask[];
+  rendered_tasks?: string[];
+  review_status?: string;
+  review_evidence?: string | null;
+  links?: Record<string, string>;
+  shots?: { shot_id: string; title?: string }[];
+  pending_requests?: PendingRequest[];
+  unsettled_requests?: PendingRequest[];
+};
+
+export type RenderEvidence = {
+  task_id: string;
+  worker_role: string;
+  segment_id: string;
+  summary: string;
+  artifact_files: string[];
+  metadata: { title?: string; worker?: string; scene_class?: string };
+};
+
 export type RuntimeResponse = {
-  production?: {phase: string; status: string; updated_at: string; checkpoint_id: string};
+  production?: Production;
   project_id: string;
   state: RuntimeState | null;
   execution_tasks: { execution_tasks: ApiExecutionTask[]; updated_at: string } | null;
@@ -110,8 +153,10 @@ const STAGE_ORDER = [
   'review', 'post_produce', 'package', 'done'
 ];
 
-const STAGE_LABELS: Record<string, string> = {
-  research:'资料研究', script:'讲稿审核', audio:'完整试听', storyboard:'分镜与样片', render:'分批渲染', final:'最终审核', delivery:'交付',
+export const PRODUCTION_STAGES = ['research', 'script', 'audio', 'storyboard', 'render', 'captions', 'final', 'delivery', 'done'];
+
+export const STAGE_LABELS: Record<string, string> = {
+  research:'资料研究', script:'讲稿审核', audio:'完整试听', storyboard:'分镜与样片', render:'分批渲染', captions:'字幕准备', final:'最终审核', delivery:'交付',
   ingest: '素材导入',
   summarize: '内容摘要',
   plan: '计划生成',
@@ -119,10 +164,27 @@ const STAGE_LABELS: Record<string, string> = {
   review: '审核关卡',
   post_produce: '后期制作',
   package: '打包交付',
-  done: '完成'
+  done: '完成',
+  prestart: '预启动',
+  blocked: '已阻塞',
+  unknown: '未知'
 };
 
 // --- Transform Functions ---
+
+export function runtimeState(runtime: RuntimeResponse | null): RuntimeState | null {
+  const production = runtime?.production;
+  return production ? {
+    project_id: runtime.project_id,
+    current_stage: production.status === 'complete' ? 'done' : production.phase,
+    stages: PRODUCTION_STAGES,
+    updated_at: production.updated_at ?? runtime.state?.updated_at ?? ''
+  } : runtime?.state ?? null;
+}
+
+export function selectEvents(response: EventsResponse | null): ApiEvent[] {
+  return response?.session_events ?? response?.project_events ?? [];
+}
 
 function formatTime(iso: string): string {
   try {
@@ -234,7 +296,7 @@ export function transformTaskColumns(tasks: ApiExecutionTask[]): TaskColumn[] {
 export function transformRuntimeAssets(
   runtime: RuntimeResponse | null
 ): RuntimeAsset[] {
-  const stateTime = runtime?.state?.updated_at;
+  const stateTime = runtime?.production?.updated_at ?? runtime?.state?.updated_at;
   const tasksTime = runtime?.execution_tasks?.updated_at;
   const planTime = runtime?.project_plan?.updated_at;
   const ctxTime = runtime?.context_records?.updated_at;
@@ -244,7 +306,7 @@ export function transformRuntimeAssets(
   }
 
   return [
-    { title: '项目状态', state: stateLabel(runtime?.state), updatedAt: stateTime ? formatTime(stateTime) : '-' },
+    { title: '项目状态', state: stateLabel(runtime?.production ?? runtime?.state), updatedAt: stateTime ? formatTime(stateTime) : '-' },
     { title: '项目计划', state: runtime?.project_plan ? '最新' : '未加载', updatedAt: planTime ? formatTime(planTime) : '-' },
     { title: '执行任务', state: stateLabel(runtime?.execution_tasks), updatedAt: tasksTime ? formatTime(tasksTime) : '-' },
     { title: '上下文记录', state: runtime?.context_records ? '已落盘' : '未加载', updatedAt: ctxTime ? formatTime(ctxTime) : '-' }
@@ -440,11 +502,12 @@ export function transformApiToDashboardProps(
   const contexts = runtime?.context_records?.contexts ?? [];
   const profiles = runtime?.project_plan?.plan?.agent_profiles ?? [];
   const segments = runtime?.project_plan?.plan?.segments ?? [];
-  const allEvents = eventsResp?.session_events ?? eventsResp?.project_events ?? [];
-  const stateStages = runtime?.state?.stages ?? STAGE_ORDER;
+  const allEvents = selectEvents(eventsResp);
+  const state = runtimeState(runtime);
+  const stateStages = state?.stages ?? STAGE_ORDER;
 
   return {
-    stages: transformStages(runtime?.state ?? null, allEvents),
+    stages: transformStages(state, allEvents),
     taskColumns: transformTaskColumns(tasks),
     runtimeAssets: transformRuntimeAssets(runtime),
     contextItems: transformContextItems(contexts),

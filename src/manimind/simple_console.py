@@ -105,7 +105,7 @@ def prepare_audio_review(plan):
 
 def _pending_script(plan, current):
     """Read the last candidate and matching audit; never create an approval."""
-    from .executor import _normalize_storyboard_outline
+    from .contract_store import normalize_storyboard_outline
     from .production_quality import fingerprint, script_content, preserve_formula_math
     folder = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(current.get('session_id','manual-session'))/'script-preparation'
     records = []
@@ -126,13 +126,13 @@ def _pending_script(plan, current):
                 rows = text_outline(draft['full_narration'],draft['narrative_contract'],
                     extract_formulas(draft['full_narration']),[s.id for s in plan.segments])
             else:
-                rows = _normalize_storyboard_outline(plan,draft.get('script_outline'))
+                rows = normalize_storyboard_outline(plan,draft.get('script_outline'))
             if record['recipe']=='humanizer-editorial' and record.get('writing_version')!=3 and draft.get('script_outline'):
                 previous=next((r['response'] for r in records[index+1:]
                                if r.get('recipe') in {'script-repair','coordinator-storyboard'}),None)
                 if previous:
                     try:
-                        preserve_formula_math(_normalize_storyboard_outline(plan,previous.get('script_outline')),rows)
+                        preserve_formula_math(normalize_storyboard_outline(plan,previous.get('script_outline')),rows)
                     except ValueError as exc:
                         formula_error = str(exc)
             identity = fingerprint(script_content(rows,draft['narrative_contract']))

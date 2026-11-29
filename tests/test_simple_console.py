@@ -176,7 +176,7 @@ def test_blocked_script_reader_shows_matching_draft_and_language_feedback(plan,t
     manifest=mount(plan,tmp_path,monkeypatch)
     draft=coordinator_reply({'script_outline':[{'segment_id':s.id,'narration':s.narration,'formulas':s.formulas}
                                               for s in plan.segments]}, {})
-    from manimind.executor import _normalize_storyboard_outline
+    from manimind.contract_store import normalize_storyboard_outline as _normalize_storyboard_outline
     draft['script_outline']=_normalize_storyboard_outline(plan,draft['script_outline'])
     audit=audit_reply(script_content(draft['script_outline'],draft['narrative_contract']))
     audit['evidence_checks'][3].update(status='block',evidence='不能把制作指令读进旁白。')
@@ -199,7 +199,7 @@ def test_blocked_script_reader_shows_matching_draft_and_language_feedback(plan,t
 def test_editor_reader_matches_final_audit_after_restoring_tex_spacing(plan,tmp_path):
     import copy
     from production_fixtures import coordinator_reply,audit_reply
-    from manimind.executor import _normalize_storyboard_outline
+    from manimind.contract_store import normalize_storyboard_outline as _normalize_storyboard_outline
     from manimind.production_quality import script_content
     plan.segments[0].formulas=[r'x+y']
     baseline=coordinator_reply({'script_outline':[{'segment_id':s.id,'narration':s.narration,'formulas':s.formulas}
@@ -218,7 +218,7 @@ def test_editor_reader_matches_final_audit_after_restoring_tex_spacing(plan,tmp_
 
 def test_script_reader_separates_current_request_failure_from_old_visual_feedback(plan):
     from production_fixtures import coordinator_reply,audit_reply
-    from manimind.executor import _normalize_storyboard_outline
+    from manimind.contract_store import normalize_storyboard_outline as _normalize_storyboard_outline
     from manimind.production_quality import script_content
     draft=coordinator_reply({'script_outline':[{'segment_id':s.id,'narration':s.narration,'formulas':s.formulas}
                                               for s in plan.segments]}, {})
@@ -249,7 +249,7 @@ def test_script_reader_separates_current_request_failure_from_old_visual_feedbac
 def test_editor_reader_does_not_hide_real_math_change_behind_an_older_draft(plan,tmp_path):
     import copy
     from production_fixtures import coordinator_reply
-    from manimind.executor import _normalize_storyboard_outline
+    from manimind.contract_store import normalize_storyboard_outline as _normalize_storyboard_outline
     plan.segments[0].formulas=['x^2']
     baseline=coordinator_reply({'script_outline':[{'segment_id':s.id,'narration':s.narration,'formulas':s.formulas}
                                                   for s in plan.segments]}, {})

@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from manimind.bootstrap import repo_root, sanitize_identifier
-from manimind.executor import run_to_review
+from manimind.production_control import advance as run_to_review
 from manimind.post_produce import finalize_delivery
 from manimind.stage_orchestrator import rerun as rerun_stage
 from manimind.trace_store import query_traces
@@ -108,8 +108,8 @@ def execute_run_to_review(request: RunToReviewRequest) -> dict[str, Any]:
     return {
         "result": result,
         "project_id": plan.project_id,
-        "current_stage": plan.current_stage.value,
-        "execution_tasks": [task.to_dict() for task in plan.execution_tasks],
+        "current_stage": result["current_stage"],
+        "execution_tasks": result["task_results"],
     }
 
 
@@ -120,7 +120,7 @@ def execute_finalize(request: FinalizeRequest) -> dict[str, Any]:
         manifest_path=request.manifest_path,
     )
     plan = build_plan_from_manifest_payload(payload)
-    from manimind.production_control import ensure_control
+    from manimind.production_control import ensure_control, status
     ensure_control(plan)
     try:
         result = finalize_delivery(
@@ -131,11 +131,12 @@ def execute_finalize(request: FinalizeRequest) -> dict[str, Any]:
     except (RuntimeError,ValueError,OSError) as exc:
         from manimind.failure import failure_summary
         raise HTTPException(status_code=409, detail=failure_summary(exc)['message']) from exc
+    current = status(plan)
     return {
         "result": result,
         "project_id": plan.project_id,
-        "current_stage": plan.current_stage.value,
-        "execution_tasks": [task.to_dict() for task in plan.execution_tasks],
+        "current_stage": current["current_stage"],
+        "execution_tasks": current["task_results"],
     }
 
 
@@ -162,8 +163,8 @@ def execute_rerun(request: RerunRequest) -> dict[str, Any]:
     return {
         "result": result,
         "project_id": plan.project_id,
-        "current_stage": plan.current_stage.value,
-        "execution_tasks": [task.to_dict() for task in plan.execution_tasks],
+        "current_stage": result["current_stage"],
+        "execution_tasks": result["task_results"],
     }
 
 

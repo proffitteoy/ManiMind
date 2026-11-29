@@ -5,19 +5,14 @@ import {
   transformMetrics,
   transformEvents,
   transformAgents,
+  runtimeState,
+  selectEvents,
   type RuntimeResponse,
   type EventsResponse
 } from '@/lib/live-transform';
+import { fetchLiveJson, liveSelection, projectApiPath, SERVER_API_BASE_URL, type LiveSearchParams } from '@/lib/live-api';
 
 export const dynamic = 'force-dynamic';
-
-const API_BASE =
-  process.env.NEXT_PUBLIC_MANIMIND_API_BASE_URL ??
-  process.env.MANIMIND_API_BASE_URL ??
-  'http://127.0.0.1:8000';
-
-const PROJECT_ID = process.env.NEXT_PUBLIC_MANIMIND_PROJECT_ID || 'max-function-review-demo';
-const SESSION_ID = 'manual-session';
 
 type TraceItem = {
   trace_id: string;
@@ -43,37 +38,24 @@ type TraceResponse = {
   summary?: TraceSummary | null;
 };
 
-async function fetchJson<T>(url: string): Promise<T | null> {
-  try {
-    const res = await fetch(url, { cache: 'no-store' });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  }
-}
-
-export default async function LiveOverviewPage() {
+export default async function LiveOverviewPage({ searchParams }: { searchParams: Promise<LiveSearchParams> }) {
+  const { projectId, sessionId } = liveSelection(await searchParams);
+  const base = `${SERVER_API_BASE_URL}${projectApiPath(projectId)}`;
+  const query = new URLSearchParams({ session_id: sessionId, limit: '50' });
   const [runtime, events, tracesResp] = await Promise.all([
-    fetchJson<RuntimeResponse>(
-      `${API_BASE}/api/projects/${PROJECT_ID}/runtime`
-    ),
-    fetchJson<EventsResponse>(
-      `${API_BASE}/api/projects/${PROJECT_ID}/events?session_id=${SESSION_ID}&limit=50`
-    ),
-    fetchJson<TraceResponse>(
-      `${API_BASE}/api/projects/${PROJECT_ID}/trace?session_id=${SESSION_ID}&limit=24`
-    ),
+    fetchLiveJson<RuntimeResponse>(`${base}/runtime`).catch(() => null),
+    fetchLiveJson<EventsResponse>(`${base}/events?${query}`).catch(() => null),
+    fetchLiveJson<TraceResponse>(`${base}/trace?${query}`).catch(() => null),
   ]);
 
   const tasks = runtime?.execution_tasks?.execution_tasks ?? [];
-  const allEvents = events?.session_events ?? events?.project_events ?? [];
+  const allEvents = selectEvents(events);
   const profiles = runtime?.project_plan?.plan?.agent_profiles ?? [];
-  const currentStage = runtime?.production?.phase ?? runtime?.state?.current_stage ?? 'unknown';
-  const projectTitle = runtime?.project_plan?.plan?.title ?? PROJECT_ID;
+  const state = runtimeState(runtime);
+  const currentStage = state?.current_stage ?? 'unknown';
+  const projectTitle = runtime?.project_plan?.plan?.title ?? projectId;
 
-  const stages = transformStages(runtime?.production ? {project_id:PROJECT_ID,current_stage:runtime.production.status==='complete'?'done':runtime.production.phase,
-    stages:['research','script','audio','storyboard','render','final','delivery','done'],updated_at:runtime.production.updated_at} : runtime?.state ?? null, allEvents);
+  const stages = transformStages(state, allEvents);
   const metrics = transformMetrics(tasks);
   const recentEvents = transformEvents(allEvents);
   const agents = transformAgents(profiles, tasks);

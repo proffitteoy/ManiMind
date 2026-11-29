@@ -1,3 +1,5 @@
+
+from manimind import role_executor
 import json
 from pathlib import Path
 
@@ -9,6 +11,7 @@ from manimind.production_control import (advance, decide, load_control, state_pa
     save_timeline, require_delivery_approval, work_list, full_work_list, project_lock, rework_preview, LISTENING_CHECKS)
 from manimind.runtime_store import _write_json
 from manimind.stages import audio as audio_stage
+from manimind import production_graph
 from manimind.audio_timeline import validate_timeline, timeline_path
 
 
@@ -23,7 +26,7 @@ def test_public_executor_stops_after_script_and_waits_without_loading_models(pla
     from test_executor_review_flow import _install_executor_stubs
     _install_executor_stubs(monkeypatch)
     first=run_to_review(plan,'one','demo.json')
-    monkeypatch.setattr('manimind.executor.load_llm_runtime_config',lambda:pytest.fail('waiting must not load LLM config'))
+    monkeypatch.setattr('manimind.role_executor.load_llm_runtime_config',lambda:pytest.fail('waiting must not load LLM config'))
     before=state_path(plan).read_bytes()
     second=run_to_review(plan,'reopened','demo.json')
     assert first['status']==second['status']=='waiting_for_human'
@@ -100,7 +103,7 @@ def test_batch_overlaps_only_ready_captions_and_preserves_frozen_targets(plan,mo
     for name in ('load_execution_task_snapshot','sync_routes','require_prior_approvals','active_feedback'):
         monkeypatch.setattr(control,name,lambda *args:None)
     monkeypatch.setattr(control,'work_list',lambda *args:{'allowed':[],'bindings':{}})
-    monkeypatch.setattr(control,'_wait',lambda p,s,*args:s.update(status='waiting_for_human'))
+    monkeypatch.setattr(control,'wait_for_review',lambda p,s,*args:s.update(status='waiting_for_human'))
     plan.production_context={}
     state={'action':'batch','session_id':'offline-batch','targets':['s1'],'batch_size':2}
     barrier=threading.Barrier(2,timeout=3)
@@ -126,10 +129,10 @@ def test_batch_overlaps_only_ready_captions_and_preserves_frozen_targets(plan,mo
     monkeypatch.setattr('manimind.post_produce.export_batch_preview',lambda *args:calls.append('preview') or {})
     if caption_state=='render_failed':
         with pytest.raises(RuntimeError,match='caption_render_failed'):
-            control._perform_stage(plan,state)
+            production_graph.execute_stage(plan,state)
         assert 'preview' not in calls
     else:
-        control._perform_stage(plan,state)
+        production_graph.execute_stage(plan,state)
         assert calls[-1]=='preview'
     assert ('captions' in calls)==(caption_state!='unconfirmed')
     assert state['batch_size']==4 and state['targets']==['s1']
@@ -142,7 +145,6 @@ def test_old_audio_approval_does_not_imply_heard_sentence_flow_or_prosody(plan):
 
 
 def test_audio_cannot_start_before_current_language_audit(plan,monkeypatch):
-    from manimind import executor as ex
     state=load_control(plan);state.update(status='ready',action='audio')
     from production_fixtures import freeze_control
     freeze_control(plan,state)
@@ -155,7 +157,6 @@ def test_audio_cannot_start_before_current_language_audit(plan,monkeypatch):
 
 def test_audio_failure_diagnostics_persist_without_reverting_script_approval(plan,monkeypatch):
     from test_executor_review_flow import _install_executor_stubs
-    from manimind import executor as ex
     _install_executor_stubs(monkeypatch)
     for checkpoint in ('script',):
         assert advance(plan,'one','demo.json')['checkpoint']==checkpoint
@@ -220,7 +221,6 @@ def test_explicit_rework_preview_does_not_count_existing_facts_as_free_reuse(pla
 
 def test_interrupted_storyboard_keeps_first_request_inputs_stable_for_response_reuse(plan,monkeypatch):
     from test_executor_review_flow import _install_executor_stubs
-    from manimind import executor as ex
     _install_executor_stubs(monkeypatch)
     for _ in range(2):
         current=advance(plan,'one','demo.json')
@@ -233,7 +233,7 @@ def test_interrupted_storyboard_keeps_first_request_inputs_stable_for_response_r
         decide(plan,'one',decision='approve',listening_checks={key:True for key in LISTENING_CHECKS} if current['checkpoint']=='audio' else None)
     paths=[output_path_for_key(plan,'one',f'{plan.project_id}.{key}') for key in ('narration.script','storyboard.master')]
     before=[path.read_bytes() for path in paths]
-    generate=ex._call_json_role
+    generate=role_executor.call_json_role
     inputs=[]
     interrupted=True
     def call(**kwargs):
@@ -243,7 +243,7 @@ def test_interrupted_storyboard_keeps_first_request_inputs_stable_for_response_r
         if interrupted and kwargs['recipe'].name=='swiss-shot-plan':
             raise RuntimeError('local_interruption')
         return generate(**kwargs)
-    monkeypatch.setattr(ex,'_call_json_role',call)
+    monkeypatch.setattr(role_executor,'call_json_role',call)
     with pytest.raises(RuntimeError,match='local_interruption'):
         advance(plan,'one','demo.json')
     assert [path.read_bytes() for path in paths]==before
@@ -251,3 +251,128 @@ def test_interrupted_storyboard_keeps_first_request_inputs_stable_for_response_r
     current=advance(plan,'reopened','demo.json')
     assert current['checkpoint']=='storyboard'
     assert inputs[0]==inputs[1]
+
+
+def test_first_canonical_status_is_read_only_and_keeps_the_callers_task_view(plan):
+    from copy import deepcopy
+    root = Path(plan.runtime_layout.project_context_dir).parent.parent.parent
+    before_files = {str(path): path.read_bytes() for path in root.rglob('*') if path.is_file()}
+    before_plan = deepcopy(plan.to_dict())
+
+    first = status(plan)
+    second = status(plan)
+
+    assert first == second
+    assert first['project_id'] == plan.project_id and first['session_id'] is None
+    assert first['current_stage'] == 'prestart' and first['rendered_tasks'] == []
+    assert first['task_results'] == before_plan['execution_tasks']
+    assert first['review_status'] == 'pending' and first['review_evidence'] is None
+    assert plan.to_dict() == before_plan
+    assert {str(path): path.read_bytes() for path in root.rglob('*') if path.is_file()} == before_files
+    assert not production_graph.database_path(plan).exists()
+
+
+def test_no_graph_status_reads_legacy_task_projection_without_overwriting_it(plan):
+    from copy import deepcopy
+    from manimind.models import PipelineStage
+    completed = {PipelineStage.INGEST, PipelineStage.SUMMARIZE, PipelineStage.PLAN, PipelineStage.DISPATCH}
+    rows = []
+    for task in plan.execution_tasks:
+        row = task.to_dict()
+        if task.stage in completed:
+            row['status'] = 'completed'
+        elif task.id == 'review.outputs':
+            row.update(status='in_progress', last_progress='reading actual frames', last_progress_at='2026-11-29T00:00:00Z')
+        rows.append(row)
+    project = Path(plan.runtime_layout.project_context_dir)
+    _write_json(project / 'execution-tasks.json', {'project_id': plan.project_id, 'execution_tasks': rows})
+    _write_json(project / 'state.json', {'project_id': plan.project_id, 'current_stage': 'prestart'})
+    directory = project.parent.parent.parent
+    before_files = {str(path): path.read_bytes() for path in directory.rglob('*') if path.is_file()}
+    before_plan = deepcopy(plan.to_dict())
+
+    first = status(plan)
+    second = status(plan)
+
+    assert first == second and first['task_results'] == rows
+    assert first['current_stage'] == 'review' and first['review_status'] == 'in_progress'
+    assert first['rendered_tasks'] == [row['id'] for row in rows if row['stage'] == 'dispatch']
+    assert plan.to_dict() == before_plan
+    assert {str(path): path.read_bytes() for path in directory.rglob('*') if path.is_file()} == before_files
+    assert not production_graph.database_path(plan).exists()
+
+
+def test_canonical_status_uses_graph_task_results_without_changing_stale_plan(plan):
+    from copy import deepcopy
+    from manimind.models import PipelineStage, TaskStatus
+    from manimind.production_control import ensure_control
+    ensure_control(plan)
+    state = load_control(plan)
+    state.update(status='ready', action='final', session_id='persisted-origin', targets=[], active_work=None)
+    for task in plan.execution_tasks:
+        if task.stage in {PipelineStage.INGEST, PipelineStage.SUMMARIZE, PipelineStage.PLAN, PipelineStage.DISPATCH}:
+            task.status = TaskStatus.COMPLETED
+        elif task.id == 'review.outputs':
+            task.status = TaskStatus.IN_PROGRESS
+    expected_rendered = [task.id for task in plan.execution_tasks if task.stage == PipelineStage.DISPATCH]
+    state['task_results'] = [task.to_dict() for task in plan.execution_tasks]
+    production_graph.update(plan, state)
+    evidence = output_path_for_key(plan, 'unused', f'{plan.project_id}.review.evidence')
+    _write_json(evidence, {'render_evidence': []})
+    for task in plan.execution_tasks:
+        task.status = TaskStatus.PENDING
+    before_plan = deepcopy(plan.to_dict())
+    directory = Path(plan.runtime_layout.project_context_dir).parent.parent.parent
+    # SQLite mode=ro may create/update WAL connection sidecars; production
+    # bytes and checkpoint records remain read-only.
+    before_files = {str(path): path.read_bytes() for path in directory.rglob('*')
+                    if path.is_file() and not path.name.endswith(('.sqlite3-wal', '.sqlite3-shm'))}
+
+    result = status(plan)
+
+    assert result['session_id'] == 'persisted-origin'
+    assert result['rendered_tasks'] == expected_rendered
+    assert result['current_stage'] == 'review' and result['review_status'] == 'in_progress'
+    assert result['review_evidence'] == str(evidence)
+    assert result['task_results'] == state['task_results'] and result['active_work'] is None
+    assert plan.to_dict() == before_plan
+    assert {str(path): path.read_bytes() for path in directory.rglob('*')
+            if path.is_file() and not path.name.endswith(('.sqlite3-wal', '.sqlite3-shm'))} == before_files
+
+
+def test_first_migration_preview_does_not_create_an_index_or_any_project_file(plan):
+    from copy import deepcopy
+    from manimind.production_control import migration_preview
+    directory = Path(plan.runtime_layout.project_context_dir).parent.parent.parent
+    before_files = {str(path): path.read_bytes() for path in directory.rglob('*') if path.is_file()}
+    before_plan = deepcopy(plan.to_dict())
+
+    first = migration_preview(plan)
+    second = migration_preview(plan)
+
+    assert first == second and first['read_only'] and not first['migrated']
+    assert first['model_calls'] == 0 and first['unresolved_sends'] == 0
+    assert plan.to_dict() == before_plan
+    assert {str(path): path.read_bytes() for path in directory.rglob('*') if path.is_file()} == before_files
+
+
+@pytest.mark.parametrize('preview', ['work-list', 'full-work-list', 'rework-facts'])
+def test_first_work_estimates_leave_directory_and_caller_unchanged(plan, preview):
+    from copy import deepcopy
+    directory = Path(plan.runtime_layout.project_context_dir).parent.parent.parent
+    before_files = {str(path): path.read_bytes() for path in directory.rglob('*') if path.is_file()}
+    before_plan = deepcopy(plan.to_dict())
+    if preview == 'work-list':
+        query = lambda: work_list(plan, read_only=True)
+    elif preview == 'full-work-list':
+        query = lambda: full_work_list(plan)
+    else:
+        query = lambda: rework_preview(plan, 'facts')
+
+    first = query()
+    second = query()
+
+    assert first == second
+    assert plan.to_dict() == before_plan
+    assert {str(path): path.read_bytes() for path in directory.rglob('*') if path.is_file()} == before_files
+    assert not production_graph.database_path(plan).exists()

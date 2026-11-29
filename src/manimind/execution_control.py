@@ -437,7 +437,8 @@ def _log_attempt(scope: dict, payload: dict) -> None:
     _append_jsonl(path, payload)
 
 
-def legacy_trace_index(root: Path, *, project_id: str | None = None, session_root: Path | None = None) -> dict:
+def legacy_trace_index(root: Path, *, project_id: str | None = None, session_root: Path | None = None,
+                       persist: bool = True) -> dict:
     """Snapshot visible pre-ledger traces, without pretending they are HTTP sends."""
     path=root/'legacy-trace-index.json'
     if path.exists():
@@ -469,10 +470,11 @@ def legacy_trace_index(root: Path, *, project_id: str | None = None, session_roo
                     attributed.append(reference)
                 elif owner is None and project_id in projects:
                     ambiguous.append(reference)
-    result={'indexed_at':now(),'project_id':project_id,'unmetered_traces':attributed,
+    result={'indexed_at':now() if persist else None,'project_id':project_id,'unmetered_traces':attributed,
             'unattributed_traces':ambiguous,'note':'Visible historical traces, not a count of HTTP sends or a zero-cost bill.'}
     from .runtime_store import _write_json
-    _write_json(path,result)
+    if persist:
+        _write_json(path,result)
     return result
 
 
@@ -730,8 +732,8 @@ def _local_compute_summary(root: Path) -> dict:
             'invalid_log_lines':invalid,'api_cost_applicable':False}
 
 
-def ledger_summary(root: Path) -> dict:
-    historical=legacy_trace_index(root)
+def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
+    historical=legacy_trace_index(root, persist=not read_only)
     legacy={'legacy_unmetered_traces':len(historical['unmetered_traces']),
             'legacy_unattributed_traces':len(historical['unattributed_traces']),
             'legacy_indexed_at':historical['indexed_at'],'local_compute':_local_compute_summary(root)}

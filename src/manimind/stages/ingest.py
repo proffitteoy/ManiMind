@@ -13,10 +13,10 @@ class IngestRunner:
     task_ids = ("ingest.sources",)
 
     def run(self, stage_input: StageInput) -> StageOutput:
-        from .. import executor as _executor
+        from ..ingest import run_ingest_stage
 
         try:
-            data = _executor.run_ingest_stage(
+            data = run_ingest_stage(
                 plan=stage_input.plan,
                 session_id=stage_input.session_id,
             )

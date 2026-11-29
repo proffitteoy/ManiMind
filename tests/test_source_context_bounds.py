@@ -1,3 +1,5 @@
+
+from manimind import ingest, role_executor
 import json
 from pathlib import Path
 import pytest
@@ -9,14 +11,13 @@ from manimind.production_control import work_list
 
 def test_research_business_uses_the_supplied_role_engine_without_importing_executor(plan, monkeypatch):
     import builtins
-    from manimind import executor
     from manimind.context_assembly import PromptSectionCache
     from manimind.stages.summarize import run_summarize_stage
     from test_executor_review_flow import _install_executor_stubs
 
     _install_executor_stubs(monkeypatch)
-    executor.run_ingest_stage(plan=plan, session_id='research-boundary')
-    delegate = executor._call_json_role
+    ingest.run_ingest_stage(plan=plan, session_id='research-boundary')
+    delegate = role_executor.call_json_role
     calls = []
     def role(**kwargs):
         calls.append(kwargs['role_id'])
@@ -221,9 +222,8 @@ def test_summarize_five_materials_needs_one_final_lead_call(plan,tmp_path,monkey
     import threading
     from manimind.models import SourceBundle
     from manimind.context_assembly import PromptSectionCache
-    from manimind.executor import run_ingest_stage
+    from manimind.ingest import run_ingest_stage
     from manimind.stages.summarize import run_summarize_stage
-    from manimind import executor
     from production_fixtures import wrap_role
     files=[]
     for index in range(5):
@@ -257,8 +257,8 @@ def test_summarize_five_materials_needs_one_final_lead_call(plan,tmp_path,monkey
         assert kwargs['payload']['documents'][0]['windows']
         return {'research_summary':'这些材料展示构造的条件与结果。','glossary_terms':[],
             'formula_catalog':[],'style_guide':[]},{'source':'offline-fixture'}
-    monkeypatch.setattr('manimind.executor._call_json_role',wrap_role(call))
+    monkeypatch.setattr('manimind.role_executor.call_json_role',wrap_role(call))
     run_ingest_stage(plan=plan,session_id='offline')
-    run_summarize_stage(plan=plan,session_id='offline',cfg=object(),prompt_cache=PromptSectionCache(),call_role=executor._call_json_role)
+    run_summarize_stage(plan=plan,session_id='offline',cfg=object(),prompt_cache=PromptSectionCache(),call_role=role_executor.call_json_role)
     assert calls==['explorer']*5+['lead']*(3 if merge else 1)
     assert len({id(c) for c in caches})==5

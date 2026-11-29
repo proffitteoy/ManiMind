@@ -110,7 +110,7 @@
       "y": 390,
       "width": 300,
       "height": 200,
-      "text": "# frontend/manimind-console\n\n读取 Graph phase / 版本 / available_actions\n完整试听整体确认\n独立镜头返工 / 集中补实测时间",
+      "text": "# frontend/manimind-console\n\n全部live页共用live-api / live-transform\nAPI地址、项目/session、导航与阶段标签\n消费project_events/session_events及event\n缺public地址使用Next同源rewrite\n冻结编辑时checkpoint/版本\n轮询/409保留输入，核对差异后重提\n对账attempt与音频试听绑定实际版本",
       "color": "4"
     },
     {
@@ -139,7 +139,7 @@
       "y": -340,
       "width": 340,
       "height": 540,
-      "text": "# workflow / executor / stages\n\nworkflow：manifest唯一解析与计划构建\ningest：提取缓存 / 公式术语 / 分块与原文窗口\nfacts预检：source_chunks + research_merge_count\nCLI/API/两个终端共用ProjectPlan\nstages/summarize：扫描 / 归并 / Humanizer补读返修\nexecutor.run_script_stage：讲稿与独立双审\nstages/audio：口播双审 → 整稿录音 → 实测分析\nPlanRunner：组合唯一实现，保留旧模式与返回\nstages/storyboard：主镜头/HTML规划与验证\ncontrol：保存分镜、同步路由、按差异失效\nstages/dispatch：锁定方案 / 路由跳过 / 并发媒体\n按任务顺序保存成功与失败证据，再报告失败\n局部返工保留其他任务与物理镜头\ncall_role显式传入，业务不反向取得总控helper\n调用内字典交接，不新增持久状态\n原文分块 / 同层归并：有界并发、原序汇总\n先保存完整WAV，再分析与完整试听\nASR/全轨响度重叠；局部响度有界并发\n独立镜头与样片 → 每批默认3镜并发\nstages/review：逐镜审核 → 汇总 → 输入复核\n草案等待人工确认，审核任务仅进入in_progress",
+      "text": "# workflow / ingest / stages\n\nworkflow：CLI/API/终端唯一 manifest 构建\ningest：摄取 / 提取缓存 / 分块及原文窗口\nstages/summarize：研究扫描 / 归并 / Humanizer\nstages/plan：讲稿 / 双审 / 迁移稿复核 / 原稿保护\nstages/audio：口播双审 → 整轨录音 → 实测分析\nstages/storyboard：独立镜头 / HTML方案与验证\ncontrol.commit_storyboard：路由与直接依赖失效\nstages/dispatch：字幕/画面组合 / 路由 / 有序提交\n局部返工保留其他镜头，失败前先保存成功证据\nstages/review：逐镜 / 汇总 / 输入复核 / 草案\nstages/package：正式交付 timing/provider 与 producer\n显式 call_role → role_executor 唯一执行核心\n生产/独立各一个受控scope，保留各自校验与trace\ncontract_store：raw schema 后规范化，再内容验证\nexecutor 仅为兼容导出，run_to_review=advance\n旧 StageRunner 只作组件兼容，正式 Graph 直接调阶段\n调用字典/Future 退出释放，不新增持久状态",
       "color": "4"
     },
     {
@@ -169,7 +169,7 @@
       "y": 1080,
       "width": 340,
       "height": 500,
-      "text": "# runtime_store / artifact_store / trace_store\n\nartifact_store：角色所有权 / 项目产物 / 原子JSON\n共享研究与规划视图：实测时长 / 独立镜头完整性\nreview_evidence读取研究不再导入executor\nruntime_store：会话事件、进度日志、长短期上下文\n文本trace：LLMTrace.for_text_role共用原字段构造\n生产与独立角色保留各自ID、校验和失败策略\n并发上下文包/trace独立文件；指针/事件/汇总写锁\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results\n新派发绑定dispatch与两个共享owner，旧绑定保留\n新final绑定review阶段与review_evidence\n八类文本work增加trace_store实现绑定\n逐镜缓存owner字节不变，原缓存继续校验复用\n原清单仍匹配的旧槽位可解析；新预检另建槽位\n媒体命中后仍核对SHA与QA，未知发送仍阻断",
+      "text": "# runtime_store / artifact_store / trace_store\n\nartifact_store：角色所有权 / 项目产物 / 原子JSON\n共享研究与规划视图：实测时长 / 独立镜头完整性\nreview_evidence读取研究不再导入executor\nruntime_store：会话事件、进度日志、长短期上下文\n角色执行：role_executor共用装配/发送/成功trace\n文本trace：LLMTrace.for_text_role构造原字段\n生产与独立角色保留各自ID、校验和失败策略\n并发上下文包/trace独立文件；指针/事件/汇总写锁\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results\n新派发绑定dispatch与两个共享owner，旧绑定保留\n新final绑定review阶段与review_evidence\n八类角色work绑定role_executor/contract_store/trace_store\nGraph与实际stage冻结；delivery绑定package/post/store\n逐镜缓存owner字节不变，原缓存继续校验复用\n原清单仍匹配的旧槽位可解析；新预检另建槽位\n媒体命中后仍核对SHA与QA，未知发送仍阻断",
       "color": "1"
     },
     {
@@ -268,7 +268,7 @@
       "width": 800,
       "height": 375,
       "color": "4",
-      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / 项目写锁\nSQLite checkpoint · thread_id=project_id\n旧advance/decide/timing/rerun统一提交command\n草稿在版本准入后写入；取消先发送停止信号\n旧批准核验与迁移归production_graph\nproduction_assets拥有作品版本/来源/视觉绑定\nprepare 冻结 agent_work_refs 后派发\n原会话 slot、输入、路由、资源与版本绑定\n制作节点 → 独立 human interrupt\n当前 checkpoint + 目标版本命令 / 局部返工\n已确认句级时间 → batch内字幕轨与画面并行\n节点退出前等待；Future不进入Graph\n批次通过 → captions补带字幕审核帧 → final独立审核/人工观看\n规划/写稿/编辑/返修/正文审核：原始案例资料全文 → 当前提示词"
+      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / SQLite / 项目写锁\ncommand：checkpoint/版本准入，取消先发信号\nGraph直接执行stages，不回调control制作业务\ncontrol：冻结准入 / 批准 / 路由 / 直接依赖失效\nprepare冻结原会话slot/输入/路由/资源与版本\nbegin_stage复核原绑定，含本地交付producer\n制作节点 → 独立human interrupt，不重放生成\nGraph保存结果，退出清除production_context\nstatus在detached plan派生阶段和task_results\nGraph优先；无Graph只读旧任务JSON\nAPI/CLI外层也取同一canonical视图\n无Graph不建库；不写原文缓存或trace索引\n只读WAL可能产生SQLite连接辅助文件\nrun_all/run_to_review均为advance同一函数\n独立镜头批次 → captions → final人审 → delivery\n旧冻结清单保留，源码变化拒绝后显式重新预检"
     },
     {
       "id": "node-request-control",

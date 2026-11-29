@@ -29,6 +29,99 @@ def database_path(plan) -> Path:
     return Path(plan.runtime_layout.project_context_dir) / 'production-state.sqlite3'
 
 
+def execute_stage(plan, state):
+    """Run current business directly; control owns only admission and commits."""
+    from . import production_control as control, role_executor, ingest
+    from .artifact_store import read_project_output
+    from .context_assembly import PromptSectionCache
+    from .models import PipelineStage, TaskStatus
+    from .stages import audio, summarize, plan as planning, storyboard, dispatch, review, package
+    from .task_board import complete_task
+
+    session_id = state['session_id']
+    source_manifest = state.get('source_manifest', 'graph')
+    control.begin_stage(plan, state)
+    action = state['action']
+    cfg = None
+    def config():
+        nonlocal cfg
+        if cfg is None:
+            cfg = role_executor.load_llm_runtime_config()
+        return cfg
+    if action == 'facts':
+        if next(t for t in plan.execution_tasks if t.id=='ingest.sources').status != TaskStatus.COMPLETED:
+            ingest.run_ingest_stage(plan=plan, session_id=session_id)
+        if (not all(read_project_output(plan,key) for key in ('research.summary','glossary','formula.catalog'))
+                or not (Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').is_file()
+                or state.get('rebuild_facts')):
+            summarize.run_summarize_stage(plan=plan,session_id=session_id,cfg=config(),
+                prompt_cache=PromptSectionCache(),call_role=role_executor.call_json_role)
+        state['rebuild_facts'] = False
+        state['facts_binding'] = control.checkpoint_binding(plan,'facts')
+        action = 'script'
+        state['action'] = 'script'
+        plan.production_context.update(state)
+    if action == 'script':
+        if state.get('reaudit_script'):
+            planning.reaudit_preserved_script(plan,session_id,config())
+            state['reaudit_script'] = False
+        elif state.get('rewrite_script') or not planning.has_current_script(plan):
+            planning.run_script_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache(),
+                                      script_draft=state.get('script_draft'))
+        state['rewrite_script'] = False
+        if next(t for t in plan.execution_tasks if t.id=='plan.research_brief').status != TaskStatus.COMPLETED:
+            complete_task(plan,session_id,'plan.research_brief','planner')
+        return control.wait_for_review(plan,state,'script','audio')
+    if action == 'audio':
+        audio.run_audio_action(plan,state)
+        task = next(t for t in plan.execution_tasks if t.id=='plan.storyboard')
+        if task.status != TaskStatus.COMPLETED:
+            complete_task(plan,session_id,'plan.storyboard','coordinator')
+        from .production_assets import capture_versions
+        capture_versions(plan,state)
+        if any(a['checkpoint']=='audio' and a['binding']==control.checkpoint_binding(plan,'audio',control=state)
+               for a in state['approvals']):
+            state.update(status='ready',action='storyboard',targets=[],active_work=None)
+            return
+        return control.wait_for_review(plan,state,'audio','storyboard')
+    if action == 'storyboard':
+        cfg = config()
+        script = read_project_output(plan,'narration.script')
+        previous = read_project_output(plan,'storyboard.master')
+        master = storyboard.build_storyboard(plan=plan,session_id=session_id,cfg=cfg,
+            script=script,previous=previous,call_role=role_executor.call_json_role)
+        control.commit_storyboard(plan,session_id,master,previous,source_manifest)
+        return control.wait_for_review(plan,state,'storyboard','batch')
+    if action in {'batch','samples','repair'}:
+        targets, pending = control.prepare_dispatch(plan,state)
+        dispatch.run_dispatch_batch(plan=plan,session_id=session_id,action=action,pending=pending,
+            shot_id=state.get('shot_id'),call_role=role_executor.call_json_role)
+        from .post_produce import export_batch_preview
+        preview_targets = control.batch_preview_targets(plan,action,targets)
+        state['preview'] = export_batch_preview(plan,session_id,preview_targets)
+        if action=='samples': state['samples_verified'] = True
+        return control.wait_for_review(plan,state,'storyboard' if action=='samples' else 'batch','batch',targets)
+    if action == 'captions':
+        from .caption_track import render_caption_track
+        render_caption_track(plan,session_id)
+        state.update(status='ready',action='final',active_work=None)
+        return
+    if action == 'final':
+        # Historical queued final nodes must still prepare the caption part.
+        from .caption_track import render_caption_track
+        render_caption_track(plan,session_id)
+        review.run_review_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache(),
+                                call_role=role_executor.call_json_role)
+        from .post_produce import export_review_video
+        state['preview'] = export_review_video(plan,session_id)
+        return control.wait_for_review(plan,state,'final','delivery')
+    if action == 'delivery':
+        state['delivery'] = package.run_delivery_stage(plan,session_id)
+        state.update(status='complete',action='delivery',active_work=None)
+        return
+    raise ValueError('unknown_production_action:'+action)
+
+
 @contextmanager
 def graph_for(plan, *, readonly=False, errors=None):
     from . import production_control as control
@@ -69,7 +162,7 @@ def graph_for(plan, *, readonly=False, errors=None):
         try:
             control.sync_routes(plan)
             restore_tasks(plan, state)
-            control._perform_stage(plan, state)
+            execute_stage(plan, state)
             if state['status']=='complete':
                 from .production_assets import capture_versions
                 capture_versions(plan,state)

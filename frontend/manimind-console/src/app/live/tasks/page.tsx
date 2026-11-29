@@ -1,22 +1,14 @@
 import { Panel } from '@/components/ui/panel';
 import { Badge } from '@/components/ui/badge';
 import { transformTaskColumns, type RuntimeResponse } from '@/lib/live-transform';
+import { fetchLiveJson, liveSelection, projectApiPath, SERVER_API_BASE_URL, type LiveSearchParams } from '@/lib/live-api';
 
 export const dynamic = 'force-dynamic';
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_MANIMIND_API_BASE_URL ??
-  process.env.MANIMIND_API_BASE_URL ??
-  'http://127.0.0.1:8000';
-
-const PROJECT_ID = process.env.NEXT_PUBLIC_MANIMIND_PROJECT_ID || 'max-function-review-demo';
-
-export default async function TasksPage() {
-  let runtime: RuntimeResponse | null = null;
-  try {
-    const res = await fetch(`${API_BASE}/api/projects/${PROJECT_ID}/runtime`, { cache: 'no-store' });
-    if (res.ok) runtime = await res.json();
-  } catch {}
+export default async function TasksPage({ searchParams }: { searchParams: Promise<LiveSearchParams> }) {
+  const { projectId } = liveSelection(await searchParams);
+  const runtime = await fetchLiveJson<RuntimeResponse>(
+    `${SERVER_API_BASE_URL}${projectApiPath(projectId)}/runtime`).catch(() => null);
 
   const tasks = runtime?.execution_tasks?.execution_tasks ?? [];
   const columns = transformTaskColumns(tasks);

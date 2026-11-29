@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from manimind.bootstrap import sanitize_identifier
 from manimind.models import EventType, PipelineStage
 from manimind.runtime_store import load_execution_task_snapshot, persist_agent_message
+from manimind.production_control import status
 
 from .common import build_plan_from_manifest_payload, read_jsonl_events
 
@@ -50,7 +51,7 @@ def append_agent_message(request: AgentMessageRequest) -> dict[str, Any]:
         "role_id": request.role_id,
         "stage": request.stage.value,
         "task_id": request.task_id,
-        "current_stage": plan.current_stage.value,
+        "current_stage": status(plan)["current_stage"],
         "persisted_paths": {
             "project_events": str(
                 Path(plan.runtime_layout.project_context_dir) / "events.jsonl"
