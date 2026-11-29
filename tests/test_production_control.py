@@ -122,7 +122,7 @@ def test_batch_overlaps_only_ready_captions_and_preserves_frozen_targets(plan,mo
             barrier.wait()
     monkeypatch.setattr('manimind.caption_track._inputs',inputs)
     monkeypatch.setattr('manimind.caption_track.render_caption_track',captions)
-    monkeypatch.setattr('manimind.executor.run_dispatch_stage',dispatch)
+    monkeypatch.setattr('manimind.stages.dispatch.run_dispatch_stage',dispatch)
     monkeypatch.setattr('manimind.post_produce.export_batch_preview',lambda *args:calls.append('preview') or {})
     if caption_state=='render_failed':
         with pytest.raises(RuntimeError,match='caption_render_failed'):

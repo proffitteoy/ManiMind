@@ -19,6 +19,7 @@ from .models import PipelineStage, SegmentModality, TaskStatus
 from .production_assets import source_bindings as _sources, visual_bindings as _visual_bindings
 from .runtime_store import _write_json, load_execution_task_snapshot, log_progress, persist_plan_snapshot
 from .stages import audio as audio_stage
+from .stages import dispatch as dispatch_stage
 from .stages import summarize as summarize_stage
 from .stages.storyboard import build_storyboard
 from .task_board import complete_task
@@ -155,6 +156,8 @@ def _work_bindings(plan,action: str) -> dict:
         paths += [root/'src/manimind'/name for name in (
             'agent_harness.py', 'llm_client.py', 'execution_control.py',
             'worker_adapters.py', 'visual_quality.py')]
+        paths += [root/'src/manimind/stages/dispatch.py',root/'src/manimind/artifact_store.py',
+                  root/'src/manimind/task_board.py']
         paths.append(root/'pyproject.toml')
     if action=='final':
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.review.evidence'))
@@ -847,7 +850,7 @@ def _perform_stage(plan, state):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 captions = (pool.submit(render_caption_track,plan,session_id,prepare_review_frames=False)
                             if caption_ready else None)
-                ex.run_dispatch_stage(plan=plan,session_id=session_id,segment_ids=pending,
+                dispatch_stage.run_dispatch_stage(plan=plan,session_id=session_id,call_role=ex._call_json_role,segment_ids=pending,
                                       segment_id=pending[0] if state.get('shot_id') else None,
                                       shot_id=state.get('shot_id') if action=='repair' else None)
                 if captions is not None:

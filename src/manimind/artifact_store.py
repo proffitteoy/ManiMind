@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from .bootstrap import sanitize_identifier
+from .contract_store import coerce_formula_catalog, coerce_str_list
 from .models import PipelineStage, ProjectPlan
 from .ownership import ensure_role_can_write_key
 
@@ -100,6 +102,102 @@ def require_output_payload(
     if payload is None:
         raise RuntimeError(f"missing_required_outputs:{key}")
     return payload
+
+
+def load_summarize_context(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
+    summary_payload = require_output_payload(
+        plan, session_id, f"{plan.project_id}.research.summary"
+    )
+    glossary_payload = require_output_payload(
+        plan, session_id, f"{plan.project_id}.glossary"
+    )
+    formula_payload = require_output_payload(
+        plan, session_id, f"{plan.project_id}.formula.catalog"
+    )
+    style_payload = require_output_payload(
+        plan, session_id, f"{plan.project_id}.style.guide"
+    )
+    explorer_payload = read_output_payload(
+        plan, session_id, f"{plan.project_id}.session.explorer.findings"
+    ) or {}
+    return {
+        "research_summary": str(summary_payload.get("summary") or "").strip(),
+        "production_brief": summary_payload.get('production_brief', []),
+        "glossary_terms": coerce_str_list(glossary_payload.get("terms"), limit=12),
+        "formula_catalog": coerce_formula_catalog(formula_payload.get("items")),
+        "style_guide": coerce_str_list(style_payload.get("items"), limit=12),
+        "source_highlights": coerce_str_list(summary_payload.get("source_highlights"), limit=12),
+        "explorer_story_beats": coerce_str_list(explorer_payload.get("story_beats"), limit=12),
+        "explorer_risk_flags": coerce_str_list(summary_payload.get("risk_flags"), limit=12),
+    }
+
+
+def load_plan_context(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
+    narration_payload = require_output_payload(
+        plan, session_id, f"{plan.project_id}.narration.script"
+    )
+    storyboard_payload = require_output_payload(
+        plan, session_id, f"{plan.project_id}.storyboard.master"
+    )
+    if storyboard_payload.get('shots'):
+        from .production_assets import shot_view
+        storyboard_payload['script_outline']=shot_view(plan,storyboard_payload['shots'],require_complete=True)
+        if storyboard_payload.get('handoff_notes',{}).get('blocking_issues'):
+            raise ValueError('storyboard_blocking_issues:'+json.dumps(storyboard_payload['handoff_notes']['blocking_issues'],ensure_ascii=False))
+    handoff_payload = read_output_payload(
+        plan, session_id, f"{plan.project_id}.session.handoff"
+    ) or {}
+    storyboard_outline = (storyboard_payload if storyboard_payload.get("shots") else narration_payload).get("script_outline")
+    if not isinstance(storyboard_outline, list):
+        storyboard_outline = []
+    planner_brief = (storyboard_payload if storyboard_payload.get("shots") else narration_payload).get("planner_brief")
+    if not isinstance(planner_brief, dict):
+        planner_brief = {}
+    handoff_notes = handoff_payload.get("handoff_notes")
+    if not isinstance(handoff_notes, dict):
+        handoff_notes = storyboard_payload.get("handoff_notes")
+    if not isinstance(handoff_notes, dict):
+        handoff_notes = {}
+    storyboard_master = storyboard_payload.get("storyboard_master")
+    if not isinstance(storyboard_master, dict):
+        storyboard_master = {}
+    timing_path = Path(plan.runtime_layout.project_context_dir) / "timing_manifest.json"
+    from .audio_timeline import timeline_path
+    sentence_path=timeline_path(plan)
+    sentence_timing=json.loads(sentence_path.read_text(encoding='utf-8')) if sentence_path.exists() else {}
+    if timing_path.exists():
+        timing = json.loads(timing_path.read_text(encoding="utf-8"))
+        measurements = ({} if storyboard_payload.get("shots") else timing.get("segments", {}))
+        for entry in storyboard_outline:
+            if not isinstance(entry, dict) or entry.get("segment_id") not in measurements:
+                continue
+            seg_id = entry["segment_id"]
+            measured = measurements[seg_id]
+            duration = measured.get("duration_seconds")
+            if (isinstance(duration, bool) or not isinstance(duration, (int, float))
+                    or not math.isfinite(duration) or duration <= 0):
+                raise ValueError(f"invalid_audio_duration:{seg_id}")
+            entry.update(duration_seconds=duration, estimated_seconds=math.ceil(duration),
+                         audio_path=measured.get("audio_path"), timing_source="measured_audio")
+            if seg_id in sentence_timing.get('segments',{}):
+                span=sentence_timing['segments'][seg_id]
+                entry['audio_timeline']={k:span[k] for k in ('audio_path','wav_sha256','sentences','bookmarks','duration_seconds')}
+            note = handoff_notes.get(seg_id)
+            if not isinstance(note, dict):
+                note = {}
+            handoff_notes[seg_id] = {**note, "duration_seconds": duration,
+                                    "audio_path": measured.get("audio_path")}
+        for priority in planner_brief.get("segment_priorities", []):
+            if isinstance(priority, dict) and priority.get("segment_id") in measurements:
+                duration = measurements[priority["segment_id"]]["duration_seconds"]
+                priority.update(estimated_seconds=math.ceil(duration), duration_seconds=duration)
+    return {
+        "shots":storyboard_payload.get('shots',[]),
+        "storyboard_outline": [item for item in storyboard_outline if isinstance(item, dict)],
+        "planner_brief": planner_brief,
+        "handoff_notes": handoff_notes,
+        "storyboard_master": storyboard_master,
+    }
 
 
 def read_project_output(plan: ProjectPlan, name: str) -> dict:

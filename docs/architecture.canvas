@@ -33,7 +33,7 @@
       "x": -360,
       "y": -420,
       "width": 960,
-      "height": 1500,
+      "height": 2310,
       "label": "编排核心"
     },
     {
@@ -138,17 +138,17 @@
       "x": 160,
       "y": -340,
       "width": 340,
-      "height": 330,
-      "text": "# workflow / executor / stages\n\nworkflow：manifest唯一解析与计划构建\ningest：提取缓存 / 公式术语 / 分块与原文窗口\nfacts预检：source_chunks + research_merge_count\nCLI/API/两个终端共用ProjectPlan\nstages/summarize：扫描 / 归并 / Humanizer补读返修\nexecutor.run_script_stage：讲稿与独立双审\nstages/audio：口播双审 → 整稿录音 → 实测分析\nPlanRunner：组合唯一实现，保留旧模式与返回\nstages/storyboard：主镜头/HTML规划与验证\ncontrol：保存分镜、同步路由、按差异失效\ncall_role显式传入，分镜不反向导入总控\n调用内字典交接，不新增持久状态\n原文分块 / 同层归并：有界并发、原序汇总\n先保存完整WAV，再分析与完整试听\nASR/全轨响度重叠；局部响度有界并发\n独立镜头与样片 → 每批默认3镜并发\n图片审核包并发 → 最终审核 → 人工观看 → 交付",
+      "height": 540,
+      "text": "# workflow / executor / stages\n\nworkflow：manifest唯一解析与计划构建\ningest：提取缓存 / 公式术语 / 分块与原文窗口\nfacts预检：source_chunks + research_merge_count\nCLI/API/两个终端共用ProjectPlan\nstages/summarize：扫描 / 归并 / Humanizer补读返修\nexecutor.run_script_stage：讲稿与独立双审\nstages/audio：口播双审 → 整稿录音 → 实测分析\nPlanRunner：组合唯一实现，保留旧模式与返回\nstages/storyboard：主镜头/HTML规划与验证\ncontrol：保存分镜、同步路由、按差异失效\nstages/dispatch：锁定方案 / 路由跳过 / 并发媒体\n按任务顺序保存成功与失败证据，再报告失败\n局部返工保留其他任务与物理镜头\ncall_role显式传入，业务不反向取得总控helper\n调用内字典交接，不新增持久状态\n原文分块 / 同层归并：有界并发、原序汇总\n先保存完整WAV，再分析与完整试听\nASR/全轨响度重叠；局部响度有界并发\n独立镜头与样片 → 每批默认3镜并发\n图片审核包并发 → 最终审核 → 人工观看 → 交付",
       "color": "4"
     },
     {
       "id": "node-context",
       "type": "text",
       "x": 160,
-      "y": 50,
+      "y": 260,
       "width": 340,
-      "height": 230,
+      "height": 400,
       "text": "# context_assembly.py + prompt_system.py\n\n- RECIPE_SKILLS按具体任务加载完整操作说明\n- 主分镜audio-visual-plan与实际图片visual-unit-review均接入\n- 相关skill绑定请求/逐镜缓存；音轨复用核对口播instruction_sha256\n- 口播转换/审核加载声音skill与专用提示词\n- skill规则进入现有版本指纹，不新增模型任务\n- 稳定规则在前，动态反馈在后\n- 原文按哈希缓存、分块覆盖\n- 数学复核按偏移取相关窗口\n- build_worker_context裁剪目标段落/公式/实测镜头时间窗\n- 实际图片按容量合并审核\n- 长短期上下文分离\n- source-findings按覆盖/配方身份恢复未审候选；汇总按实际输入容量合并",
       "color": "5"
     },
@@ -156,20 +156,20 @@
       "id": "node-taskboard",
       "type": "text",
       "x": 160,
-      "y": 310,
+      "y": 720,
       "width": 340,
-      "height": 190,
-      "text": "# task_board.py + review_workflow.py\n\ncomplete_task：核对输出并保存任务结果\n任务结果为 Graph 的兼容视图\n人工批准绑定明确版本与范围\n手工状态不能越过 Graph\n禁止跳过独立审核",
+      "height": 300,
+      "text": "# task_board.py + review_workflow.py\n\ncomplete_task：核对输出并保存任务结果\ncomplete_skipped_task：规划跳过路线的无媒体投影\n保留依赖、角色与 Graph 命令检查\n任务结果为 Graph 的兼容视图\n人工批准绑定明确版本与范围\n手工状态不能越过 Graph\n禁止跳过独立审核",
       "color": "3"
     },
     {
       "id": "node-runtime-store",
       "type": "text",
       "x": 160,
-      "y": 570,
+      "y": 1080,
       "width": 340,
-      "height": 250,
-      "text": "# runtime_store.py + artifact_store.py\n\nartifact_store：角色所有权 / 项目产物 / 原子JSON\nruntime_store：会话事件、进度日志、长短期上下文\n并发上下文包/trace独立文件；指针/事件/汇总写锁\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results\n音频冻结新增audio及三个共享模块指纹\n旧工作失配须预检，原未知发送仍阻断",
+      "height": 430,
+      "text": "# runtime_store.py + artifact_store.py\n\nartifact_store：角色所有权 / 项目产物 / 原子JSON\n共享研究与规划视图：实测时长 / 独立镜头完整性\nreview_evidence读取研究不再导入executor\nruntime_store：会话事件、进度日志、长短期上下文\n并发上下文包/trace独立文件；指针/事件/汇总写锁\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results\n新派发绑定dispatch与两个共享owner，旧绑定保留\n原清单仍匹配的旧槽位可解析；新预检另建槽位\n媒体命中后仍核对SHA与QA，未知发送仍阻断",
       "color": "1"
     },
     {
@@ -234,7 +234,7 @@
       "id": "node-production-quality",
       "type": "text",
       "x": -300,
-      "y": 800,
+      "y": 1570,
       "width": 800,
       "height": 240,
       "color": "3",
