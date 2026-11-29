@@ -103,6 +103,31 @@ def request(send,payload=None):
                            endpoint='https://channel.test/v1/chat/completions',send=send)
 
 
+@pytest.mark.parametrize('relative', ['stages/review.py', 'review_evidence.py'])
+def test_frozen_final_work_rejects_review_implementation_drift_before_request(plan, monkeypatch, relative):
+    from manimind import production_control as control
+    from manimind.execution_control import PROFILES
+    from manimind.production_graph import snapshot
+
+    implementation = Path(control.__file__).resolve().parent / relative
+    bindings = control._work_bindings(plan, 'final')
+    assert str(implementation) in bindings
+    work = {'work_id': 'frozen-review-implementation', 'bindings': bindings,
+            'allowed': [{'stage': 'review', 'task_id': 'review.outputs', 'profile': 'text_audit',
+                         'targets': [''], 'resources': dict(PROFILES['text_audit'])}]}
+    freeze_control(plan, {'active_work': work})
+    checkpoint = snapshot(plan).config
+    ledger = Path(plan.runtime_layout.project_context_dir) / 'request-ledger.sqlite3'
+    assert not ledger.exists()
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: read(path) + (b'changed review implementation' if path == implementation else b''))
+    with pytest.raises(RequestBlocked, match='work_inputs_changed:'):
+        with request_task(plan, 'changed-review', task_id='review.outputs', stage='review', profile='text_audit',
+                          target='', recipe='review-draft', dependencies={'same': 'current evidence'}):
+            pytest.fail('changed review implementation must stop before sending')
+    assert not ledger.exists() and snapshot(plan).config == checkpoint
+
+
 def test_frozen_storyboard_work_rejects_changed_builder_before_generation(plan, monkeypatch):
     from manimind import production_control as control
     from manimind.execution_control import PROFILES
