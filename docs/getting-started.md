@@ -119,8 +119,16 @@ The launcher reads `.env`, which overrides matching exported values; keep any
 values in that file consistent. `-CheckOnly` checks local files and dependencies
 without inference or model API calls. After it passes, run the same command
 without `-CheckOnly` to open production. The launcher selects VibeVoice and
-configures an independent Whisper ASR command. Setup and file checks do not
-validate a completed recording. See [本地声音路径](制作质量流程.md#本地长稿声音路径2026-11-27).
+configures an independent Whisper ASR command. Narration supports Chinese,
+English and mixed text: ordinary prose and English names are preserved, while
+mathematical notation is converted to English readings and independently
+reviewed before synthesis. Whisper automatically detects language for each
+recognition segment; the original written script remains the subtitle source.
+Changes to reading instructions invalidate the corresponding cached reading
+receipt through the existing policy fingerprints; historical WAV files are
+preserved and reuse is checked by the production workflow.
+
+Setup and file checks do not validate a completed recording. See [本地声音路径](制作质量流程.md#本地长稿声音路径2026-11-27).
 
 ### Other narration backends
 
