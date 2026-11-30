@@ -142,17 +142,22 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
     started, last = time.monotonic(), time.monotonic()
     messages, lines = queue.Queue(maxsize=2048), deque(maxlen=16000)
     flags = subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
-    handle = None
+    handle, input_handle = None, None
     if log_path:
         Path(log_path).parent.mkdir(parents=True,exist_ok=True)
         handle = Path(log_path).open('a',encoding='utf-8')
     try:
+        if stdin_path is not None:
+            input_handle = Path(stdin_path).open('rb')
         child = subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+            stdin=input_handle, cwd=cwd,
             text=True,encoding='utf-8',errors='replace',env=env,creationflags=flags,
             start_new_session=os.name!='nt')
     except BaseException:
         if handle:handle.close()
         raise
+    finally:
+        if input_handle:input_handle.close()
     def collect():
         try:
             for line in child.stdout:
