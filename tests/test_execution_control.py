@@ -158,6 +158,27 @@ def test_logged_process_owns_descendants_when_parent_exits_immediately(tmp_path,
                 pass
 
 
+def test_logged_process_cancellation_releases_full_output_collector(tmp_path):
+    import sys
+    import time
+    from manimind.execution_control import run_logged_process
+
+    stop = tmp_path/'stop'
+    before = set(threading.enumerate())
+    def consume(line):
+        if line and not stop.exists():
+            time.sleep(.2)  # Let the real producer fill the bounded output queue.
+            stop.touch()
+    with pytest.raises(RequestBlocked, match='execution_stop_requested'):
+        run_logged_process([sys.executable, '-u', '-c',
+            'import time; [print("line"*40) for _ in range(10000)]; time.sleep(10)'],
+            stop_path=stop, on_output=consume)
+    added = set(threading.enumerate()) - before
+    for thread in added:
+        thread.join(timeout=1)
+    assert not any(thread.is_alive() for thread in added)
+
+
 @pytest.mark.parametrize('workers', [1, 2, 3])
 def test_bounded_map_overlaps_work_but_keeps_order_and_limit(workers):
     import time
