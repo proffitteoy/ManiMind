@@ -520,6 +520,17 @@ def test_render_environment_ignores_qa_rules_but_tracks_fonts_and_fps(tmp_path, 
     assert _render_environment_key('html')!=original
 
 
+def test_partial_manim_clip_cannot_stand_in_for_the_completed_scene(tmp_path):
+    from manimind.worker_adapters import _locate_rendered_video
+    partial=tmp_path/'partial_movie_files'/'unfinished.mp4'
+    partial.parent.mkdir()
+    partial.write_bytes(b'partial clip')
+    assert _locate_rendered_video(tmp_path,'ExpectedScene') is None
+    final=tmp_path/'ExpectedScene.mp4'
+    final.write_bytes(b'completed scene')
+    assert _locate_rendered_video(tmp_path,'ExpectedScene') == final
+
+
 def test_outer_worker_cache_rechecks_changed_qa_and_renderer_settings(tmp_path, monkeypatch):
     from production_fixtures import visual_report
     monkeypatch.setenv('MANIMIND_MANIM_BACKEND','manimce')

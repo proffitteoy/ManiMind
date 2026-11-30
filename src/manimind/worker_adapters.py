@@ -207,13 +207,6 @@ def _locate_rendered_video(media_dir: Path, scene_class: str) -> Path | None:
     )
     if exact_matches:
         return exact_matches[0]
-    any_matches = sorted(
-        media_dir.rglob("*.mp4"),
-        key=lambda item: item.stat().st_mtime,
-        reverse=True,
-    )
-    if any_matches:
-        return any_matches[0]
     return None
 
 
@@ -1157,6 +1150,7 @@ def render_html_to_video(html_dir: Path, output_path: Path, *, fps: int = 30, sa
     with slot as threads:
         env = render_environment(threads)
         if task_id:env['MANIMIND_RENDER_TASK_ID'] = task_id
+        output_path.with_suffix('.render.json').unlink(missing_ok=True)
         result = run_logged_process(cmd,env=env,log_path=output_path.with_suffix('.process.log'),
             progress_label='关键帧预检' if sample_fractions else 'HTML 渲染',progress_task=task_id,
             timeout=int(os.environ.get('MANIMIND_HTML_RENDER_TIMEOUT','1200')))
@@ -1165,10 +1159,16 @@ def render_html_to_video(html_dir: Path, output_path: Path, *, fps: int = 30, sa
         if scheduler:scheduler.observe(result,kind='preflight' if sample_fractions else 'html',frames=frames)
     if result.returncode != 0:
         from .execution_control import redact_log
-        raise WorkerExecutionError(
+        error = WorkerExecutionError(
             f"html_render_failed: exit={result.returncode}\n"
-            +redact_log('stdout:\n'+(result.stdout or '')+'\nstderr:\n'+(result.stderr or ''))
+            +'stdout:\n'+redact_log(result.stdout or '')[-500:]+'\nstderr:\n'+redact_log(result.stderr or '')[-1500:]
         )
+        browser = json.loads(report.read_text(encoding='utf-8')) if report.is_file() else {}
+        error.quality_diagnostic = {'stage':browser.get('failed_stage','browser_load'),
+            'render_report':str(report.resolve()), 'log_path':str(output_path.with_suffix('.process.log').resolve()),
+            'issues':browser.get('errors',[]), 'chart_area_fraction':browser.get('chart_area_fraction'),
+            'minimum_chart_area_fraction':min_chart_area}
+        raise error
     if not output_path.exists():
         raise WorkerExecutionError("html_render_no_output")
     return output_path
