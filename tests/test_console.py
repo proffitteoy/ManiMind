@@ -17,7 +17,7 @@ from test_narrative_first import narrative_plan
 
 
 def test_panel_requires_a_route_and_approves_the_selected_one(narrative_plan, tmp_path, monkeypatch):
-    from textual.widgets import Select
+    from textual.widgets import Button, Select
     from manimind.production_control import advance, load_control
     from manimind.context_assembly import approved_narrative
     plan, _, _ = narrative_plan
@@ -31,6 +31,8 @@ def test_panel_requires_a_route_and_approves_the_selected_one(narrative_plan, tm
     async def exercise():
         async with app.run_test(size=(160,70)) as pilot:
             await pilot.pause()
+            # The test validates approval, not the button's cosmetic click debounce.
+            app.query_one('#continue',Button).active_effect_duration=0
             chooser = app.query_one('#narrative-route', Select)
             assert chooser.display and chooser.value is Select.NULL
             await pilot.click('#continue'); await pilot.pause()

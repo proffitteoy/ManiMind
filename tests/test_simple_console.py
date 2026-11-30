@@ -19,7 +19,7 @@ def test_progress_view_distinguishes_queue_model_wait_and_real_frame_counts():
     assert '12/30帧' in content and '等待模型' in content and '4624' in content
     assert '%' not in content and '62810' not in content
     lines='\n'.join(display.lines())
-    assert '运行 1/3' in lines and '排队 2' in lines and '等模型' in lines
+    assert '运行 1/3' in lines and '排队 2' in lines and '等待模型' in lines
     assert '\x1b[' not in content
     emit(kind='message',task='diagnostic',label='错误说明',detail='first\n\x1b[31msecond\x1b[0m')
     assert output.getvalue().endswith('错误说明 · first second\n')
@@ -29,6 +29,120 @@ from test_production_control import write
 from manimind import simple_console as ui
 from manimind.production_control import advance, load_control, state_path
 from manimind.runtime_store import _write_json
+
+
+def test_live_panel_keeps_part_shot_and_real_progress_through_model_and_tool_events(monkeypatch):
+    import io
+    from rich.console import Console
+    monkeypatch.setenv('TERM','xterm-256color')
+    output=io.StringIO()
+    console=Console(file=output,force_terminal=True,legacy_windows=False,width=150,height=30,record=True)
+    display=ui.ProgressDisplay('画面批量制作',part='batch',console=console,project='语音拓扑')
+    def emit(**row):display.update('[manimind-progress] '+json.dumps(row,ensure_ascii=False))
+    emit(kind='task',task='render.shot-05.html',label='等待镜头制作',state='queued',part='batch',
+        shot_id='shot-05',shot_title='从局部结构到尺度变化',shot_index=5,shot_total=18)
+    emit(kind='task',task='render.shot-05.html',label='模型请求',state='waiting_model')
+    emit(kind='task',task='render.shot-05.html',label='HTML 渲染',state='progress',completed=72,total=240,unit='帧')
+    emit(kind='task',task='render.shot-06.manim',label='模型请求',state='waiting_model',part='batch',
+        shot_id='shot-06',shot_title='边界与连通分量',shot_index=6,shot_total=18)
+    console.print(display.renderable())
+    snapshot=console.export_text()
+    assert 'PART 06 / 09' in snapshot and '分镜 05/18' in snapshot and 'shot-05' in snapshot
+    assert '72/240帧 30%' in snapshot and '等待模型' in snapshot and '全片 18 镜' in snapshot
+    assert len(display.tasks)==2 and len(display.progress.tasks)==2
+    display.start()
+    display.update('a raw loader line that belongs only in the diagnostic log\n')
+    display.close()
+    assert '\x1b[?1049h' in output.getvalue() and '\x1b[?1049l' in output.getvalue()
+    assert 'a raw loader line' not in output.getvalue()
+
+
+def test_preflight_percent_does_not_leak_into_next_render_and_unknown_tts_has_no_percent(monkeypatch):
+    import io
+    from rich.console import Console
+    monkeypatch.setenv('TERM','xterm-256color')
+    console=Console(file=io.StringIO(),force_terminal=True,legacy_windows=False,width=140,record=True)
+    display=ui.ProgressDisplay('画面批量制作',part='batch',console=console)
+    def emit(**row):display.update('[manimind-progress] '+json.dumps(row,ensure_ascii=False))
+    emit(kind='task',task='render.s1.html',label='关键帧预检',state='progress',completed=4,total=4,unit='帧')
+    emit(kind='task',task='render.s1.html',label='完整渲染',state='started')
+    console.print(display.renderable())
+    assert '100%' not in console.export_text()
+    emit(kind='phase',task='phase',label='配音与实测对齐',state='started',action='audio')
+    emit(kind='task',task='audio.synthesis',label='整稿配音',state='progress',tokens=4624,
+        detail='已生成 4624 令牌，继续连续生成')
+    console.print(display.renderable())
+    snapshot=console.export_text()
+    assert '4624 令牌' in snapshot and '%' not in snapshot and '余00:' not in snapshot
+
+
+def test_redirected_frame_progress_is_throttled_and_still_identifies_the_shot():
+    import io
+    output=io.StringIO()
+    display=ui.ProgressDisplay('画面批量制作',part='batch',stream=output)
+    for frame in range(200):
+        display.update('[manimind-progress] '+json.dumps({'kind':'task','task':'render.shot-03.html',
+            'label':'HTML 渲染','state':'progress','completed':frame,'total':200,'unit':'帧',
+            'shot_id':'shot-03','shot_title':'对象与关系','shot_index':3,'shot_total':12}))
+    assert len(output.getvalue().splitlines())<8
+    assert 'Part 6/9' in output.getvalue() and '分镜 03/12' in output.getvalue()
+    assert '\x1b[' not in output.getvalue()
+
+
+def test_incomplete_or_malformed_progress_cannot_stop_the_production_view(monkeypatch):
+    import io
+    from rich.console import Console
+    monkeypatch.setenv('TERM','xterm-256color')
+    console=Console(file=io.StringIO(),width=120,record=True)
+    display=ui.ProgressDisplay('画面批量制作',part='batch',console=console)
+    for event in ('not json',json.dumps({'kind':'task','task':'render.s1.html','label':'渲染',
+            'state':{},'shot_index':[],'shot_total':None,'completed':'not a number','total':float('inf'),
+            'job_done':'yes'}),json.dumps({'kind':'phase','task':'phase','label':'bad','action':[]})):
+        display.update('[manimind-progress] '+event)
+    console.print(display.renderable())
+    assert '100%' not in console.export_text()
+
+
+@pytest.mark.parametrize('width',[60,90,150])
+def test_panel_right_border_stays_on_one_terminal_column_with_cjk_and_resize(monkeypatch,width):
+    import io
+    from rich.console import Console
+    from rich.segment import Segment
+    monkeypatch.setenv('TERM','xterm-256color')
+    console=Console(file=io.StringIO(),width=150,height=28,force_terminal=True,legacy_windows=False)
+    display=ui.ProgressDisplay('画面批量制作',console=console,part='batch',project='中英文 Voice 混排')
+    display.update('[manimind-progress] '+json.dumps({'kind':'task','task':'render.shot-05.html',
+        'label':'HTML 渲染','state':'progress','shot_id':'shot-05','shot_title':'局部结构与 English 标签',
+        'shot_index':5,'shot_total':18,'completed':72,'total':240,'unit':'帧'},ensure_ascii=False))
+    console.width=width
+    lines=console.render_lines(display.renderable(),console.options,pad=False)
+    bordered=[line for line in lines if ''.join(segment.text for segment in line).startswith(('│','╭','╰'))]
+    assert len(bordered)>5
+    assert all(Segment.get_line_length(line)==width for line in bordered)
+    assert all(''.join(segment.text for segment in line).rstrip().endswith(('│','╮','╯')) for line in bordered)
+
+
+def test_error_panel_exposes_measurements_context_and_recovery_without_credentials(monkeypatch):
+    import io
+    from rich.console import Console
+    from manimind.failure import failure_summary
+    secret='live-terminal-fixture-secret'
+    monkeypatch.setenv('MANIMIND_WORKER_API_KEY',secret)
+    error=RuntimeError('visual_quality_failed:'+secret)
+    error.failure_context={'part':'batch','shot_id':'shot-05','shot_title':'尺度变化','shot_index':5,'shot_total':18}
+    error.quality_diagnostic={'report_path':'F:/diagnostic/shot-05.json','issues':[{
+        'time_seconds':1.25,'reason':'too_much_screen_text','excess_units':34,
+        'metrics':[{'metric':'text_units','actual':104,'threshold':70,'comparison':'<='}],
+        'ocr_lines':[{'text':'需要精简的具体段落','units':104}]}]}
+    wrapper=RuntimeError('render_failed:render.shot-05.html')
+    wrapper.__cause__=error
+    console=Console(file=io.StringIO(),width=120,record=True)
+    console.print(ui.failure_panel(failure_summary(wrapper),title='Part 6/9 · 画面制作',
+                                  diagnostics=['F:/diagnostic/console.log']))
+    snapshot=console.export_text()
+    assert all(value in snapshot for value in ('分镜 05/18','shot-05','1.25 秒','104','<= 70',
+        '需要精简的具体段落','F:/diagnostic/shot-05.json','F:/diagnostic/console.log','下一步'))
+    assert secret not in snapshot
 
 
 def mount(plan, tmp_path, monkeypatch):

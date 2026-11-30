@@ -31,7 +31,9 @@ See the [example manifest](configs/pipeline.example.json) and [workflow details]
 Narration includes an independently reviewed sentence and pause plan before one
 continuous take. Environment calibration selects speech settings; rendering and
 model work have separate resource limits, and captions share the rendering pool.
-The terminal shows actual queued tasks, model waits and frame progress.
+A Rich live terminal keeps one fixed screen with part numbers, shot IDs and titles,
+model waits, repair attempts and measured frame progress. Failures show their
+location, observed limits, recovery instructions and diagnostic paths.
 See the [configuration and measured scope](docs/运行性能优化-2026-11-29.md).
 
 ## What it gives you

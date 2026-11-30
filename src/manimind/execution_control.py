@@ -201,8 +201,11 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
                     import re
                     match = re.search(r'(\d+)\s*/\s*(\d+)', safe)
                     if match and ('Animation ' in safe or 'frame ' in safe):
+                        animation=re.search(r'Animation\s+(\d+)',safe)
                         progress_event('task', progress_task, progress_label or '渲染',
-                            detail=safe.strip()[:180])
+                            step='manim.animation.'+animation.group(1) if animation else 'render.frames',
+                            completed=int(match.group(1)),total=int(match.group(2)),unit='帧',
+                            detail=('动画 '+str(int(animation.group(1))+1)+' · ' if animation else '')+safe.strip()[:180])
                 if not handled and safe.startswith('[manimind-progress] '):
                     if os.environ.get('MANIMIND_PROGRESS_EVENTS')=='1':
                         print(safe.rstrip(),flush=True)
