@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import time
+import uuid
 from typing import Any
 
 from .context_assembly import build_worker_context
@@ -46,6 +47,48 @@ def _worker_task_payload(task: ExecutionTask) -> dict[str, Any]:
     # work identity when reopening the same checkpoint after a tool completes.
     return {key: value for key, value in task.to_dict().items()
             if key not in {'status', 'blocked_reason', 'blocked_at', 'last_progress', 'last_progress_at'}}
+
+
+def _render_environment_key(backend, *, quality=None, executable=None):
+    """Partition reusable renderer data independently of OCR and QA rules."""
+    from .bootstrap import repo_root
+    from .execution_control import digest
+    root = repo_root()
+    skill = root/'resources/skills/html-animation'
+    files = [p for p in (skill/'fonts').rglob('*') if p.is_file()]
+    canvas = json.loads((root/'configs/visual-style.json').read_text(encoding='utf-8'))['canvas']
+    if backend in {'html', 'svg'}:
+        files += [root/'scripts/html_to_video.js', skill/'assets/template.html', skill/'export-bridge.js',
+                  root/'package-lock.json']
+    else:
+        files += [Path(os.environ.get('MANIMIND_MANIMGL_CONFIG', str(root/'manimgl.yml'))), root/'manim.cfg']
+        if executable:
+            site = Path(executable).resolve().parent.parent/'Lib/site-packages'
+            files += [*site.glob('manim*.dist-info/METADATA'), *site.glob('manimpango*.dist-info/METADATA')]
+    tools = [executable] if executable else [
+        os.environ.get('MANIMIND_CHROME_PATH', 'C:/Program Files/Google/Chrome/Application/chrome.exe'),
+        _find_tool('node', 'MANIMIND_NODE_PATH')]
+    tools += [_find_tool('ffmpeg', 'MANIMIND_FFMPEG_PATH') or 'D:/ffmpeg/bin/ffmpeg.exe']
+    identities = {}
+    for tool in tools:
+        if tool:
+            path = Path(tool).resolve()
+            identities[str(path)] = [path.stat().st_size, path.stat().st_mtime_ns] if path.is_file() else None
+    return digest({'backend': backend, 'quality': quality,
+        'canvas': canvas,
+        'adapter': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        'files': {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()},
+        'tools': identities, 'fps': os.environ.get('MANIMIND_RENDER_FPS', '30') if backend in {'html','svg'} else None,
+        'chrome_gpu': os.environ.get('MANIMIND_CHROME_GPU')})
+
+
+def _manim_executable(backend):
+    if backend != 'manimgl':
+        return _find_tool('manim','MANIMIND_MANIM_PATH')
+    from .bootstrap import repo_root
+    local = repo_root()/'manimgl_env'/('Scripts/manimgl.exe' if os.name=='nt' else 'bin/manimgl')
+    return (os.environ.get('MANIMIND_MANIMGL_PATH','').strip() or
+            (str(local) if local.is_file() else _find_tool('manimgl','MANIMIND_MANIMGL_PATH')))
 
 
 def _find_tool(primary_name: str, env_var: str) -> str | None:
@@ -164,13 +207,6 @@ def _locate_rendered_video(media_dir: Path, scene_class: str) -> Path | None:
     )
     if exact_matches:
         return exact_matches[0]
-    any_matches = sorted(
-        media_dir.rglob("*.mp4"),
-        key=lambda item: item.stat().st_mtime,
-        reverse=True,
-    )
-    if any_matches:
-        return any_matches[0]
     return None
 
 
@@ -308,12 +344,20 @@ def _controlled_worker(function):
                 'formulas': shared.get('formula_catalog'), 'revision': [load_control(plan).get('revisions',{}).get(segment.id,0),load_control(plan).get('revisions',{}).get(target,0)],
                 'timing': timing.get('segments', {}).get(segment.id),
                 'rules': hashlib.sha256((Path(__file__).resolve().parents[2] / 'configs/visual-style.json').read_bytes()).hexdigest()}
+        from .visual_quality import _quality_environment_key
+        adapter = args[0] if args else None
+        backend = getattr(adapter, 'backend', task.owner_role.removesuffix('_worker'))
+        renderer_key = _render_environment_key(backend, quality=getattr(adapter,'quality',None),
+            executable=_manim_executable(backend) if backend in {'manimce','manimgl','manim'} else None)
+        quality_key = _quality_environment_key()
+        local['_render_environment_key'] = renderer_key
         if (plan.production_context or {}).get('stream_candidate'):
             from .streaming_audio import require_candidate
             deps['stream_candidate'] = require_candidate(plan)
         with request_task(plan, kwargs['session_id'], task_id=task.id, stage='dispatch',
                           profile=task.owner_role.removesuffix('_worker'), target=target,
                           dependencies=deps, recipe='render'):
+            current_task().update(render_environment_key=renderer_key, quality_environment_key=quality_key)
             from .artifact_store import write_json as _write_json
             from .runtime_store import _append_jsonl
             from .production_assets import visual_bindings
@@ -333,7 +377,7 @@ def _controlled_worker(function):
                     _write_json(frozen, {'source': previous_source.read_text(encoding='utf-8-sig')[:24000]
                                         if previous_source.is_file() else None})
                 local['_previous_source'] = json.loads(frozen.read_text(encoding='utf-8'))['source']
-            dependency=digest({'inputs':deps,'rules':visual_bindings(),
+            dependency=digest({'inputs':deps,'rules':visual_bindings(),'renderer':renderer_key,'qa':quality_key,
                 'adapter':hashlib.sha256(Path(__file__).with_name('worker_adapters.py').read_bytes()).hexdigest()})
             cache=root/'tool-results'/task.id/(dependency+'.json')
             if cache.is_file():
@@ -344,8 +388,12 @@ def _controlled_worker(function):
                                             'metadata':record['metadata']}])
                     _append_jsonl(Path(plan.runtime_layout.session_context_root)/kwargs['session_id']/'reuse-events.jsonl',
                                   {'kind':'tool_result','task_id':task.id,'dependency':dependency,'at':now()})
-                    return WorkerRunResult(task.owner_role,segment.id,record['summary'],record['artifact_files'],
-                                           {**record['metadata'],'tool_cache_hit':True})
+                    metadata = {**record['metadata'], 'tool_cache_hit': True}
+                    if isinstance(metadata.get('llm_generation'), dict):
+                        generation = metadata['llm_generation']
+                        metadata['llm_generation'] = {**generation, 'request': {
+                            **generation.get('request', {}), 'cache_hit': True, 'new_sends': 0}}
+                    return WorkerRunResult(task.owner_role,segment.id,record['summary'],record['artifact_files'],metadata)
             result=function(*args, **kwargs)
             require_media_quality([{'segment_id':segment.id,'artifact_files':result.artifact_files,'metadata':result.metadata}])
             _write_json(cache,{'summary':result.summary,'artifact_files':result.artifact_files,'metadata':result.metadata,
@@ -412,12 +460,17 @@ class HtmlWorkerAdapter:
         from .execution_control import current_task, digest
         cache_path = out_dir/'shot-cache.json'
         dependency = digest({'request':current_task()['identity'],
+            'renderer':current_task().get('render_environment_key'), 'qa':current_task().get('quality_environment_key'),
             'style_files':{str(p.relative_to(SKILL)):sha(p) for p in sorted(SKILL.rglob('*')) if p.is_file()}})
         if cache_path.exists():
             cached = json.loads(cache_path.read_text(encoding='utf-8'))
             if (cached.get('dependency') == dependency and all(Path(p).is_file() and sha(Path(p))==value
                     for p,value in cached['metadata']['shot_record']['bindings'].items())):
-                return WorkerRunResult(task.owner_role,segment.id,cached['summary'],cached['artifact_files'],cached['metadata'])
+                metadata = dict(cached['metadata'])
+                generation = metadata.get('llm_generation', {})
+                metadata['llm_generation'] = {**generation, 'request': {
+                    **generation.get('request', {}), 'cache_hit': True, 'new_sends': 0}}
+                return WorkerRunResult(task.owner_role,segment.id,cached['summary'],cached['artifact_files'],metadata)
         if shared_context.get('_target_shot') and shared_context['_target_shot'] != shot['shot_id']:
             record = shared_context.get('_existing_shots',{}).get(shot['shot_id'])
             if not record or not all(Path(p).is_file() and sha(Path(p))==value for p,value in record['bindings'].items()):
@@ -470,9 +523,11 @@ class HtmlWorkerAdapter:
         video_path = out_dir / 'scene.mp4'
         slots_path = out_dir / 'slots.json'
         browser_report = video_path.with_suffix('.render.json')
+        render_environment = shared_context.get('_render_environment_key') or _render_environment_key('html')
         checked = {}
         def validate_html(html_text):
             attempt = checked.get('attempts',0)+1
+            checked.clear()
             checked['attempts'] = attempt
             (out_dir/f'attempt-{attempt}.reply.txt').write_text(html_text,encoding='utf-8')
             try:
@@ -481,24 +536,46 @@ class HtmlWorkerAdapter:
                 html_path.write_text(compose_shot(slots,shot),encoding='utf-8')
                 scheduling = ({'scheduler':shared_context['render_scheduler'],'task_id':task.id,
                                'priority':segment.estimated_seconds} if shared_context.get('render_scheduler') else {})
-                preflight = video_path.parent/'preflight'/f'attempt-{attempt:03d}'/'scene.mp4'
-                preflight.parent.mkdir(parents=True,exist_ok=True)
-                render_html_to_video(out_dir,preflight,fps=1,sample_fractions=KEY_FRACTIONS,min_chart_area=.55,**scheduling)
-                preflight_report = json.loads(preflight.with_suffix('.render.json').read_text(encoding='utf-8'))
-                if preflight_report.get('errors') != [] or preflight_report.get('chart_area_fraction',0) < .55:
-                    raise WorkerExecutionError('browser_preflight_failed:'+json.dumps(preflight_report,ensure_ascii=False))
-                inspect_video(preflight,key_times=[float(index) for index in range(len(KEY_FRACTIONS))])
-                render_html_to_video(out_dir,video_path,min_chart_area=.55,**scheduling)
-                quality = inspect_video(video_path,key_times=[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS])
+                render_key = digest([sha(html_path), render_environment])
+                render_cache = out_dir/'render-cache'/render_key
+                frozen_video, frozen_browser = render_cache/'scene.mp4', render_cache/'scene.render.json'
+                receipt = render_cache/'binding.json'
+                saved = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
+                reused = bool(saved.get('bindings') and all(Path(p).is_file() and sha(Path(p))==value
+                    for p,value in saved.get('bindings',{}).items()))
+                checked.update(render_key=render_key, render_reused=reused, render_started=False)
+                if reused:
+                    shutil.copyfile(frozen_video, video_path)
+                    shutil.copyfile(frozen_browser, browser_report)
+                else:
+                    preflight = video_path.parent/'preflight'/f'attempt-{attempt:03d}-{uuid.uuid4().hex[:8]}'/'scene.mp4'
+                    preflight.parent.mkdir(parents=True,exist_ok=True)
+                    render_html_to_video(out_dir,preflight,fps=1,sample_fractions=KEY_FRACTIONS,min_chart_area=.55,**scheduling)
+                    preflight_report = json.loads(preflight.with_suffix('.render.json').read_text(encoding='utf-8'))
+                    if preflight_report.get('errors') != [] or preflight_report.get('chart_area_fraction',0) < .55:
+                        error = WorkerExecutionError('browser_preflight_failed')
+                        error.quality_diagnostic = {'stage':'preflight' if preflight_report.get('chart_area_fraction',0)<.55 else 'browser_load',
+                            'render_report':str(preflight.with_suffix('.render.json')),
+                            'issues':preflight_report.get('errors',[]),'chart_area_fraction':preflight_report.get('chart_area_fraction'),
+                            'minimum_chart_area_fraction':.55}
+                        raise error
+                    inspect_video(preflight,key_times=[float(index) for index in range(len(KEY_FRACTIONS))])
+                    checked['render_started'] = True
+                    render_html_to_video(out_dir,video_path,min_chart_area=.55,**scheduling)
                 browser = json.loads(browser_report.read_text(encoding='utf-8'))
                 if browser.get('errors') != [] or browser.get('chart_area_fraction',0) < .55:
-                    raise WorkerExecutionError('swiss_browser_or_chart_area_failed:'+json.dumps(browser,ensure_ascii=False))
+                    raise WorkerExecutionError('swiss_browser_or_chart_area_failed')
+                if not reused:
+                    from .runtime_store import _write_json
+                    render_cache.mkdir(parents=True,exist_ok=True)
+                    shutil.copyfile(video_path,frozen_video)
+                    shutil.copyfile(browser_report,frozen_browser)
+                    _write_json(receipt, {'render_key':render_key, 'bindings':{str(p):sha(p) for p in (frozen_video,frozen_browser)}})
+                checked.update(render_key=render_key, render_reused=reused)
+                quality = inspect_video(frozen_video,key_times=[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS])
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
                 from .failure import failure_feedback
                 feedback = failure_feedback(exc)
-                report = video_path.with_suffix('.visual-quality.json')
-                if report.is_file():
-                    feedback['actual_frame_checks'] = json.loads(report.read_text(encoding='utf-8')).get('issues',[])
                 (out_dir/f'attempt-{attempt}.failure.json').write_text(json.dumps(feedback,ensure_ascii=False),encoding='utf-8')
                 raise WorkerExecutionError('html_render_or_visual_quality_failed:'+str(exc)) from exc
             checked['quality'] = quality
@@ -818,15 +895,7 @@ class ManimWorkerAdapter:
         shared_context: dict[str, Any],
         prompt_cache: Any | None = None,
     ) -> WorkerRunResult:
-        manim_bin = _find_tool("manim", "MANIMIND_MANIM_PATH")
-        if self.backend == "manimgl":
-            from .bootstrap import repo_root
-
-            local_bin = repo_root() / "manimgl_env" / ("Scripts" if os.name == "nt" else "bin")
-            local_tool = local_bin / ("manimgl.exe" if os.name == "nt" else "manimgl")
-            configured = os.environ.get("MANIMIND_MANIMGL_PATH", "").strip()
-            manim_bin = (configured if configured else str(local_tool) if local_tool.is_file()
-                         else _find_tool("manimgl", "MANIMIND_MANIMGL_PATH"))
+        manim_bin = _manim_executable(self.backend)
         if not manim_bin:
             raise WorkerExecutionError("missing_manim_executable")
 
@@ -834,7 +903,9 @@ class ManimWorkerAdapter:
         seg = _safe_id(segment.id)
         out_dir = Path(plan.runtime_layout.output_dir) / "manim" / seg
         out_dir.mkdir(parents=True, exist_ok=True)
-        media_dir = out_dir / "media" / self.backend
+        environment_key = shared_context.get('_render_environment_key') or _render_environment_key(
+            self.backend, quality=self.quality, executable=manim_bin)
+        media_dir = out_dir / "media" / self.backend / environment_key
         media_dir.mkdir(parents=True, exist_ok=True)
 
         scene_payload = self._scene_payload(
@@ -866,34 +937,67 @@ class ManimWorkerAdapter:
         output_scene, output_log, output_mp4 = out_dir/'scene.py', out_dir/'render.log', out_dir/'scene.mp4'
         def validate_manim(code):
             attempt = checked.get('attempts',0)+1
+            checked.clear()
             checked['attempts'] = attempt
             current_code = _strip_markdown_fences(code)+'\n'
-            attempt_scene = out_dir/f'attempt_{attempt:03d}.py'
-            attempt_log = out_dir/f'attempt_{attempt:03d}.log'
+            attempt_dir = out_dir/'attempts'/f'{attempt:03d}-{uuid.uuid4().hex[:12]}'
+            attempt_dir.mkdir(parents=True,exist_ok=False)
+            attempt_scene = attempt_dir/'scene.py'
+            attempt_log = attempt_dir/'render.log'
             attempt_scene.write_text(current_code,encoding='utf-8')
-            attempt_media = media_dir/f'attempt_{attempt:03d}_{time.time_ns()}'
-            attempt_media.mkdir(parents=True,exist_ok=False)
             render_log = ''
             try:
                 _validate_scene_code(current_code,scene_class,backend=self.backend)
-                success,render_log = _render_scene(manim_bin=manim_bin,scene_file=attempt_scene,
-                    scene_class=scene_class,quality=self.quality,timeout=self.timeout,
-                    media_dir=attempt_media,backend=self.backend,
-                    **({'scheduler':shared_context['render_scheduler'],'task_id':task.id,'priority':segment.estimated_seconds}
-                       if shared_context.get('render_scheduler') else {}))
-                if not success:
-                    raise WorkerExecutionError(_classify_manim_error(render_log)+'\n'+render_log)
-                source_mp4 = _locate_rendered_video(attempt_media,scene_class)
-                if source_mp4 is None:
-                    raise WorkerExecutionError('manim_output_not_found')
-                shutil.copyfile(source_mp4,output_mp4)
-                checked['quality'] = inspect_video(output_mp4)
+                from .agent_harness import _work_lock
+                from .execution_control import digest
+                from .runtime_store import _write_json
+                render_key = digest([current_code, environment_key])
+                cached = media_dir/(render_key+'.json')
+                with _work_lock(out_dir):
+                    saved = json.loads(cached.read_text(encoding='utf-8')) if cached.is_file() else {}
+                    reused = bool(saved.get('bindings') and all(Path(p).is_file() and
+                        hashlib.sha256(Path(p).read_bytes()).hexdigest()==value for p,value in saved['bindings'].items()))
+                    checked.update(render_key=render_key, render_reused=reused, render_started=False)
+                    if reused:
+                        source_mp4 = Path(saved['video_path'])
+                        render_log = Path(saved['log_path']).read_text(encoding='utf-8')
+                    else:
+                        stable_scene = out_dir/'scene.py'
+                        stable_scene.write_text(current_code,encoding='utf-8')
+                        # Remove only final outputs; Manim's partial clips and TeX caches survive.
+                        for previous in media_dir.rglob(scene_class+'.mp4'):
+                            previous.unlink()
+                        checked['render_started'] = True
+                        success,render_log = _render_scene(manim_bin=manim_bin,scene_file=stable_scene,
+                            scene_class=scene_class,quality=self.quality,timeout=self.timeout,
+                            media_dir=media_dir,backend=self.backend,
+                            **({'scheduler':shared_context['render_scheduler'],'task_id':task.id,'priority':segment.estimated_seconds}
+                               if shared_context.get('render_scheduler') else {}))
+                        if not success:
+                            raise WorkerExecutionError(_classify_manim_error(render_log))
+                        source_mp4 = _locate_rendered_video(media_dir,scene_class)
+                        if source_mp4 is None:
+                            raise WorkerExecutionError('manim_output_not_found')
+                    frozen_video = attempt_dir/'scene.mp4'
+                    shutil.copyfile(source_mp4,frozen_video)
+                    attempt_log.write_text(render_log,encoding='utf-8')
+                    if not reused:
+                        _write_json(cached, {'render_key':render_key,'video_path':str(frozen_video.resolve()),
+                            'video_sha256':hashlib.sha256(frozen_video.read_bytes()).hexdigest(),
+                            'log_path':str(attempt_log.resolve()), 'bindings':{str(p.resolve()):hashlib.sha256(p.read_bytes()).hexdigest()
+                                for p in (frozen_video,attempt_scene,attempt_log)}})
+                    shutil.copyfile(frozen_video,output_mp4)
+                checked.update(render_key=render_key, render_reused=reused)
+                checked['quality'] = inspect_video(frozen_video)
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
                 from .failure import failure_feedback
                 feedback = failure_feedback(exc)
-                attempt_log.write_text(render_log+'\n'+feedback['traceback'],encoding='utf-8')
-                raise WorkerExecutionError('manim_render_failed:'+str(attempt_log)+'\n'
-                    +json.dumps(feedback,ensure_ascii=False)) from exc
+                (attempt_dir/'failure.json').write_text(json.dumps(feedback,ensure_ascii=False),encoding='utf-8')
+                attempt_log.write_text(render_log,encoding='utf-8')
+                error = WorkerExecutionError('manim_render_failed:'+str(attempt_log)+':'+str(exc))
+                error.quality_diagnostic = {'stage':'manim_render','report_path':str(attempt_dir/'failure.json'),
+                    'log_path':str(attempt_log),'stderr_tail':render_log[-2000:]}
+                raise error from exc
             attempt_log.write_text(render_log,encoding='utf-8')
             output_scene.write_text(current_code,encoding='utf-8')
             output_log.write_text(render_log,encoding='utf-8')
@@ -1046,6 +1150,7 @@ def render_html_to_video(html_dir: Path, output_path: Path, *, fps: int = 30, sa
     with slot as threads:
         env = render_environment(threads)
         if task_id:env['MANIMIND_RENDER_TASK_ID'] = task_id
+        output_path.with_suffix('.render.json').unlink(missing_ok=True)
         result = run_logged_process(cmd,env=env,log_path=output_path.with_suffix('.process.log'),
             progress_label='关键帧预检' if sample_fractions else 'HTML 渲染',progress_task=task_id,
             timeout=int(os.environ.get('MANIMIND_HTML_RENDER_TIMEOUT','1200')))
@@ -1054,10 +1159,16 @@ def render_html_to_video(html_dir: Path, output_path: Path, *, fps: int = 30, sa
         if scheduler:scheduler.observe(result,kind='preflight' if sample_fractions else 'html',frames=frames)
     if result.returncode != 0:
         from .execution_control import redact_log
-        raise WorkerExecutionError(
+        error = WorkerExecutionError(
             f"html_render_failed: exit={result.returncode}\n"
-            +redact_log('stdout:\n'+(result.stdout or '')+'\nstderr:\n'+(result.stderr or ''))
+            +'stdout:\n'+redact_log(result.stdout or '')[-500:]+'\nstderr:\n'+redact_log(result.stderr or '')[-1500:]
         )
+        browser = json.loads(report.read_text(encoding='utf-8')) if report.is_file() else {}
+        error.quality_diagnostic = {'stage':browser.get('failed_stage','browser_load'),
+            'render_report':str(report.resolve()), 'log_path':str(output_path.with_suffix('.process.log').resolve()),
+            'issues':browser.get('errors',[]), 'chart_area_fraction':browser.get('chart_area_fraction'),
+            'minimum_chart_area_fraction':min_chart_area}
+        raise error
     if not output_path.exists():
         raise WorkerExecutionError("html_render_no_output")
     return output_path

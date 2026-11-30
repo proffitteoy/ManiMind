@@ -44,6 +44,11 @@ independent re-review, while preserving the recording and unaffected media.
 Caption timing can use verified ASR word boundaries without inventing human
 confirmation. See the [incremental fixes and validation scope](docs/完整流程调试与增量修复-2026-11-30.md).
 
+Media workers inline static checks after source edits and return actionable render summaries.
+The successful path can use three tool calls: write, render and submit. Evidence uses IDs and
+bounded cursors; request timing and whole-work usage come from the ledger. Batched QA and
+separate render/QA caches retain independent review. See the [implementation and measured scope](docs/运行性能优化-2026-11-29.md#媒体-worker-工具循环计量与渲染验证2026-11-30).
+
 ## What it gives you
 
 - **A reviewable production process.** Inspect the script, full narration,

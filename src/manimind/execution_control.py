@@ -646,7 +646,19 @@ def request_size(payload: dict) -> dict:
     import re
     encoded=json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False)
     text=re.sub(r'data:image/[^;]+;base64,[A-Za-z0-9+/=]+','<image>',encoded)
-    return {'input_bytes':len(text.encode()),'wire_bytes':len(encoded.encode()),
+    components = {}
+    for message in payload.get('messages', payload.get('input', [])) if isinstance(payload.get('messages', payload.get('input', [])),list) else []:
+        if not isinstance(message,dict):
+            continue
+        for key, value in message.items():
+            if key in {'role','id','tool_call_id','name','type'}:
+                continue
+            category = 'reasoning' if key in {'reasoning_content','encrypted_content'} else (
+                'tool_arguments' if key in {'tool_calls','arguments'} else message.get('role',message.get('type','other')))
+            raw = json.dumps(value,ensure_ascii=False,separators=(',',':'))
+            size = len(re.sub(r'data:image/[^;]+;base64,[A-Za-z0-9+/=]+','<image>',raw).encode())
+            components[category] = components.get(category,0)+size
+    return {'input_bytes':len(text.encode()),'wire_bytes':len(encoded.encode()), 'components':components,
             'images':encoded.count('"type":"input_image"')+encoded.count('"type":"image_url"')}
 
 
@@ -784,6 +796,8 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             attempt_info.update(prepared_request_path=str(prepared_request),
                                 prepared_request_sha256=hashlib.sha256(prepared_request.read_bytes()).hexdigest())
         stamp = now()
+        correlation = {**attempt_info, **{key: scope[key] for key in ('agent_work_id', 'invocation_id') if key in scope}}
+        correlation.update(send_started_at=stamp, request_hash=request_hash)
         # Legacy schema requires an integer; zero means no output reservation.
         # Metadata retains None, and an unbounded monetary reservation is None.
         attempt_id = db.execute('''INSERT INTO attempts(operation_id,request_hash,session_id,status,reservation,
@@ -791,7 +805,14 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
           (operation, request_hash, scope['session_id'], 'sent', reserve, input_bound, limits['output_tokens'] or 0,
            (price or {}).get('currency'), json.dumps(attempt_info), stamp, stamp)).lastrowid
         db.execute('UPDATE operations SET sends=sends+1 WHERE id=?', (operation,))
+        db.execute('UPDATE attempts SET metadata=? WHERE id=?', (json.dumps(correlation), attempt_id))
         db.commit()
+        send_started = time.perf_counter()
+        def record_headers(transport):
+            db.execute('UPDATE attempts SET metadata=?,updated_at=? WHERE id=?',
+                (json.dumps({**transport, **correlation}), now(), attempt_id))
+        previous_writer = scope.get('record_response_headers')
+        scope['record_response_headers'] = record_headers
         try:
             progress_event('task',scope['identity']['task_id'],'模型请求',state='waiting_model',detail='等待 '+route+' 返回')
             response = send()
@@ -801,22 +822,32 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             # an answer. Other failures remain ambiguous across process death.
             rejected = getattr(exc, 'rejected', False)
             status = 'rejected' if rejected else 'unknown'
-            meta = {**attempt_info, 'attempt_id': attempt_id, 'operation_id': operation, 'error_type':type(exc).__name__,
+            meta = {**getattr(exc, 'metadata', {}), **correlation,
+                    'attempt_id': attempt_id, 'operation_id': operation, 'error_type':type(exc).__name__,
                     'error_sha256':digest(str(exc)),
-                    'status': status, 'cache_hit': False, 'sends': count + 1}
+                    'status': status, 'cache_hit': False, 'sends': count + 1, 'new_sends': 1,
+                    'send_finished_at': now(), 'elapsed_seconds': time.perf_counter() - send_started}
             exc.metadata = meta
             db.execute('UPDATE attempts SET status=?,cost=?,metadata=?,updated_at=? WHERE id=?',
                        (status, None, json.dumps(meta), now(), attempt_id))
             _log_attempt(scope, {**meta,'error':str(exc)})
             raise
+        finally:
+            if previous_writer is None:
+                scope.pop('record_response_headers', None)
+            else:
+                scope['record_response_headers'] = previous_writer
         raw_usage = response_usage(response) if response_usage else response.get('usage')
         usage = normalize_usage(raw_usage)
         cost = _cost(usage, price)
-        meta = {**attempt_info, 'attempt_id': attempt_id, 'operation_id': operation, 'cache_hit': False,
+        meta = {**response.get('_transport', {}), **correlation,
+                'attempt_id': attempt_id, 'operation_id': operation, 'cache_hit': False,
                 'sends': count + 1, 'new_sends': 1, 'usage': usage,
+                'send_finished_at': now(), 'elapsed_seconds': time.perf_counter() - send_started,
                 'cost': cost, 'currency': (price or {}).get('currency'),
                 'request_id': response.get('_request_id') or response.get('id'),
                 'model': response.get('model') or model, 'input_bytes': text_bytes,
+                'context_bytes': size['components'], 'wire_bytes': size['wire_bytes'],
                 'image_count': image_count, 'reserved_output': limits['output_tokens']}
         from .runtime_store import _write_json
         cache_root=scope['root'].parent.parent/'cache/request-responses'/digest(str(scope['root'].resolve()))[:16]
@@ -840,6 +871,44 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
         if db.in_transaction:
             db.rollback()
         db.close()
+
+
+def work_request_summary(root: Path, work_id: str, invocation_id: str | None = None) -> dict:
+    """Aggregate actual ledger attempts, never a worker's last model response."""
+    path = root / 'request-ledger.sqlite3'
+    rows = []
+    if path.is_file():
+        with sqlite3.connect(f'{path.resolve().as_uri()}?mode=ro', uri=True) as db:
+            db.row_factory = sqlite3.Row
+            rows = [dict(row) for row in db.execute('SELECT * FROM attempts')]
+    attempts, usage, costs = [], {}, {}
+    unknown_costs, elapsed, missing_timing, unknown_usage, unresolved = 0, 0.0, 0, 0, 0
+    for row in rows:
+        meta = json.loads(row['metadata'] or '{}')
+        if meta.get('agent_work_id') != work_id or (invocation_id and meta.get('invocation_id') != invocation_id):
+            continue
+        attempts.append(row['id'])
+        unresolved += row['status'] in {'sent','unknown'}
+        if row['cost'] is None:
+            unknown_costs += 1
+        else:
+            currency = row['currency'] or 'unpriced'
+            costs[currency] = costs.get(currency, 0) + row['cost']
+        counts = json.loads(row['usage'] or '{}')
+        unknown_usage += not counts or counts.get('valid') is False
+        if counts.get('valid') is not False:
+            for key, value in counts.items():
+                if type(value) is int:
+                    usage[key] = usage.get(key, 0) + value
+        if meta.get('elapsed_seconds') is None:
+            missing_timing += 1
+        else:
+            elapsed += meta['elapsed_seconds']
+    return {'attempt_ids': attempts, 'sends': len(attempts), 'usage': usage,
+            'known_cost': costs, 'unknown_cost_attempts': unknown_costs,
+            'unknown_usage_attempts': unknown_usage, 'unresolved_sends': unresolved,
+            'elapsed_seconds': elapsed, 'missing_timing_attempts': missing_timing}
+
 
 
 def _local_compute_summary(root: Path) -> dict:

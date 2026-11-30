@@ -14,6 +14,7 @@ const path = require('path');
 const http = require('http');
 const fs = require('fs');
 const crypto = require('crypto');
+const { performance } = require('perf_hooks');
 
 const CHROME_PATH = process.env.MANIMIND_CHROME_PATH
   || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -81,7 +82,8 @@ function spawnFfmpeg(opts, totalFrames) {
     opts.output,
   ];
   const proc = spawn(FFMPEG_PATH, ffmpegArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
-  proc.stderr.on('data', () => {});
+  proc.stderrTail = '';
+  proc.stderr.on('data', data => { proc.stderrTail = (proc.stderrTail + data.toString()).slice(-4000); });
   return proc;
 }
 
@@ -116,9 +118,14 @@ async function captureFrames(page, opts, errors) {
   console.error(`Timeline "${timelineInfo.id}": ${duration.toFixed(2)}s, ${totalFrames} frames @ ${opts.fps}fps`);
 
   const ffmpeg = spawnFfmpeg(opts, totalFrames);
+  let pipeError;
+  ffmpeg.stdin.on('error', error => { pipeError = error; });
+  const timing = {seek_seconds: 0, screenshot_seconds: 0, pipe_seconds: 0, encode_finish_seconds: 0};
+  const started = performance.now();
   const completed = new Promise((resolve, reject) => {
     ffmpeg.on('error', reject);
-    ffmpeg.on('close', code => code === 0 ? resolve() : reject(new Error(`ffmpeg exited with code ${code}`)));
+    ffmpeg.on('close', code => code === 0 ? resolve() : reject(Object.assign(
+      new Error(`ffmpeg exited with code ${code}: ${ffmpeg.stderrTail}`), {stage: 'encoding'})));
   });
   // Keep a rejection handler attached while screenshots are still being made.
   completed.catch(() => {});
@@ -127,18 +134,29 @@ async function captureFrames(page, opts, errors) {
   for (let i = 0; i < totalFrames; i++) {
     if (errors.length) throw new Error(`Browser QA failed: ${errors.join('; ')}`);
     const time = frameTimes[i];
+    let tick = performance.now();
     await page.evaluate((t) => {
       const keys = Object.keys(window.__timelines);
       const tl = window.__timelines[keys[0]];
       tl.seek(t, false);
     }, time);
+    timing.seek_seconds += (performance.now() - tick) / 1000;
 
+    tick = performance.now();
     const screenshot = await page.screenshot({ type: 'png', omitBackground: false, optimizeForSpeed: true });
+    timing.screenshot_seconds += (performance.now() - tick) / 1000;
 
+    tick = performance.now();
+    if (pipeError) throw Object.assign(pipeError, {stage: 'encoding'});
     const canWrite = ffmpeg.stdin.write(screenshot);
     if (!canWrite) {
-      await new Promise(resolve => ffmpeg.stdin.once('drain', resolve));
+      await Promise.race([new Promise((resolve, reject) => {
+        const drained = () => { ffmpeg.stdin.off('error', reject); resolve(); };
+        ffmpeg.stdin.once('drain', drained);
+        ffmpeg.stdin.once('error', reject);
+      }), completed.then(() => { throw new Error('ffmpeg closed before all frames were written'); })]);
     }
+    timing.pipe_seconds += (performance.now() - tick) / 1000;
 
     if ((i + 1) % opts.fps === 0) {
       console.error(`  frame ${i + 1}/${totalFrames}`);
@@ -147,7 +165,9 @@ async function captureFrames(page, opts, errors) {
   }
 
   ffmpeg.stdin.end();
+  const finishing = performance.now();
   await completed;
+  timing.encode_finish_seconds = (performance.now() - finishing) / 1000;
   if (errors.length) throw new Error(`Browser QA failed: ${errors.join('; ')}`);
   } catch (error) {
     ffmpeg.stdin.destroy();
@@ -158,6 +178,8 @@ async function captureFrames(page, opts, errors) {
   console.error(`Output: ${opts.output}`);
   progress(opts, totalFrames, totalFrames, 'completed');
   return {total_frames: totalFrames, source_duration_seconds: duration,
+    fps: opts.fps, width: opts.width, height: opts.height,
+    timing: {...timing, total_seconds: (performance.now() - started) / 1000},
     ...(opts.sampleFractions ? {sample_times: frameTimes, scope: 'preflight_stills_only'} : {scope: 'complete_video'})};
 }
 
@@ -177,6 +199,7 @@ async function main() {
   const report = { errors: [], source_sha256: crypto.createHash('sha256').update(
     fs.readFileSync(path.join(opts.htmlDir, 'index.html'))).digest('hex') };
   try {
+    report.stage = 'browser_launch';
     browser = await puppeteer.launch({
       executablePath: CHROME_PATH,
       headless: 'new',
@@ -189,10 +212,12 @@ async function main() {
     });
 
     const page = await browser.newPage();
+    report.browser_version = await browser.version();
     page.on('pageerror', error => report.errors.push(`pageerror: ${error.message}`));
     page.on('console', message => { if (message.type() === 'error') report.errors.push(`console: ${message.text()}`); });
     page.on('requestfailed', request => report.errors.push(`request: ${request.url()}`));
     await page.setViewport({ width: opts.width, height: opts.height });
+    report.stage = 'browser_load';
     await page.goto(url, { waitUntil: 'networkidle0', timeout: 30000 });
 
     // Wait for GSAP to load and timeline to register
@@ -202,6 +227,7 @@ async function main() {
     );
     // Resolve local font faces before capturing; network-idle alone can leave
     // unused faces unloaded and silently substitute a different title font.
+    report.stage = 'fonts';
     report.fonts = await page.evaluate(async () => {
       const local = [...document.fonts];
       await Promise.all(local.map(face => face.load()));
@@ -217,14 +243,19 @@ async function main() {
       const height = Math.max(0, Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top));
       return width*height/(b.width*b.height);
     });
+    report.stage = 'preflight';
+    report.minimum_chart_area_fraction = opts.minChartArea || 0;
     if (report.errors.length || (opts.minChartArea && report.chart_area_fraction < opts.minChartArea)) {
       throw new Error(`Browser preflight failed: chart area ${report.chart_area_fraction}; ${report.errors.join('; ')}`);
     }
+    report.stage = 'frame_export';
     Object.assign(report, await captureFrames(page, opts, report.errors));
+    report.stage = 'complete';
     console.log(JSON.stringify({ success: true, output: opts.output }));
   } catch (err) {
     console.error(`Capture failed: ${err.message}`);
     report.errors.push(err.message);
+    report.failed_stage = err.stage || report.stage;
     console.log(JSON.stringify({ success: false, error: err.message }));
     process.exitCode = 1;
   } finally {

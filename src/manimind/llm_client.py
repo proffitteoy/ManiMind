@@ -356,7 +356,7 @@ def _post_json(
     timeout_seconds: int,
     route_name: str = 'unknown',
 ) -> dict[str, Any]:
-    from .execution_control import current_task,execute_request
+    from .execution_control import current_task,execute_request,now
     scope=current_task()
     if scope is None:
         from .execution_control import RequestBlocked
@@ -373,31 +373,57 @@ def _post_json(
         },
     )
     def send():
+        transport = {'phase': 'connect', 'response_bytes_received': 0}
         try:
             with request.urlopen(req, timeout=timeout_seconds) as resp:
-                content = resp.read().decode("utf-8", errors="replace")
-                request_id = resp.headers.get('x-request-id') or resp.headers.get('request-id')
+                transport.update(phase='response_body', headers_received_at=now(),
+                    request_id=resp.headers.get('x-request-id') or resp.headers.get('request-id'),
+                    http_status=getattr(resp, 'status', None))
+                if scope.get('record_response_headers'):
+                    scope['record_response_headers'](transport)
+                chunks = []
+                if hasattr(resp, 'read1'):
+                    while chunk := resp.read1(65536):
+                        chunks.append(chunk)
+                        transport['response_bytes_received'] += len(chunk)
+                    raw = b''.join(chunks)
+                    if getattr(resp, 'length', 0):
+                        raise http.client.IncompleteRead(b'', resp.length)
+                else:
+                    raw = resp.read()
+                    transport['response_bytes_received'] = len(raw)
+                content = raw.decode('utf-8', errors='replace')
+            transport['phase'] = 'response_json'
             try:
                 parsed = json.loads(content)
             except json.JSONDecodeError as exc:
                 raise LLMRequestError(f"invalid_json_response:{content[:600]}") from exc
             if not isinstance(parsed, dict):
                 raise LLMRequestError("invalid_response_shape")
-            return {**parsed, '_request_id': request_id}
+            transport['phase'] = 'complete'
+            return {**parsed, '_request_id': transport['request_id'], '_transport': transport}
         except error.HTTPError as exc:
+            transport.update(phase='http_rejection', http_status=exc.code,
+                request_id=exc.headers.get('x-request-id') or exc.headers.get('request-id'))
             content = exc.read().decode("utf-8", errors="replace")
             content = content.replace(api_key,'<redacted>') if api_key else content
             raise LLMRequestError(f"http_{exc.code}:{content[:600]}",
                                   rejected=exc.code in {400, 401, 403, 404, 413, 422, 429},
-                                  retryable=exc.code == 429) from exc
+                                  retryable=exc.code == 429, metadata=transport) from exc
         except error.URLError as exc:
-            raise LLMRequestError(f"url_error:{exc.reason}") from exc
+            raise LLMRequestError(f"url_error:{exc.reason}", metadata=transport) from exc
         except (TimeoutError, socket.timeout) as exc:
-            raise LLMRequestError("timeout_error") from exc
+            raise LLMRequestError("timeout_error", metadata=transport) from exc
         except (http.client.RemoteDisconnected, ConnectionResetError) as exc:
-            raise LLMRequestError("connection_reset") from exc
+            raise LLMRequestError("connection_reset", metadata=transport) from exc
         except http.client.IncompleteRead as exc:
-            raise LLMRequestError("incomplete_read") from exc
+            transport['response_bytes_received'] += len(exc.partial)
+            raise LLMRequestError("incomplete_read", metadata=transport) from exc
+        except OSError as exc:
+            raise LLMRequestError(f'transport_error:{type(exc).__name__}', metadata=transport) from exc
+        except BaseException as exc:
+            exc.metadata = {**transport, **getattr(exc, 'metadata', {})}
+            raise
 
     try:
         result=execute_request(payload=payload, route=route_name, endpoint=url, send=send)
