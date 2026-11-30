@@ -16,6 +16,8 @@ recording, and approve the final video. Technical storyboard and rendering check
 advance automatically; independent review remains mandatory. Set
 `MANIMIND_HUMAN_REVIEW=stepwise` for intermediate sample and batch reviews.
 
+Set `MANIMIND_STREAM_AUDIO=1` to overlap local VibeVoice narration with visual production. One continuous generation publishes finite PCM snapshots; measured ASR paragraphs can be planned and rendered while the rest of the take is still running. TTS, ASR and rendering share resource admission. After full-take listening, matching candidates are verified and reused; subtitles and independent final review keep their existing gates. This mode is off by default. See [configuration](.env.example) and [implementation and validation](docs/运行性能优化-2026-11-29.md#整稿配音与画面重叠实施2026-11-30).
+
 **Early-stage software.** Narration supports Chinese, English and mixed text,
 with mathematical notation read in English. Production currently targets local
 Windows workflows. Offline CI runs on Windows and Linux; complete media

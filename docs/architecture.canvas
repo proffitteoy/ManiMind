@@ -279,6 +279,16 @@
       "height": 240,
       "color": "1",
       "text": "# execution_control.py + llm_client.py\n\nrequest_task准入 / ControlledChatModel → 原 HTTP 请求账本\n两协议保留推理续接；工具结果齐全后发送图片\n未知结果阻断；人工对账认领响应或明确处置\n执行决定不可变，账单可独立追加，原费用保留\n回执绑定 AI 轮次、参数与实际图片观察\nLangChain 1.5.2 / core 1.8.5 / Graph 1.2.24 / SQLite 3.1.3\nperformance.py：环境画像/工具级资源准入/独立Agent与渲染名额\nCPU预算+实测子进程树内存；图形和编码共享资源\nperformance-profile.json为可重建提示，performance.jsonl为会话测量\n只调整后续准入，不抢占活跃任务；主线制作与账本状态不变"
+    },
+    {
+      "id": "node-streaming-audio",
+      "type": "text",
+      "x": 1210,
+      "y": 1410,
+      "width": 450,
+      "height": 360,
+      "color": "4",
+      "text": "# streaming_audio.py（可选）\n\nMANIMIND_STREAM_AUDIO=1；一次整稿generate\n实例decoder hook → 有界队列 → 不可变PCM/有限WAV\n单实例窗口ASR → 完整段落实测边界稳定 → 既有planner/worker\nTTS/ASR/实际渲染共享CPU与内存准入；模型等待不占渲染名额\naudio节点协调，退出停止新增候选并回收线程/进程\n候选context在session/audio-stream/take/candidates\n无第二个Graph；请求共用父项目账本/预算/停止信号\n完整WAV保存及整体试听后，storyboard节点核验并采纳\nPCM/正文/来源/ASR/规则/媒体SHA匹配；只补剩余画面\n窗口时间只服务对应候选；完整ASR、字幕保留独立来源\n录音回执恢复take引用；无效候选回原流程，不自动重配音\n最终独立审核、人工观看和正式交付门禁照常执行"
     }
   ],
   "edges": [
@@ -581,6 +591,30 @@
       "toNode": "node-taskboard",
       "toSide": "left",
       "label": "批准与任务投影"
+    },
+    {
+      "id": "edge-audio-stream-workflow",
+      "fromNode": "node-workflow",
+      "fromSide": "bottom",
+      "toNode": "node-streaming-audio",
+      "toSide": "left",
+      "label": "audio协调 / storyboard采纳"
+    },
+    {
+      "id": "edge-audio-stream-session",
+      "fromNode": "node-streaming-audio",
+      "fromSide": "top",
+      "toNode": "node-session-runtime",
+      "toSide": "bottom",
+      "label": "不可变快照 / ASR / 候选引用"
+    },
+    {
+      "id": "edge-audio-stream-ledger",
+      "fromNode": "node-streaming-audio",
+      "fromSide": "left",
+      "toNode": "node-request-control",
+      "toSide": "right",
+      "label": "同一账本与资源池"
     }
   ]
 }
