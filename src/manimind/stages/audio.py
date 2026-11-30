@@ -337,11 +337,16 @@ def synthesize_and_build_timing(
         generation_revision=int(revision[:8],16),
         instructions=(NARRATION_PROFILE['delivery']+'\n'+ '\n'.join(
             item['reason'] for item in active_feedback(plan) if item['checkpoint']=='audio'))[:2000])
+    stream_reference = None
     try:
         with request_task(plan, session_id, task_id='audio.complete_narration', stage='plan',
                 profile='tts', target='audio', dependencies={'text':text,'provider':provider,
                 'synthesis_scope':'complete_narration','revision':revision}):
-            result = Path(build_tts_adapter(provider).synthesize(job))
+            from ..streaming_audio import enabled, run_streamed_take
+            if provider=='vibevoice' and enabled() and (plan.production_context or {}).get('active_work',{}).get('stream_candidates'):
+                result, stream_reference = run_streamed_take(plan,session_id,job,build_tts_adapter(provider),rows)
+            else:
+                result = Path(build_tts_adapter(provider).synthesize(job))
     except Exception as exc:
         prefix = 'remote_tts' if provider in {'remote_speech','elevenlabs'} else provider if provider.endswith('_tts') else 'tts'
         failure = RuntimeError(f'{prefix}_failed:{exc}')
@@ -351,6 +356,7 @@ def synthesize_and_build_timing(
     spoken_path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
     timing = {'generated_at':datetime.now().isoformat(),'tts_provider':provider,
         'synthesis_scope':'complete_narration','complete_audio_path':str(result),
+        **({'stream_recording':stream_reference} if stream_reference else {}),
         'complete_audio_sha256':hashlib.sha256(result.read_bytes()).hexdigest(),
         'spoken_narration_sha256':hashlib.sha256(spoken_path.read_bytes()).hexdigest(),
         'prosody_sha256':hashlib.sha256((Path(plan.runtime_layout.project_context_dir)/'narration-prosody.json').read_bytes()).hexdigest(),

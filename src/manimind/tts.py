@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import io
 import json
@@ -31,6 +31,8 @@ class TTSJob:
     generation_revision: int = 0
     instructions: str = ''
     complete_narration: bool = False
+    # Owned by the running audio node; never serialized as a production version.
+    stream_context: dict | None = field(default=None, repr=False)
 
 
 class TTSAdapter(Protocol):
@@ -283,6 +285,9 @@ class VibeVoiceTTSAdapter:
         from .execution_control import current_task, digest, run_logged_process
         from .runtime_store import _write_json
         started = time.perf_counter()
+        streaming = job.stream_context
+        if streaming and not job.complete_narration:
+            raise ValueError('stream_requires_complete_narration')
         model = Path(os.environ.get('MANIMIND_LOCAL_TTS_MODEL_DIR',''))
         reference = Path(os.environ.get('MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO',''))
         python = os.environ.get('MANIMIND_LOCAL_SPEECH_PYTHON','')
@@ -297,10 +302,14 @@ class VibeVoiceTTSAdapter:
             'reference_sha256':hashlib.sha256(reference.read_bytes()).hexdigest(),
             'versions':json.loads(versions.stdout),'generation_revision':job.generation_revision,
             'device':'cpu','dtype':'float32','generation_limit':'model_context',
-            'cpu_threads':cpu_threads('TTS'), 'interop_threads':1,
-            'text_attention':text_attention(),
+            'cpu_threads':streaming['settings']['tts_threads'] if streaming else cpu_threads('TTS'), 'interop_threads':1,
+            'text_attention':streaming['settings']['text_attention'] if streaming else text_attention(),
             'adapter_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             'worker_sha256':hashlib.sha256(Path(__file__).with_name('local_speech.py').read_bytes()).hexdigest()}
+        if streaming:
+            inputs['stream_capture_sha256'] = hashlib.sha256(Path(__file__).with_name('streaming_audio.py').read_bytes()).hexdigest()
+            env['MANIMIND_TTS_CPU_THREADS'] = str(inputs['cpu_threads'])
+            env['MANIMIND_TTS_ATTENTION'] = inputs['text_attention']
         request_sha = digest(inputs)
         target = Path(job.output_path).resolve().parent/'vibevoice'/f'{request_sha}.wav'
         receipt_path = target.with_suffix('.receipt.json')
@@ -310,6 +319,8 @@ class VibeVoiceTTSAdapter:
                 raise ValueError('local_speech_cache_changed')
             _local_compute_event(job,{'provider':'vibevoice','phase':'cache_hit','request_sha256':request_sha,
                                      'elapsed_seconds':time.perf_counter()-started})
+            if streaming:
+                streaming['reference'] = receipt.get('stream_recording')
             return str(target)
         pending = target.with_suffix('.pending.wav')
         if target.exists() or receipt_path.exists() or pending.exists():
@@ -320,13 +331,31 @@ class VibeVoiceTTSAdapter:
         log = (Path(scope['plan'].runtime_layout.session_context_root)/scope['session_id']/'local-speech.log'
                if scope else target.with_suffix('.log'))
         event = digest([request_sha,os.getpid(),time.time_ns()])
+        stream_reference = None
+        if streaming:
+            from .streaming_audio import sha
+            folder = Path(streaming['folder'])
+            _write_json(folder/'binding.json', {'version':1, 'take_id':folder.name, 'request_sha256':request_sha,
+                'script_sha256':streaming['script_sha256'], 'spoken_sha256':streaming['spoken_sha256'],
+                'settings':streaming['settings'], 'event_id':event,
+                'writer':'continuous TTS', 'lifecycle':'one generation attempt; not an approval'})
+            stream_reference = {'path':str(folder.resolve()), 'binding_sha256':sha(folder/'binding.json')}
+            streaming['reference'] = stream_reference
         _local_compute_event(job,{'provider':'vibevoice','phase':'started','event_id':event,'request_sha256':request_sha})
         try:
-            result = run_logged_process([python,'-u','-m','manimind.local_speech','tts','--model',str(model.resolve()),
+            from contextlib import nullcontext
+            command = [python,'-u','-m','manimind.local_speech','tts','--model',str(model.resolve()),
                 '--reference',str(reference.resolve()),'--text',str(text),'--output',str(pending),
-                '--seed',str(job.generation_revision)],env=env,log_path=log,
-                timeout=int(os.environ.get('MANIMIND_LOCAL_SPEECH_TIMEOUT','14400')),
-                stop_path=scope['root']/'stop-requested' if scope else None)
+                '--seed',str(job.generation_revision)]
+            if streaming:
+                command += ['--stream-dir', str(streaming['folder'])]
+            allocation = (streaming['scheduler'].reserve('tts',inputs['cpu_threads'],
+                memory_bytes=streaming['settings']['tts_memory_mb']*1024**2)
+                if streaming else nullcontext())
+            with allocation:
+                result = run_logged_process(command,env=env,log_path=log,
+                    timeout=int(os.environ.get('MANIMIND_LOCAL_SPEECH_TIMEOUT','14400')),
+                    stop_path=scope['root']/'stop-requested' if scope else None)
             if result.returncode or not pending.is_file():
                 from .execution_control import redact_log
                 raise RuntimeError('local_speech_generation_failed:'+str(log)+'\n'
@@ -337,6 +366,7 @@ class VibeVoiceTTSAdapter:
             pending.replace(target)
             _write_json(receipt_path,{'inputs':inputs,'request_sha256':request_sha,
                 'synthesis_scope':'complete_narration','wav_sha256':hashlib.sha256(target.read_bytes()).hexdigest(),
+                **({'stream_recording':stream_reference} if stream_reference else {}),
                 'text_direction_supported':False,'delivery_control':'reference audio; complete-take ASR and human listening required',
                 'writer':'local VibeVoice adapter','consumers':['timeline','reviewer','finalize'],
                 'lifecycle':'this full manuscript, model, reference and revision',

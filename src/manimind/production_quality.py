@@ -292,6 +292,8 @@ def require_narrative_audit(audit: dict, candidate: dict, approved: dict, *, con
 
 
 def require_preproduction(script: dict, plan=None) -> None:
+    if script.get('production_quality',{}).get('candidate_of'):
+        raise ValueError('stream_candidate_is_not_approved_manuscript')
     quality=script.get('production_quality',{})
     authority=quality.get('human_authority')
     if authority:
