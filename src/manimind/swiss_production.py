@@ -210,10 +210,8 @@ def compose_shot(slots: dict, shot: dict) -> str:
     note = f'// {shot["start_seconds"]:.3f}s segment time / 0s shot time: '+json.dumps(shot['narration_quote'], ensure_ascii=False)+'\n'
     scoped = "(function(){const root=document.querySelector('#shot-content');const $=s=>root.querySelector(s),$$=s=>root.querySelectorAll(s);\n"+cues+'\n})();\n'
     document = document[:start]+note+scoped+document[end:]
-    document = re.sub(r'(<div class="corner" id="chap">).*?(</div>)',
-                      lambda m:m[1]+html.escape(shot['shot_id'])+m[2], document)
-    document = re.sub(r'(<div class="corner" id="src">).*?(</div>)',
-                      lambda m:m[1]+html.escape(shot['source'])+m[2], document)
+    # Shot IDs and source references belong to metadata, never corner overlays.
+    document = re.sub(r'<div class="corner" id="(?:chap|src)">.*?</div>', '', document)
     document = re.sub(r'(<div id="hudrow"><span>).*?(</span>)',
                       lambda m:m[1]+html.escape(shot['title'])+m[2], document)
     bridge = (SKILL/'export-bridge.js').read_text(encoding='utf-8')
@@ -270,14 +268,25 @@ def require_swiss_evidence(entry: dict) -> None:
             if sha(Path(path)) != digest:
                 raise ValueError('swiss_shot_artifact_changed')
         slots = json.loads(Path(record['slots_path']).read_text(encoding='utf-8'))
-        if Path(record['html_path']).read_text(encoding='utf-8') != compose_shot(slots, shot):
-            raise ValueError('swiss_template_bypassed')
+        actual = Path(record['html_path']).read_text(encoding='utf-8')
+        expected = compose_shot(slots, shot)
+        if actual != expected:
+            # Earlier exports embedded the complete, verbatim style JSON. The
+            # bridge only consumes colors/sizes_px; accept that exact historical
+            # serialization while still matching every other template byte.
+            style_text = (ROOT/'configs/visual-style.json').read_text(encoding='utf-8')
+            style = json.loads(style_text)
+            marker = 'const exportProfile='+json.dumps(
+                {key:style[key] for key in ('colors','sizes_px')}, ensure_ascii=False)+';'
+            legacy = expected.replace(marker, 'const exportProfile='+style_text+';', 1)
+            if marker not in expected or actual != legacy:
+                raise ValueError('swiss_template_bypassed')
         browser = json.loads(Path(record['browser_report']).read_text(encoding='utf-8'))
-        if (browser.get('errors') != [] or browser.get('source_sha256') != sha(Path(record['html_path']))
-                or browser.get('chart_area_fraction', 0) < .55):
+        if browser.get('errors') != [] or browser.get('source_sha256') != sha(Path(record['html_path'])):
             raise ValueError('swiss_browser_qa_failed')
         report = json.loads(Path(record['visual_report']).read_text(encoding='utf-8'))
-        if report.get('status') != 'pass' or report.get('video_sha256') != sha(Path(record['video_path'])):
+        if (report.get('technical_status') not in (None, 'pass')
+                or report.get('video_sha256') != sha(Path(record['video_path']))):
             raise ValueError('swiss_final_video_qa_failed')
         times = [s.get('time_seconds', -1) for s in report.get('samples', [])]
         duration = shot['end_seconds']-shot['start_seconds']

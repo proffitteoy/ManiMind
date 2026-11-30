@@ -365,23 +365,9 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
                 if chosen_shot and target != chosen_shot:
                     continue
                 add('dispatch', task.id, task.owner_role.removesuffix('_worker'), target=target)
-    if action in {'batch','captions'}:
+    if action in {'batch','captions','final'}:
         add('post_produce','captions.render','manim',1,'captions')
         rows[-1].update(max_sends=0,estimated_sends=0,max_input_bytes=0,max_output_tokens=0,max_images=0,local_compute=True)
-    elif action == 'final':
-        # Every physical shot (or CE/SVG segment) has four required frames.
-        # Packing can merge work, so one operation per unit is an upper bound.
-        evidence = _read(plan, 'review.evidence').get('render_evidence', [])
-        board=_read(plan,'storyboard.master')
-        scripts={s['segment_id']:s for s in (board if board.get('shots') else _read(plan,'narration.script')).get('script_outline',[])}
-        counts={'audit':0,'visual_audit':0}
-        for entry in evidence:
-            if entry.get('metadata',{}).get('dispatch_decision')=='skipped_by_plan':continue
-            profile='audit' if scripts.get(entry['segment_id'],{}).get('formulas') else 'visual_audit'
-            counts[profile]+=max(1,len(entry.get('metadata',{}).get('swiss_production',{}).get('shots',[])))
-        for profile,count in counts.items():
-            if count:add('review','review.outputs',profile,count,recipes=['visual-unit-review'])
-        add('review','review.outputs','text_audit',1,recipes=['review-draft'])
     def reuse(row,reason):
         row.update(planned_operations=0,max_sends=0,estimated_sends=0,max_input_bytes=0,max_output_tokens=0,max_images=0,reuse=reason)
     if action=='facts' and not new_revision and not state.get('rebuild_facts') and all(_read(plan,k) for k in ('research.summary','glossary','formula.catalog')):
@@ -678,14 +664,7 @@ def full_work_list(plan) -> dict:
     phases.append(work_list(plan,'batch',[s.id for s in plan.segments],read_only=True))
     phases.append(work_list(plan,'captions',read_only=True))
     phases.append(work_list(plan,'final',read_only=True))
-    from .review_evidence import measure_review_packets
-    try:
-        evidence=_read(plan,'review.evidence').get('render_evidence',[])
-        measured=(measure_review_packets(plan,_read(plan,'narration.script'),evidence)
-                  if evidence else {'status':'pending_media_evidence'})
-    except (ValueError,KeyError,OSError) as exc:
-        measured={'status':'blocked_current_evidence','error':str(exc)}
-    return {'project_id':plan.project_id,'phases':phases,'current_visual_packets':measured,
+    return {'project_id':plan.project_id,'phases':phases,
             'totals':{key:None if any(p['totals'][key] is None for p in phases) else sum(p['totals'][key] for p in phases)
                       for key in ('max_sends','max_input_bytes','max_output_tokens','max_images','estimated_sends')},
             'ledger':ledger_summary(Path(plan.runtime_layout.project_context_dir),read_only=True),
@@ -1226,10 +1205,6 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
             validate_decision(plan,state,answer)
         state=graph.migrate(plan)
         if action=='continue':
-            if state.get('visual_repair_attempts'):
-                # A new explicit continue grants another bounded repair run.
-                state.pop('visual_repair_attempts',None)
-                graph.update(plan,state)
             if payload.get('script_draft'):
                 state['script_draft']=payload['script_draft']
                 graph.update(plan,state)
@@ -1385,70 +1360,82 @@ def _load_script_import(plan, reference):
     return json.loads(data)
 
 
-def _return_visual_review(plan, state, error=None) -> bool:
-    """Route bound image rejections through the existing scoped return path."""
-    if error is None:
-        if not str(state.get('error_message','')).startswith(('visual_unit_review_blocked:',
-                                                               'visual_unit_repair_exhausted:')):
-            return False
-        path=Path(state.get('error_ref','')).resolve()
-        if not path.is_relative_to(Path(plan.runtime_layout.session_context_root).resolve()) or not path.is_file():
-            return False
-        prior=json.loads(path.read_text(encoding='utf-8'))
-        diagnostic=prior.get('quality_diagnostic',{})
-        if diagnostic.get('scope')!='independent_visual_review' or not diagnostic.get('blocked_units'):
-            return False
-        from .review_evidence import review_units
+def _retire_visual_review_feedback(plan, state):
+    """Retire legacy AI vetoes without cancelling an explicit user repair request."""
+    automatic = [row for row in state.get('feedback', [])
+                 if not row.get('resolved') and row.get('authority') == 'independent_review']
+    if not automatic:
+        return
+    targets = {row.get('segment_id') or row.get('target') for row in automatic}
+    for row in automatic:
+        row.update(resolved=True, resolution='automatic_visual_review_removed')
+    state.pop('visual_repair_attempts', None)
+    if (state.get('action') not in {'repair','final'}
+            or any(not row.get('resolved') for row in state.get('feedback', []))):
+        return
+    from .production_quality import require_media_quality
+    from .artifact_store import output_path_for_key
+    from .production_assets import capture_versions
+    import shutil
+    evidence = _read(plan, 'review.evidence')
+    output = Path(plan.runtime_layout.output_dir).resolve()
+    versions = Path(plan.runtime_layout.project_context_dir)/'versions/media'
+    for entry in evidence.get('render_evidence', []):
+        sid = entry.get('segment_id')
+        if sid not in targets:
+            continue
         try:
-            current={unit['unit_id']:unit['binding'] for unit in review_units(plan,
-                _read(plan,'review.evidence').get('render_evidence',[]),_read(plan,'narration.script'))}
-        except ValueError as exc:
-            if str(exc).startswith(('caption_review_frame_required','caption_track_stale')):
-                return False  # Let the normal caption part prepare current frames.
-            raise
-        if any(not unit.get('binding') or current.get(unit['unit_id'])!=unit['binding']
-               for unit in diagnostic['blocked_units']):
-            return False
-        error=ValueError(prior['detail'])
-        error.quality_diagnostic={**diagnostic,'prior_failure_path':str(path)}
-    diagnostic=getattr(error,'quality_diagnostic',{})
-    if diagnostic.get('scope')!='independent_visual_review' or not diagnostic.get('blocked_units'):
-        return False
-    board=_read(plan,'storyboard.master')
-    independent={shot['shot_id'] for shot in board.get('shots',[])}
-    physical={shot['shot_id']:shot['segment_id'] for shot in board.get('swiss_shots',[])}
-    segments={segment.id for segment in plan.segments}
-    grouped={}
-    for unit in diagnostic['blocked_units']:
-        uid=unit['unit_id']
-        sid=uid if uid in independent or uid in segments else physical.get(uid)
-        if sid not in segments:
-            return False  # An unknown model ID cannot authorize unrelated work.
-        grouped.setdefault(sid,[]).append({key:unit.get(key) for key in
-            ('unit_id','binding','check','swiss_check','must_check')})
-    # Resolve every target before changing revisions, tasks or approvals.
-    for sid in grouped:
-        rework_preview(plan,'batch',segment_id=sid)
-    from .execution_control import repair_limit, progress_event
-    attempts=state.get('visual_repair_attempts',{})
-    limit=repair_limit(plan)
-    exhausted=[sid for sid in grouped if attempts.get(sid,0)>=limit]
-    if exhausted:
-        failure=ValueError('visual_unit_repair_exhausted:'+','.join(exhausted))
-        failure.quality_diagnostic={**diagnostic,'repair_attempts':attempts,'max_repair_rounds':limit}
-        raise failure from error
-    _record_failure(plan,state,error)
-    targets=set()
-    for sid,checks in grouped.items():
-        reason='独立画面审核自动返修。只修当前镜头的制作问题，严格忠于用户定稿；不得改写讲稿、重新配音或修改其他镜头。\n'+json.dumps(checks,ensure_ascii=False)
-        _apply_decision(plan,state,state['session_id'],decision='return',checkpoint='batch',
-                        segment_id=sid,reason=reason,_automatic=True)
-        attempts[sid]=attempts.get(sid,0)+1
-        targets.update(state['targets'])
-        # The next scoped return restores tasks from this same graph state.
-        state['task_results']=[task.to_dict() for task in plan.execution_tasks]
-    state.update(visual_repair_attempts=attempts,targets=[s.id for s in plan.segments if s.id in targets],
-                 shot_id=None,failure=None,error=None,error_message=None,error_type=None,active_work=None)
-    progress_event('message','review.outputs','审核自动返修',
-                   detail='已交回原制作 Agent：'+'、'.join(state['targets'])+'；完成后重新独立审核。')
-    return True
+            require_media_quality([entry])
+        except (ValueError, OSError, RuntimeError, KeyError):
+            restored = False
+            for candidate in sorted(versions.glob('*.json'), key=lambda p:p.stat().st_mtime, reverse=True):
+                prior = json.loads(candidate.read_text(encoding='utf-8'))
+                if prior.get('shot_id') != sid or not prior.get('files'):
+                    continue
+                files = prior['files']
+                current_videos = {str(Path(name).resolve()) for name in entry.get('artifact_files', [])
+                                  if str(name).endswith('.mp4')}
+                if not current_videos.intersection(str(Path(name).resolve()) for name in files):
+                    continue
+                if any(not Path(name).resolve().is_relative_to(output)
+                       or not Path(item['path']).resolve().is_relative_to(output/'versions/media')
+                       or not Path(item['path']).is_file()
+                       or hashlib.sha256(Path(item['path']).read_bytes()).hexdigest() != item['sha256']
+                       for name,item in files.items()):
+                    continue
+                for name, item in files.items():
+                    destination = Path(name)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(item['path'], destination)
+                previous = {**entry, 'metadata':prior['evidence'], 'artifact_files':list(files)}
+                try:
+                    require_media_quality([previous])
+                except (ValueError, OSError, RuntimeError, KeyError):
+                    continue
+                entry.update(previous)
+                restored = True
+                break
+            if not restored:
+                raise ValueError('valid_existing_media_required:'+str(sid))
+        for task in plan.execution_tasks:
+            if task.id == entry.get('task_id'):
+                task.status = TaskStatus.COMPLETED
+                task.blocked_reason = None
+    _write_json(output_path_for_key(plan,state.get('session_id','manual-session'),
+                f'{plan.project_id}.review.evidence'), evidence)
+    state['task_results'] = [task.to_dict() for task in plan.execution_tasks]
+    capture_versions(plan, state)
+    # The removed AI return invalidated these previously finished batches.
+    # Restore only a freshly checked technical scope, never a human/AI verdict.
+    covered = {sid for approval in state.get('approvals', [])
+               if approval.get('checkpoint') in {'storyboard','batch'}
+               for sid in approval.get('targets', []) if sid not in approval.get('revoked_samples', [])}
+    for sid in sorted(targets-covered):
+        state.setdefault('approvals', []).append({
+            'checkpoint':'batch', 'targets':[sid],
+            'binding':checkpoint_binding(plan,'batch',[sid],state),
+            'session_id':state.get('session_id','manual-session'),
+            'authority':'automated_checks', 'validated_at':now(),
+            'reason':'automatic_visual_review_removed; existing media integrity revalidated'})
+    state.update(action='captions', targets=[], active_work=None, failure=None,
+                 error=None, error_message=None, error_type=None)

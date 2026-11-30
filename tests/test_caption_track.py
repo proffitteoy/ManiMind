@@ -105,28 +105,6 @@ def test_changed_track_bytes_or_inputs_cannot_reuse_receipt(tmp_path,monkeypatch
     with pytest.raises(ValueError,match='track_stale'):captions.current_caption_track(plan)
 
 
-def test_early_caption_render_reuses_track_and_defers_picture_frames(tmp_path,monkeypatch):
-    data=captions.caption_plan(*inputs())
-    plan=SimpleNamespace(runtime_layout=SimpleNamespace(output_dir=str(tmp_path/'outputs'),
-                                                      session_context_root=str(tmp_path/'sessions')))
-    monkeypatch.setattr(captions,'_inputs',lambda _: (data,'caption-input-identity'))
-    monkeypatch.setattr('manimind.worker_adapters._find_tool',lambda *args:'offline-manim')
-    calls=[]
-    def render(command,**kwargs):
-        calls.append(command)
-        media=Path(command[command.index('--media_dir')+1]);media.mkdir(parents=True)
-        (media/'captions.mov').write_bytes(b'offline caption strip')
-        return SimpleNamespace(returncode=0)
-    monkeypatch.setattr(captions,'run_logged_process',render)
-    monkeypatch.setattr('manimind.post_produce._probe_video_duration',lambda _:data['duration_seconds'])
-    frames=[]
-    monkeypatch.setattr(captions,'_prepare_review_frames',lambda p,r:frames.append(r) or r)
-    early=captions.render_caption_track(plan,'early',prepare_review_frames=False)
-    assert not frames and Path(early['track_path']).read_bytes()==b'offline caption strip'
-    final=captions.render_caption_track(plan,'final')
-    assert len(calls)==1 and frames==[early] and final==early
-
-
 def test_reading_table_reaches_both_api_instructions_and_changes_identity(tmp_path,monkeypatch):
     from manimind import prompt_system
     from manimind.execution_control import digest
@@ -261,3 +239,65 @@ def test_manual_caption_marks_do_not_require_asr_or_change_confirmation(tmp_path
     span=captions.caption_timeline(plan,script)['segments']['s1']
     assert span['confirmed'] is True and span['sentences']==manual
     assert 'timing_authority' not in span
+
+
+def test_removed_ai_review_images_do_not_block_a_valid_caption_track(tmp_path,monkeypatch):
+    root=tmp_path/'outputs'
+    track=root/'subtitles'/'captions.mov'
+    track.parent.mkdir(parents=True)
+    track.write_bytes(b'bound caption track')
+    missing=root/'subtitles/review-frames/unused.png'
+    receipt={'input_sha256':'current','files':{str(track):hashlib.sha256(track.read_bytes()).hexdigest(),str(missing):'old-image'}}
+    (root/'subtitles/caption-track.json').write_text(json.dumps(receipt),encoding='utf-8')
+    plan=SimpleNamespace(runtime_layout=SimpleNamespace(output_dir=str(root)))
+    monkeypatch.setattr(captions,'_inputs',lambda _:({},'current'))
+    result=captions.current_caption_track(plan)
+    assert result['files']=={str(track):receipt['files'][str(track)]}
+
+
+def test_caption_render_reuses_track_without_automatic_picture_review_frames(tmp_path,monkeypatch):
+    data=captions.caption_plan(*inputs())
+    plan=SimpleNamespace(runtime_layout=SimpleNamespace(output_dir=str(tmp_path/'outputs'),
+                                                      session_context_root=str(tmp_path/'sessions')))
+    monkeypatch.setattr(captions,'_inputs',lambda _: (data,'caption-input-identity'))
+    monkeypatch.setattr('manimind.worker_adapters._find_tool',lambda *args:'offline-manim')
+    calls=[]
+    def render(command,**kwargs):
+        calls.append(command)
+        media=Path(command[command.index('--media_dir')+1]);media.mkdir(parents=True)
+        (media/'captions.mov').write_bytes(b'offline caption strip')
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(captions,'run_logged_process',render)
+    monkeypatch.setattr('manimind.post_produce._probe_video_duration',lambda _:data['duration_seconds'])
+    frames=[]
+    monkeypatch.setattr(captions,'_prepare_review_frames',lambda p,r:frames.append(r) or r)
+    early=captions.render_caption_track(plan,'early',prepare_review_frames=False)
+    assert not frames and Path(early['track_path']).read_bytes()==b'offline caption strip'
+    final=captions.render_caption_track(plan,'final')
+    assert len(calls)==1 and not frames and final==early
+
+
+def test_unchanged_caption_source_and_plan_migrate_without_rerender(tmp_path,monkeypatch):
+    root=tmp_path/'outputs'
+    folder=root/'subtitles'/'old'
+    folder.mkdir(parents=True)
+    data={'exact':'measured plan'}
+    source=folder/'captions.py';source.write_text('same renderer',encoding='utf-8')
+    manifest=folder/'plan.json';manifest.write_text(json.dumps(data),encoding='utf-8')
+    track=folder/'captions.mov';track.write_bytes(b'existing track')
+    receipt={'input_sha256':'old module hash identity','files':{
+        str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in (source,manifest,track)}}
+    path=root/'subtitles/caption-track.json'
+    path.write_text(json.dumps(receipt),encoding='utf-8')
+    plan=SimpleNamespace(runtime_layout=SimpleNamespace(output_dir=str(root)))
+    monkeypatch.setattr(captions,'_inputs',lambda _:(data,'new renderer identity'))
+    monkeypatch.setattr(captions,'caption_scene_source',lambda _:'same renderer')
+    monkeypatch.setattr(captions,'run_logged_process',lambda *a,**k:pytest.fail('identical track must not rerender'))
+    result=captions.render_caption_track(plan,'same')
+    assert result['input_sha256']=='new renderer identity'
+    assert json.loads(path.read_text(encoding='utf-8'))['input_sha256']==result['input_sha256']
+    assert track.read_bytes()==b'existing track'
+    manifest.write_text(json.dumps({'changed':'plan'}),encoding='utf-8')
+    monkeypatch.setattr(captions,'_inputs',lambda _:({'exact':'different'},'other identity'))
+    with pytest.raises(ValueError,match='caption_track_stale'):
+        captions.current_caption_track(plan)

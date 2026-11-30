@@ -357,7 +357,7 @@ def test_manimgl_worker_preserves_backend_through_render(tmp_path: Path, monkeyp
 
 
 @pytest.mark.parametrize('repair_passes',[True,False])
-def test_html_visual_feedback_is_repaired_and_never_bypassed(tmp_path,monkeypatch,repair_passes):
+def test_html_execution_failure_is_repaired_and_never_bypassed(tmp_path,monkeypatch,repair_passes):
     from production_fixtures import visual_report
     from manimind.worker_adapters import WorkerExecutionError
     _install_text_stub(monkeypatch)
@@ -366,7 +366,7 @@ def test_html_visual_feedback_is_repaired_and_never_bypassed(tmp_path,monkeypatc
     def inspect(path, **kwargs):
         inspected.append(path)
         if len(inspected)==1 or not repair_passes:
-            raise RuntimeError('too_much_screen_text')
+            raise RuntimeError('frame_extraction_failed')
         return visual_report(path, **kwargs)
 
     monkeypatch.setattr('manimind.worker_adapters.inspect_video',inspect)

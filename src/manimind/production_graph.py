@@ -124,19 +124,10 @@ def execute_stage(plan, state):
         state.update(status='ready',action='final',active_work=None)
         return
     if action == 'final':
-        if control._return_visual_review(plan,state):
-            return
-        # Historical queued final nodes must still prepare the caption part.
+        # Historical queued final nodes still prepare the caption part.
         from .caption_track import render_caption_track
         render_caption_track(plan,session_id)
-        try:
-            review.run_review_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache(),
-                                    call_role=role_executor.call_json_role)
-        except ValueError as exc:
-            if control._return_visual_review(plan,state,exc):
-                return
-            raise
-        state.pop('visual_repair_attempts',None)
+        review.run_review_stage(plan=plan,session_id=session_id,cfg=None,prompt_cache=PromptSectionCache())
         from .post_produce import export_review_video
         state['preview'] = export_review_video(plan,session_id)
         return control.wait_for_review(plan,state,'final','delivery')
@@ -172,6 +163,7 @@ def graph_for(plan, *, readonly=False, errors=None):
         try:
             control.sync_routes(plan)
             restore_tasks(plan, state)
+            control._retire_visual_review_feedback(plan, state)
             state['active_work'] = control.work_list(plan, state['action'], state.get('targets'))
             control.prepare_agent_work_refs(plan, state)
         except Exception as exc:
@@ -191,9 +183,8 @@ def graph_for(plan, *, readonly=False, errors=None):
             control.sync_routes(plan)
             restore_tasks(plan, state)
             execute_stage(plan, state)
-            if not (action=='final' and state.get('action')=='repair'):
-                completed_action = state.get('checkpoint') if state.get('status')=='waiting_for_human' else action
-                progress_event('phase','phase',PART_LABELS.get(completed_action,PART_LABELS[action]),state='completed',action=completed_action)
+            completed_action = state.get('checkpoint') if state.get('status')=='waiting_for_human' else action
+            progress_event('phase','phase',PART_LABELS.get(completed_action,PART_LABELS[action]),state='completed',action=completed_action)
             if state['status']=='complete':
                 from .production_assets import capture_versions
                 capture_versions(plan,state)
@@ -445,7 +436,9 @@ def advance(plan, session_id, source_manifest):
         config['recursion_limit']=max(config['recursion_limit'],
             count*(8+6*repair_limit(plan))+100)
         saved = graph.get_state(config)
-        graph.invoke(None if saved.next and state['status'] == 'running'
+        legacy_ai_return = any(not row.get('resolved') and row.get('authority')=='independent_review'
+                               for row in state.get('feedback', []))
+        graph.invoke(None if saved.next and state['status'] == 'running' and not legacy_ai_return
                      else {'control': state}, config, durability='sync')
         result = graph.get_state(config).values['control']
     _export_projection(plan, result)

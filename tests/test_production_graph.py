@@ -61,7 +61,6 @@ def prepare_audio(plan,monkeypatch):
     return control.status(plan)
 
 
-
 def confirm_sentences(plan):
     script=control._read(plan,'narration.script')
     timeline=json.loads(timeline_path(plan).read_text(encoding='utf-8'))
@@ -863,116 +862,6 @@ def test_blocked_manuscript_import_uses_latest_full_draft(plan,monkeypatch,keep_
     assert control._read(plan,'narration.script')['full_narration']==text
 
 
-@pytest.mark.parametrize('targets',[['s1'],['s1','s2']])
-def test_visual_rejection_automatically_repairs_scoped_media_and_reaudits(plan,monkeypatch,targets):
-    from manimind import role_executor as executor
-    from manimind.stages import review as review_stage, dispatch as dispatch_stage, audio as audio_stage, plan as planning_stage
-    monkeypatch.setenv('MANIMIND_HUMAN_REVIEW','essential')
-    current=prepare_audio(plan,monkeypatch)
-    install_media_tools(monkeypatch)
-    confirm_sentences(plan)
-    script=output_path_for_key(plan,'unused',f'{plan.project_id}.narration.script')
-    audio=Path(current['artifacts']['audio'])
-    protected=script.read_bytes(),audio.read_bytes()
-    send(plan,'approve',listening_checks={'whole_recording':True})
-    audio_approval=next(a for a in control.load_control(plan)['approvals'] if a['checkpoint']=='audio')
-    original_review=review_stage.run_review_stage
-    original_dispatch=dispatch_stage.run_dispatch_stage
-    reviews,dispatches,untouched=[],[],{}
-    def review(**kwargs):
-        reviews.append(True)
-        if len(reviews)==1:
-            failure=ValueError('visual_unit_review_blocked:'+','.join(targets))
-            failure.quality_diagnostic={'scope':'independent_visual_review','blocked_units':[
-                {'unit_id':sid,'binding':'offline-current-frame','status':'block',
-                 'check':{'status':'block','evidence':'修正标签对比度，保留原稿。'}} for sid in targets]}
-            raise failure
-        return original_review(**kwargs)
-    def dispatch(**kwargs):
-        dispatches.append(list(kwargs['segment_ids']))
-        if len(dispatches)>1:
-            feedback=control.active_feedback(plan)
-            assert {row['segment_id'] for row in feedback}==set(targets)
-            assert all(row['authority']=='independent_review' and '修正标签对比度' in row['reason'] for row in feedback)
-            for entry in control._read(plan,'review.evidence')['render_evidence']:
-                if entry['segment_id'] not in targets:
-                    untouched.update({name:hashlib.sha256(Path(name).read_bytes()).hexdigest()
-                        for name in entry['artifact_files'] if Path(name).name not in {'card-wall-index.html','swiss-index.html'}})
-        return original_dispatch(**kwargs)
-    monkeypatch.setattr(review_stage,'run_review_stage',review)
-    monkeypatch.setattr(dispatch_stage,'run_dispatch_stage',dispatch)
-    monkeypatch.setattr('manimind.post_produce.export_review_video',lambda *args:{'video':'offline-final.mp4'})
-    current=send(plan,'continue')
-    assert current['status']=='waiting_for_human' and current['checkpoint']=='final'
-    assert len(reviews)==2 and dispatches==[['s1','s2'],targets]
-    assert 'visual_repair_attempts' not in control.load_control(plan)
-    assert next(a for a in current['approvals'] if a['checkpoint']=='audio')==audio_approval
-    assert (script.read_bytes(),audio.read_bytes())==protected
-    assert all(hashlib.sha256(Path(name).read_bytes()).hexdigest()==sha for name,sha in untouched.items())
-    assert all(row.get('authority')!='human' for row in current['feedback'])
-
-
-def test_repeated_visual_rejection_is_bounded_and_continue_grants_another_automatic_try(plan,monkeypatch):
-    from manimind import role_executor as executor
-    from manimind.stages import review as review_stage, dispatch as dispatch_stage, audio as audio_stage, plan as planning_stage
-    monkeypatch.setenv('MANIMIND_HUMAN_REVIEW','essential')
-    prepare_audio(plan,monkeypatch)
-    install_media_tools(monkeypatch)
-    confirm_sentences(plan)
-    send(plan,'approve',listening_checks={'whole_recording':True})
-    _write_json(Path(plan.runtime_layout.project_context_dir)/'execution-policy.json',{'max_repair_rounds':1})
-    def review(**kwargs):
-        failure=ValueError('visual_unit_review_blocked:s1')
-        failure.quality_diagnostic={'scope':'independent_visual_review','blocked_units':[
-            {'unit_id':'s1','status':'block','check':{'status':'block','evidence':'标签仍不可读'}}]}
-        raise failure
-    monkeypatch.setattr(review_stage,'run_review_stage',review)
-    for expected in (1,2):
-        with pytest.raises(ValueError,match='visual_unit_repair_exhausted:s1'):
-            send(plan,'continue')
-        state=control.load_control(plan)
-        assert state['action']=='final' and state['status']=='blocked'
-        assert state['visual_repair_attempts']=={'s1':1}
-        assert len([row for row in state['feedback'] if row.get('authority')=='independent_review'])==expected
-        assert '无需手动修改源码' in state['failure']['message']
-
-
-@pytest.mark.parametrize('stale_binding',[False,True])
-def test_saved_visual_rejection_resumes_into_repair_only_when_evidence_is_current(plan,monkeypatch,stale_binding):
-    from manimind import role_executor as executor
-    from manimind.stages import review as review_stage, dispatch as dispatch_stage, audio as audio_stage, plan as planning_stage
-    from manimind.review_evidence import review_units
-    monkeypatch.setenv('MANIMIND_HUMAN_REVIEW','essential')
-    prepare_audio(plan,monkeypatch)
-    install_media_tools(monkeypatch)
-    confirm_sentences(plan)
-    send(plan,'approve',listening_checks={'whole_recording':True})
-    monkeypatch.setattr('manimind.post_produce.export_review_video',lambda *args:{'video':'offline-final.mp4'})
-    assert send(plan,'continue')['checkpoint']=='final'
-    unit=review_units(plan,control._read(plan,'review.evidence')['render_evidence'],
-                      control._read(plan,'narration.script'))[0]
-    failure=ValueError('visual_unit_review_blocked:'+unit['unit_id'])
-    failure.quality_diagnostic={'scope':'independent_visual_review','blocked_units':[
-        {'unit_id':unit['unit_id'],'binding':'stale-frame' if stale_binding else unit['binding'],
-         'check':{'status':'block','evidence':'标题文字缺少对比度'}}]}
-    state=control.load_control(plan)
-    state.update(action='final',status='blocked')
-    control._record_failure(plan,state,failure)
-    with control.project_lock(plan):update(plan,state)
-    original_dispatch=dispatch_stage.run_dispatch_stage
-    original_review=review_stage.run_review_stage
-    repairs=[]
-    def dispatch(**kwargs):
-        repairs.extend(kwargs['segment_ids'])
-        return original_dispatch(**kwargs)
-    def review(**kwargs):
-        assert repairs==([] if stale_binding else [unit['segment_id']])
-        return original_review(**kwargs)
-    monkeypatch.setattr(dispatch_stage,'run_dispatch_stage',dispatch)
-    monkeypatch.setattr(review_stage,'run_review_stage',review)
-    assert send(plan,'continue')['checkpoint']=='final'
-
-
 @pytest.mark.parametrize('fault', ['tail', 'unrelated', 'swapped', 'middle', 'valid', 'homophone', 'confirmed'])
 def test_shots_require_content_correspondence_even_when_ranges_cover_everything(plan, monkeypatch, fault):
     plan.segments[1].narration = '最后还要核对实验条件和任务边界。这一段必须完整读出，才能说明结论适用的范围。'
@@ -1209,3 +1098,40 @@ def test_html_plan_resume_revalidates_the_saved_alias_candidate_without_resendin
                for s,row in zip(master['swiss_shots'],entries))
     assert all(path.read_bytes()==data for path,data in before.items())
     assert control.load_control(plan)['approvals']==approvals
+
+
+def test_graph_final_does_not_configure_models_or_repair_visuals(plan,monkeypatch):
+    monkeypatch.setenv('MANIMIND_HUMAN_REVIEW','essential')
+    prepare_audio(plan,monkeypatch)
+    install_media_tools(monkeypatch)
+    confirm_sentences(plan)
+    send(plan,'approve',listening_checks={'whole_recording':True})
+    assert send(plan,'continue')['checkpoint']=='final'
+    before={p:p.read_bytes() for p in Path(plan.runtime_layout.output_dir).rglob('*.mp4')}
+    state=control.load_control(plan)
+    state.update(status='ready',action='final',active_work=None)
+    with control.project_lock(plan):update(plan,state)
+    monkeypatch.setattr(role_executor,'call_json_role',lambda **_:pytest.fail('no final model call'))
+    monkeypatch.setattr(role_executor,'load_llm_runtime_config',lambda:pytest.fail('no final model config'))
+    assert send(plan,'continue')['checkpoint']=='final'
+    assert before=={p:p.read_bytes() for p in before}
+    assert not any(row.get('authority')=='independent_review' for row in control.load_control(plan)['feedback'])
+
+
+@pytest.mark.parametrize('running',[False,True])
+def test_old_ai_return_resumes_through_prepare_without_replaying_repair(plan,monkeypatch,running):
+    monkeypatch.setenv('MANIMIND_HUMAN_REVIEW','essential')
+    prepare_audio(plan,monkeypatch)
+    install_media_tools(monkeypatch)
+    confirm_sentences(plan)
+    send(plan,'approve',listening_checks={'whole_recording':True})
+    assert send(plan,'continue')['checkpoint']=='final'
+    state=control.load_control(plan)
+    state.update(status='running' if running else 'blocked',action='repair',targets=[plan.segments[0].id],
+                 feedback=[{'authority':'independent_review','segment_id':plan.segments[0].id,'resolved':False}])
+    with production_graph.graph_for(plan) as (graph,config):
+        graph.update_state(config,{'control':state},as_node='prepare')
+    assert snapshot(plan).next==(('repair',) if running else ())
+    monkeypatch.setattr('manimind.stages.dispatch.run_dispatch_batch',lambda **_:pytest.fail('no legacy visual repair'))
+    assert send(plan,'continue')['checkpoint']=='final'
+    assert control.load_control(plan)['feedback'][0]['resolution']=='automatic_visual_review_removed'
