@@ -554,3 +554,144 @@ def test_new_project_console_can_exit_without_saving_or_running(plan, tmp_path, 
     ui.run_console(manifest, 'new-project', read=lambda _: next(responses), open_file=lambda _: None,
                    run_part=lambda *_: pytest.fail('cancelled brief must not run'))
     assert manifest.read_bytes() == before and not state_path(plan).exists()
+
+
+def test_blocked_console_and_reader_show_detailed_error_once_without_changing_state(plan,tmp_path,monkeypatch,capsys):
+    from manimind.failure import failure_summary
+    manifest=mount(plan,tmp_path,monkeypatch)
+    detail='swiss_segment_coverage_mismatch:'+json.dumps({
+        'missing_segment_ids':['visual-2'],'unexpected_segment_ids':['source-block-timeout-budget'],
+        'required':'逐字使用制作镜头编号 <script>'},ensure_ascii=False)
+    failure=tmp_path/'failure.json'
+    _write_json(failure,{'detail':detail})
+    current={'status':'blocked','action':'storyboard','checkpoint':'audio',
+             'error':'ValueError:swiss_segment_coverage_mismatch','error_message':detail,
+             'error_ref':str(failure),'failure':failure_summary(ValueError(detail)),
+             'available_actions':['continue']}
+    assert current['failure']['category']=='schema_validation_failed'
+    monkeypatch.setattr(ui,'status',lambda _:current)
+    before=state_path(plan).read_bytes()
+    answers=iter(['','退出'])
+    ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=lambda _:None,
+                   run_part=lambda *_:pytest.fail('viewing diagnostics must not execute production'))
+    output=capsys.readouterr().out
+    assert output.count('具体错误：')==output.count('完整诊断：')==1
+    assert 'missing_segment_ids' in output and 'visual-2' in output and 'source-block' in output
+    assert str(failure) in output
+    page=ui.review_page(plan,current).read_text(encoding='utf-8')
+    assert '具体错误与完整诊断' in page and 'visual-2' in page and 'source-block' in page
+    assert '&lt;script&gt;' in page and '<script>' not in page
+    assert failure.resolve().as_uri() in page
+    assert state_path(plan).read_bytes()==before
+
+
+def test_audio_checkpoint_hints_match_next_stage_and_do_not_repeat_on_empty_input(plan,tmp_path,monkeypatch,capsys):
+    from test_executor_review_flow import _install_executor_stubs
+    from manimind.production_control import decide
+    _install_executor_stubs(monkeypatch)
+    manifest=mount(plan,tmp_path,monkeypatch)
+    advance(plan,'one',str(manifest))
+    decide(plan,'one',decision='approve')
+    current=advance(plan,'one',str(manifest))
+    assert current['checkpoint']=='audio'
+    audio=Path(current['audio_master'])
+    before=state_path(plan).read_bytes(),audio.read_bytes()
+    capsys.readouterr()
+    answers=iter(['','','退出'])
+    opened=[]
+    ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=opened.append,
+        run_part=lambda *args:pytest.fail('empty input must not approve or restart audio'))
+    output=capsys.readouterr().out
+    assert output.count('输入“继续”确认后进入分镜制作。')==1
+    assert output.count('可亲自修改讲稿：')==1
+    assert output.count('只更新时间，保留录音。')==1
+    assert '讲稿确认后输入“继续”开始配音。' not in output
+    assert '已有录音保留，但后续需要重新配音' in output
+    assert '执行程序已停止' not in output
+    assert len(opened)==1
+    assert (state_path(plan).read_bytes(),audio.read_bytes())==before
+
+
+def test_editable_manuscript_survives_reopen_without_overwriting_changes(plan,tmp_path,monkeypatch):
+    from test_executor_review_flow import _install_executor_stubs
+    _install_executor_stubs(monkeypatch)
+    manifest=mount(plan,tmp_path,monkeypatch)
+    current=advance(plan,'one',str(manifest))
+    path,base=ui._editable_script(plan,current)
+    text=path.read_text(encoding='utf-8')+'\n\n这是我亲自改写的正文。'
+    path.write_text(text,encoding='utf-8')
+    before=state_path(plan).read_bytes()
+    opened=[]
+    answers=iter(['编辑讲稿','继续','退出'])
+    ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=opened.append,
+        run_part=lambda *args:pytest.fail('unsubmitted edits must not approve or run'))
+    assert str(path) in opened
+    assert path.read_text(encoding='utf-8')==text
+    assert state_path(plan).read_bytes()==before
+    assert ui._editable_script(plan,current)==(path,base)
+
+
+def test_console_import_runs_only_review_and_returns_to_script_checkpoint(plan,tmp_path,monkeypatch):
+    from test_executor_review_flow import _install_executor_stubs
+    _install_executor_stubs(monkeypatch)
+    manifest=mount(plan,tmp_path,monkeypatch)
+    current=advance(plan,'one',str(manifest))
+    path,_=ui._editable_script(plan,current)
+    text=path.read_text(encoding='utf-8')+'\n\n这是由我亲自编辑的一段。'
+    path.write_text(text,encoding='utf-8')
+    submitted=path.read_bytes().decode('utf-8')
+    calls=[]
+    answers=iter(['导入讲稿','退出'])
+    def run(p,manifest,session,command):
+        calls.append(command)
+        advance(p,session,str(manifest))
+    ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=lambda _:None,run_part=run)
+    assert calls==['run-to-review']
+    assert load_control(plan)['checkpoint']=='script' and not load_control(plan)['approvals']
+    assert ui._read(plan,'narration.script')['full_narration']==submitted
+    assert len(ui._read(plan,'narration.script')['script_outline'])==3
+    assert path.read_text(encoding='utf-8')==text
+
+
+@pytest.mark.parametrize('action',['storyboard','final'])
+@pytest.mark.parametrize('rerecord',[False,True])
+def test_correspondence_failure_shows_audio_and_only_explicit_return_restarts_recording(
+        plan,tmp_path,monkeypatch,capsys,action,rerecord):
+    from test_executor_review_flow import _install_executor_stubs
+    from manimind.production_control import decide
+    from production_fixtures import freeze_control
+    _install_executor_stubs(monkeypatch)
+    manifest=mount(plan,tmp_path,monkeypatch)
+    advance(plan,'one','fixture');decide(plan,'one',decision='approve')
+    advance(plan,'one','fixture')
+    decide(plan,'one',decision='approve',listening_checks={'whole_recording':True})
+    state=load_control(plan)
+    diagnostic={'shot_id':'shot-05','start_sample':0,'end_sample':100,
+                'unmatched_spoken_text':'待核对的尾段<script>','detail':'缺少正文与录音对应证据。'}
+    failure=tmp_path/'correspondence.json'
+    _write_json(failure,{'audio_diagnostic':diagnostic})
+    state.update(status='blocked',action=action,error='ValueError:shot_audio_text_correspondence_required',
+                 error_ref=str(failure),session_id='one')
+    freeze_control(plan,state);plan.production_context=None
+    audio=Path(state['audio_master'])
+    script=ui._read(plan,'narration.script')
+    before=audio.read_bytes(),state_path(plan).read_bytes()
+    answers=iter(['重做整稿配音','退出'] if rerecord else ['退出'])
+    calls,opened=[],[]
+    ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=opened.append,
+                   run_part=lambda *args:calls.append(args[-1]))
+    page=Path(opened[0]).read_text(encoding='utf-8')
+    assert 'shot-05' in page and '待核对的尾段&lt;script&gt;' in page
+    assert 'ASR缺口不等于已确认漏读' in page and '#t=0.000,' in page
+    assert '重做整稿配音' in page and '输入“继续”，或直接写修改意见' not in page
+    assert '疑点镜头：shot-05' in capsys.readouterr().out
+    assert audio.read_bytes()==before[0] and ui._read(plan,'narration.script')==script
+    if rerecord:
+        assert calls==['run-to-review']
+        result=load_control(plan)
+        assert result['action']=='audio' and result['redo_audio'] and result['targets']==[]
+        assert {a['checkpoint'] for a in result['approvals']}=={'script'}
+        feedback=json.loads(Path(result['feedback'][-1]['path']).read_text(encoding='utf-8'))
+        assert feedback['checkpoint']=='audio' and feedback['reason']=='重做整稿配音'
+    else:
+        assert not calls and state_path(plan).read_bytes()==before[1]

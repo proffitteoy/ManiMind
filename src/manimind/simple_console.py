@@ -106,47 +106,8 @@ def prepare_audio_review(plan):
 
 
 def _pending_script(plan, current):
-    """Read the last candidate and matching audit; never create an approval."""
-    from .contract_store import normalize_storyboard_outline
-    from .production_quality import fingerprint, script_content, preserve_formula_math
-    folder = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(current.get('session_id','manual-session'))/'script-preparation'
-    records = []
-    for path in sorted(folder.glob('*.json'), key=lambda p:p.stat().st_mtime, reverse=True):
-        try:
-            records.append(json.loads(path.read_text(encoding='utf-8')))
-        except (ValueError,OSError):
-            continue
-    for index,record in enumerate(records):
-        if record.get('recipe') not in {'continuous-script','coordinator-storyboard','script-repair','humanizer-editorial'}:
-            continue
-        draft = record.get('response',{})
-        formula_error = None
-        try:
-            if isinstance(draft.get('full_narration'),str) and (record.get('writing_version')==3 or not draft.get('script_outline')):
-                from .humanizer import text_outline
-                from .ingest import extract_formulas
-                rows = text_outline(draft['full_narration'],draft['narrative_contract'],
-                    extract_formulas(draft['full_narration']),[s.id for s in plan.segments])
-            else:
-                rows = normalize_storyboard_outline(plan,draft.get('script_outline'))
-            if record['recipe']=='humanizer-editorial' and record.get('writing_version')!=3 and draft.get('script_outline'):
-                previous=next((r['response'] for r in records[index+1:]
-                               if r.get('recipe') in {'script-repair','coordinator-storyboard'}),None)
-                if previous:
-                    try:
-                        preserve_formula_math(normalize_storyboard_outline(plan,previous.get('script_outline')),rows)
-                    except ValueError as exc:
-                        formula_error = str(exc)
-            identity = fingerprint(script_content(rows,draft['narrative_contract']))
-        except (ValueError,KeyError,TypeError):
-            continue
-        audit = next((r['response'] for r in records if r.get('recipe')=='script-preflight'
-                      and r.get('response',{}).get('candidate_sha256')==identity), {})
-        if formula_error:
-            audit={'summary':'本地公式保护检查未通过，尚未进入最终模型审核。',
-                   'evidence_checks':[{'name':'protected_formulas','status':'block','evidence':formula_error}]}
-        return {**draft,'script_outline':rows}, audit
-    return {}, {}
+    from .production_control import pending_script
+    return pending_script(plan,current)
 
 
 def review_page(plan, current, *, audio_review_error=None):
@@ -154,8 +115,10 @@ def review_page(plan, current, *, audio_review_error=None):
     checkpoint = current['action'] if current.get('status')=='blocked' else current.get('checkpoint', current['action'])
     label = PARTS.get(checkpoint, checkpoint)
     esc = lambda value: html.escape(str(value))
+    correspondence_error = current.get('status')=='blocked' and 'shot_audio_text_correspondence_required' in str(current.get('error') or '')
     instruction = ('审核依据已失效。请回到终端提交音频修改意见，或输入“退出”；“继续”不会批准旧版本。'
-                   if audio_review_error else '复查后回到终端：输入“继续”，或直接写修改意见。也可以退出，之后再继续。')
+                   if audio_review_error else '请先试听疑点范围，核对正文与录音的对应；继续不会补齐缺失语音。'
+                   if correspondence_error else '复查后回到终端：输入“继续”，或直接写修改意见。也可以退出，之后再继续。')
     body = [f'<h1>{esc(label)}</h1>', '<p>'+instruction+'</p>']
     if checkpoint == 'storyboard':
         for issue in current.get('issues',[]):
@@ -165,6 +128,26 @@ def review_page(plan, current, *, audio_review_error=None):
         if path and Path(path).is_file():
             uri = esc(Path(path).resolve().as_uri())
             body.append(f'<p><a href="{uri}">{esc(title)}</a></p>')
+    if current.get('status')=='blocked' and checkpoint!='script':
+        body.append('<h2>本次停止原因</h2><p>'+esc((current.get('failure') or {}).get('message','当前步骤未完成'))+'</p>')
+        body.append('<details open><summary>具体错误与完整诊断</summary><pre style="white-space:pre-wrap">'+
+                    esc(current.get('error_message') or current.get('error') or '')+'</pre>')
+        link(current.get('error_ref'),'打开完整诊断（异常链、请求与修复记录）')
+        body.append('</details>')
+    if correspondence_error:
+        diagnostic = _audio_diagnostic(plan,current)
+        body.append('<h2>正文与录音对应证据不足</h2><p>镜头：'+esc(diagnostic.get('shot_id',''))+'</p>')
+        body.append('<p>待核对口播：'+esc(diagnostic.get('unmatched_spoken_text',''))+'</p>')
+        audio = current.get('audio_master')
+        if audio and Path(audio).is_file():
+            import wave
+            with wave.open(str(audio),'rb') as recording:
+                rate = recording.getframerate()
+            start,end = diagnostic['start_sample']/rate,diagnostic['end_sample']/rate
+            body.append(f'<p>疑点范围：{start:.3f}–{end:.3f}秒（完整录音时间）。ASR缺口不等于已确认漏读，请试听核对。</p>')
+            body.append(f'<audio controls src="{esc(Path(audio).resolve().as_uri())}#t={start:.3f},{end:.3f}"></audio>')
+            link(audio,'打开原录音核对')
+        body.append('<p>识别不准可重新对齐或补入已确认的实测时间；确认需要重录时，在终端输入“重做整稿配音”。讲稿保留，后续分镜与画面重新制作，原录音和历史媒体保留。</p>')
     if checkpoint == 'narrative':
         options = _read(plan, 'narrative.options')
         brief = options.get('creative_brief', {})
@@ -201,8 +184,11 @@ def review_page(plan, current, *, audio_review_error=None):
                     detail = json.loads(ref.read_text(encoding='utf-8')).get('detail') or detail
             except (OSError,ValueError,AttributeError):
                 pass
-            body.append('<h2>待修改草稿：尚未通过完整审核，不会开始配音</h2>')
-            reason = ('本次请求在发送前因输入容量超限停止，尚未取得后续编辑或审核结果。'
+            user_final=bool(current.get('script_import') or payload.get('production_quality',{}).get('human_authority'))
+            body.append('<h2>用户定稿导入尚未完成，技术诊断见下方</h2>' if user_final else
+                        '<h2>待修改草稿：尚未通过完整审核，不会开始配音</h2>')
+            reason = ('正文以用户为准，不进行模型内容审核；请核对文件和版本诊断。' if user_final else
+                      '本次请求在发送前因输入容量超限停止，尚未取得后续编辑或审核结果。'
                       if 'request_resource_limit' in detail else
                       '本次讲稿流程尚未完成，停止原因和审核意见保留在下方详情中。')
             body.append('<p>'+reason+'分镜将在正文确认、配音锁定后制作。</p>')
@@ -728,8 +714,13 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
     run_part = run_part or _run_part
     manifest = manifest.resolve()
     plan = load_project_plan(manifest)
+    from .production_control import review_mode
     print('ManiMind：自动推进技术步骤，在关键创作与试听处停下。输入“继续”、修改意见或“退出”。')
+    print('人工停点：路线选择、讲稿、整稿试听、最终成片；其他步骤通过检查后自动推进。'
+          if review_mode()=='essential' else '逐步审核：每个指定停点等待复查后继续。')
     shown = None
+    hints_shown = None  # Terminal-only display cache; never production state.
+    failure_shown = None  # Current error reference only; reset on terminal restart.
     try:
         if status(plan).get('narrative_first_required') and not plan.source_bundle.creative_brief:
             print('新项目先确定创作目标：填写后研究资料，再由你选择叙事路线。')
@@ -747,6 +738,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
             plan = load_project_plan(manifest)
         while True:
             current = status(plan)
+            correspondence_error = current['status']=='blocked' and 'shot_audio_text_correspondence_required' in str(current.get('error') or '')
             if current['status'] == 'running':
                 print('上一轮尚在执行或被中断。继续会检查项目锁，并按原账本恢复。')
             waiting = current['status'] == 'waiting_for_human'
@@ -763,15 +755,12 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 signature = (current.get('binding'), current.get('samples_verified'), page.read_bytes())
                 if signature != shown:
                     print(('音频审核依据已失效，请提交修改意见或退出。' if audio_review_error else
-                           f'已完成：{PARTS[current["checkpoint"]]}。执行程序已停止，等待你复查。')+f'\n本地成果：{page}')
+                           f'已完成：{PARTS[current["checkpoint"]]}。本阶段执行结束，等待你复查。')+f'\n本地成果：{page}')
                     try:
                         open_file(str(page))
                     except OSError:
                         print('请双击上面的文件在本地打开。')
                     shown = signature
-                if current['checkpoint'] == 'audio':
-                    print(('当前不能批准：'+audio_review_error if audio_review_error else
-                           '输入“继续”表示已完整试听，认可发音、句间连贯、音色、语调及显示的实测时间范围。'))
             elif current['status'] == 'complete':
                 from .models import TaskStatus
                 if any(t.id == 'package.delivery' and t.status == TaskStatus.COMPLETED for t in plan.execution_tasks):
@@ -782,18 +771,33 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 print(('这一部分未完成，已停下。' if current['status']=='blocked' else '准备开始：')+PARTS.get(current['action'], current['action']))
                 if current['status']=='blocked' and current.get('failure'):
                     print(current['failure']['message'])
-                if current['status']=='blocked' and current['action'] in {'script','audio'}:
+                failure_signature=(current.get('error_ref'),current.get('error_message'),current.get('error'))
+                if current['status']=='blocked' and failure_signature!=failure_shown:
+                    from .execution_control import redact_log
+                    detail=current.get('error_message') or current.get('error')
+                    if detail:
+                        print('具体错误：'+redact_log(str(detail)))
+                    if current.get('error_ref'):
+                        print('完整诊断：'+str(current['error_ref']))
+                    failure_shown=failure_signature
+                if current['status']=='blocked' and (current['action'] in {'script','audio'} or correspondence_error):
                     page = review_page(plan,current)
                     signature = page.read_bytes()
                     if signature != shown:
-                        if current['action']=='audio':
+                        if current['action']=='audio' or correspondence_error:
                             diagnostic = _audio_diagnostic(plan,current)
-                            print('配音停止原因：'+_audio_reason(diagnostic))
+                            print(('正文与音频对应检查：' if correspondence_error else '配音停止原因：')+_audio_reason(diagnostic))
                             if diagnostic.get('text'):
                                 print('目标句：'+diagnostic['text'])
+                            if correspondence_error:
+                                print('核对范围：完整录音与讲稿' if diagnostic.get('shot_id')=='complete_narration' else
+                                      '疑点镜头：'+str(diagnostic.get('shot_id','')))
+                                print('待核对口播：'+diagnostic.get('unmatched_spoken_text',''))
+                                print('确认需要重录时输入“重做整稿配音”；讲稿保留，后续分镜与画面重新制作，原录音和历史媒体保留。')
                             print(f'本地失败说明：{page}')
                         else:
-                            print(f'讲稿审核退回，草稿和具体修改意见：{page}')
+                            print(('用户定稿导入未完成，技术诊断：' if current.get('script_import') else
+                                   '讲稿审核退回，草稿和具体修改意见：')+str(page))
                         try:
                             open_file(str(page))
                         except OSError:
@@ -801,14 +805,34 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                         shown = signature
                 if 'truncated' in (current.get('error') or ''):
                     print('模型服务未返回完整回答；输入继续可重新请求，历史用量保留。')
-            if 'realign' in current.get('available_actions',[]):
-                print('也可输入“重新对齐”或“更新时间 <JSON路径>”，保留录音批准。')
+            hints_signature=(current['status'],current.get('action'),current.get('checkpoint'),
+                             current.get('checkpoint_id'),current.get('target_version'),audio_review_error)
+            show_hints=hints_signature!=hints_shown
+            if show_hints and waiting and current['checkpoint']=='audio':
+                print(('当前不能批准：'+audio_review_error if audio_review_error else
+                       '请先完整试听，确认发音、句间连贯、音色、语调及实测时间范围。输入“继续”确认后进入分镜制作。'))
+            if show_hints and 'realign' in current.get('available_actions',[]):
+                print('也可输入“重新对齐”或“更新时间 <JSON路径>”，只更新时间，保留录音。')
             if 'reconcile_request' in current.get('available_actions', []):
                 print('有请求结果尚未确认，继续不会自动重发。请核对供应商记录，再输入“请求对账 <JSON路径>”。')
                 for pending in current['pending_requests']:
                     print(f"待对账请求 {pending['attempt_id']}：operation_id={pending['operation_id']} request_hash={pending['request_hash']}")
                 for pending in current.get('unsettled_requests', []):
                     print(f"待登记账单 {pending['attempt_id']}：operation_id={pending['operation_id']} request_hash={pending['request_hash']}；使用 settle_cost 追加费用依据。")
+            manuscript=None
+            if show_hints and waiting and current['checkpoint'] == 'narrative':
+                options = _read(plan, 'narrative.options')
+                print('\n'.join(r['id']+'：'+r['title'] for r in options['routes']))
+                print('输入“选择路线 ID”批准某条路线；或“导入路线 JSON路径”批准修改后的route及可选content_selection。')
+            if 'import_script' in current.get('available_actions',[]):
+                manuscript,manuscript_base=_editable_script(plan,current)
+                if show_hints:
+                    print(f'可亲自修改讲稿：{manuscript}\n输入“编辑讲稿”打开文件；保存后输入“导入讲稿”。正文以你为准，模型不再审核或改写。')
+                    if current.get('checkpoint')=='script' or current.get('action')=='script':
+                        print('讲稿确认后输入“继续”开始配音。')
+                    else:
+                        print('若此时改稿并导入，将返回讲稿确认；已有录音保留，但后续需要重新配音。')
+            hints_shown=hints_signature
             answer = read('继续 / 退出 / 修改意见 > ').strip()
             if answer.lower() in EXIT:
                 print('已停在这里。下次运行同一条启动命令即可恢复。')
@@ -835,6 +859,20 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     decide(plan, session_id, decision='approve', **payload)
                     run_part(plan, manifest, session_id, 'run-to-review')
                     continue
+                if answer=='编辑讲稿' or answer=='导入讲稿' or answer.startswith('导入讲稿 '):
+                    if manuscript is None:
+                        raise ValueError('当前尚无可编辑的完整讲稿，请等待讲稿停点。')
+                    if answer=='编辑讲稿':
+                        open_file(str(manuscript))
+                        continue
+                    from .production_control import command as submit
+                    path=(Path(answer.removeprefix('导入讲稿 ').strip().strip(chr(34)))
+                          if answer.startswith('导入讲稿 ') else manuscript)
+                    submit(plan,action='import_script',checkpoint_id=current['checkpoint_id'],
+                        target_version=current['target_version'],session_id=session_id,
+                        base_sha256=manuscript_base,text=path.read_bytes().decode('utf-8-sig'))
+                    run_part(plan,manifest,session_id,'run-to-review')
+                    continue
                 if answer=='重新对齐':
                     run_part(plan,manifest,session_id,'production-realign')
                     continue
@@ -848,14 +886,17 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     if waiting and current['checkpoint'] == 'narrative':
                         print('请明确输入“选择路线 ID”或导入修改后的路线，系统不会代选。')
                         continue
+                    if waiting and current['checkpoint']=='script' and manuscript is not None:
+                        if manuscript.read_bytes().decode('utf-8-sig')!=_read(plan,'narration.script')['full_narration']:
+                            print('检测到尚未导入的讲稿修改，请先输入“导入讲稿”，确认你的版本后再继续。')
+                            continue
                     if audio_review_error:
                         print('旧音频不能批准或继续制作。请提交音频修改意见，或输入“退出”。')
                         continue
                     command = 'run-to-review'
                     if waiting and current.get('human_review_mode')=='essential' and current['checkpoint'] in {'storyboard','batch'}:
-                        run_part(plan,manifest,session_id,'run-to-review')
-                        continue
-                    if waiting and current['checkpoint'] == 'storyboard' and not current.get('samples_verified'):
+                        command = 'run-to-review'
+                    elif waiting and current['checkpoint'] == 'storyboard' and not current.get('samples_verified'):
                         command = 'samples'
                     elif waiting:
                         binding = current['binding']
@@ -869,6 +910,8 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 else:
                     checkpoint = current.get('checkpoint') if waiting else current['action']
                     checkpoint = {'repair':'batch', 'samples':'storyboard', 'delivery':'final'}.get(checkpoint, checkpoint)
+                    if answer == '重做整稿配音':
+                        checkpoint = 'audio'
                     if audio_review_error and ('时间：' in answer or '时间:' in answer):
                         raise ValueError('审核依据已失效，不能只修改时间范围来沿用旧音频；请提交配音退回意见。')
                     whole_audio = checkpoint == 'audio' and any(word in answer for word in ('全片','整稿','完整配音','整条音轨'))
@@ -889,3 +932,19 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 print('已停下，未继续执行：'+str(exc))
     except (EOFError, KeyboardInterrupt):
         print('\n已退出；检查点和已完成成果保留。')
+
+
+def _editable_script(plan, current):
+    """Export an edit copy once; reopening never overwrites the user's file."""
+    from .production_quality import fingerprint, script_content
+    from .production_control import script_for_editing
+    script=script_for_editing(plan,current)
+    base=fingerprint(script_content(script['script_outline'],script['narrative_contract']))
+    path=Path(plan.runtime_layout.output_dir)/'manuscripts'/base/'讲稿.md'
+    path.parent.mkdir(parents=True,exist_ok=True)
+    try:
+        with path.open('xb') as stream:
+            stream.write(script['full_narration'].encode('utf-8'))
+    except FileExistsError:
+        pass
+    return path,base

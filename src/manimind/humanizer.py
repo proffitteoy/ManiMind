@@ -300,7 +300,7 @@ def text_outline(text: str, narrative: dict, formulas: list[str] | None = None, 
     """Semantic paragraphs, not sentence/word quotas; offsets cover exact text."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError('full_narration_required')
-    raw_parts = re.findall(r'.+?(?:\n[ \t]*\n+|\Z)', text, re.S)
+    raw_parts = re.findall(r'.+?(?:\r?\n[ \t]*(?:\r?\n)+|\Z)', text, re.S)
     parts, leading = [], ''
     for part in raw_parts:
         if not part.strip():

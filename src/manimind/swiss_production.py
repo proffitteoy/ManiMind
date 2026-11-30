@@ -68,43 +68,88 @@ def skill_context(chart_type: str | None = None) -> dict:
     return context
 
 
-def validate_shot_plan(shots: list[dict], entries: list[dict]) -> None:
+def validate_shot_plan(shots: list[dict], entries: list[dict], *, normalize=False) -> list[dict]:
+    """Return validated copies; only new role responses may normalize known aliases.
+
+    Archived plans and media receipts must already use canonical coordinates.
+    """
+    def fail(code, **detail):
+        raise ValueError(code+':'+json.dumps(detail, ensure_ascii=False))
+
     if not isinstance(shots, list) or not shots or any(not isinstance(s, dict) for s in shots):
-        raise ValueError('swiss_shot_plan_required')
+        fail('swiss_shot_plan_required', expected='非空镜头对象数组', received=shots)
     expected = {e['segment_id']: e for e in entries}
-    if {s.get('segment_id') for s in shots if isinstance(s, dict)} != set(expected):
-        raise ValueError('swiss_segment_coverage_mismatch')
+    # Independent shots retain their manuscript segment_ids as provenance. A
+    # card-wall reply can repeat that source ID and the master WAV coordinates.
+    # Only an exact, explicit shot_id binding permits converting those aliases;
+    # never guess a parent from order, narration or a nearby time interval.
+    bound = {e['shot_id']: e for e in entries if normalize and e.get('shot_id') == e['segment_id']}
+    canonical = []
+    for shot in shots:
+        shot = dict(shot)
+        ident = shot.get('shot_id')
+        entry = bound.get(ident) if isinstance(ident,str) else None
+        if entry and shot.get('segment_id') in [entry['segment_id'], *entry.get('segment_ids', [])]:
+            shot['segment_id'] = entry['segment_id']
+            span = entry.get('audio_timeline', {})
+            rate = span.get('sample_rate')
+            first, last = span.get('source_start_sample'), span.get('source_end_sample')
+            start, stop = shot.get('start_seconds'), shot.get('end_seconds')
+            if (type(rate) in (int, float) and rate > 0
+                    and type(first) is int and type(last) is int and 0 <= first < last
+                    and abs((last-first)/rate-entry['duration_seconds']) <= 1/rate
+                    and type(start) in (int, float) and type(stop) in (int, float)
+                    and abs(start-first/rate) <= .001 and abs(stop-last/rate) <= .001):
+                shot.update(start_seconds=0, end_seconds=entry['duration_seconds'])
+        canonical.append(shot)
+    shots = canonical
+    received = {s['segment_id'] for s in shots if isinstance(s.get('segment_id'), str)}
+    if received != set(expected) or any(not isinstance(s.get('segment_id'), str) for s in shots):
+        fail('swiss_segment_coverage_mismatch', missing_segment_ids=sorted(set(expected)-received),
+             unexpected_segment_ids=sorted(received-set(expected)),
+             invalid_segment_ids=[s.get('segment_id') for s in shots if not isinstance(s.get('segment_id'),str)],
+             required='逐字使用输入 entries.segment_id；每个制作片段的秒数从0开始，不能使用原稿段落编号或全片秒数。')
     seen = set()
     for sid, entry in expected.items():
         duration = entry['duration_seconds']
         if type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0:
-            raise ValueError('swiss_measured_duration_required')
+            fail('swiss_measured_duration_required', segment_id=sid, received=duration, expected='正数实测时长')
         end = 0
         for shot in [s for s in shots if s.get('segment_id') == sid]:
             ident = shot.get('shot_id', '')
-            if not re.fullmatch(r'[a-zA-Z0-9_-]+', ident) or ident in seen:
-                raise ValueError('swiss_shot_id_invalid')
+            duplicate = isinstance(ident,str) and ident in seen
+            if not isinstance(ident,str) or not re.fullmatch(r'[a-zA-Z0-9_-]+', ident) or duplicate:
+                fail('swiss_shot_id_invalid', segment_id=sid, shot_id=ident, duplicate=duplicate,
+                     required='shot_id全局唯一且只含字母数字下划线短横线')
             seen.add(ident)
             start, stop = shot.get('start_seconds'), shot.get('end_seconds')
             if (type(start) not in (int, float) or type(stop) not in (int, float)
                     or not math.isfinite(start) or not math.isfinite(stop)
                     or abs(start-end) > .001 or stop <= start or stop > duration+.001):
-                raise ValueError('swiss_shot_timing_invalid')
+                fail('swiss_shot_timing_invalid', shot_id=ident, segment_id=sid, expected_start_seconds=end,
+                     received_start_seconds=start, received_end_seconds=stop, duration_seconds=duration,
+                     required='使用片段内秒数，从0开始连续覆盖duration_seconds。')
             length = stop-start
             if length > 45.001 or (duration >= 15 and length < 14.999):
-                raise ValueError('swiss_shot_duration_outside_15_45')
+                fail('swiss_shot_duration_outside_15_45', shot_id=ident, segment_id=sid,
+                     received_seconds=length, min_seconds=15 if duration>=15 else duration, max_seconds=45)
             end = stop
-            if shot.get('chart_type') not in CHART_TYPES or shot.get('page_class') not in {'A', 'B'}:
-                raise ValueError('swiss_chart_selection_required')
+            if shot.get('chart_type') not in CHART_TYPES or shot.get('page_class') not in ('A', 'B'):
+                fail('swiss_chart_selection_required', shot_id=ident, chart_type=shot.get('chart_type'),
+                     allowed_chart_types=CHART_TYPES, page_class=shot.get('page_class'), allowed_page_classes=['A','B'])
             if not isinstance(shot.get('composition'),str) or shot['composition'] not in COMPOSITIONS:
-                raise ValueError('swiss_composition_required:'+ident)
+                fail('swiss_composition_required', shot_id=ident, received=shot.get('composition'),
+                     allowed=list(COMPOSITIONS))
             for field in ('title', 'selection_reason', 'source', 'narration_quote', 'visual_action'):
                 if not isinstance(shot.get(field), str) or not shot[field].strip():
-                    raise ValueError(f'swiss_shot_missing:{field}')
+                    fail('swiss_shot_missing', shot_id=ident, field=field, received=shot.get(field), expected='非空字符串')
             if shot['narration_quote'] not in entry['narration']:
-                raise ValueError('swiss_cue_quote_not_in_narration')
+                fail('swiss_cue_quote_not_in_narration', shot_id=ident, segment_id=sid,
+                     received_quote=shot['narration_quote'], expected_narration=entry['narration'])
         if abs(end-duration) > .001:
-            raise ValueError('swiss_shot_coverage_incomplete')
+            fail('swiss_shot_coverage_incomplete', segment_id=sid, received_end_seconds=end,
+                 expected_end_seconds=duration)
+    return shots
 
 
 def compose_shot(slots: dict, shot: dict) -> str:

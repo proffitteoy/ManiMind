@@ -73,3 +73,31 @@ def test_doctor_checks_selected_manimgl_backend(monkeypatch) -> None:
     assert manim_backend() == "manimgl"
     assert tools["manim"] is True and tools["manimgl"] is True
     assert "hyperframes" not in tools
+
+
+def test_doctor_skips_inaccessible_candidate_and_checks_the_next(monkeypatch, tmp_path) -> None:
+    from pathlib import Path
+    from manimind.bootstrap import check_tools
+
+    blocked = tmp_path / "inaccessible" / "manim.exe"
+    monkeypatch.setenv("MANIMIND_MANIM_BACKEND", "manimce")
+    monkeypatch.setenv("MANIMIND_MANIM_PATH", str(blocked))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    fallback = tmp_path / "Programs" / "Python" / "Python312" / "Scripts" / "manim.exe"
+    fallback.parent.mkdir(parents=True)
+    fallback.touch()
+    monkeypatch.setattr("manimind.bootstrap.which", lambda _: None)
+    real_exists = Path.exists
+    checked = []
+
+    def exists(path):
+        checked.append(path)
+        if path == blocked:
+            raise PermissionError("inaccessible tool candidate")
+        return real_exists(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "exists", exists)
+        tools = check_tools()
+    assert blocked in checked and fallback in checked
+    assert tools["manim"] is True and tools["manimce"] is True

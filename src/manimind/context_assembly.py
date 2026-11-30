@@ -409,7 +409,8 @@ def build_default_prompt_sections(packet: dict[str, object]) -> list[PromptSecti
         must_fix = raw_feedback.get("must_fix")
         should_keep = raw_feedback.get("should_keep")
         prompt_patch = raw_feedback.get("prompt_patch")
-        lines = ["人工审核打回意见："]
+        lines = (["独立画面审核自动返修意见："] if raw_feedback.get('authority')=='independent_review'
+                 else ["人工审核打回意见："])
         if isinstance(reason, str) and reason.strip():
             lines.append(f"- 打回原因：{reason.strip()}")
         if isinstance(must_fix, str) and must_fix.strip():

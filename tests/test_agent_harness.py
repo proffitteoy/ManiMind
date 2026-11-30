@@ -118,7 +118,7 @@ def test_real_loop_requires_validated_submission_and_preserves_history(worker, m
 def test_repeated_call_id_in_new_model_turn_counts_as_new_failure(worker, monkeypatch):
     model = install(monkeypatch, [call('check_source', {'source_sha256': 'missing'}, 'same-error')
                                  for _ in range(5)] + happy())
-    with pytest.raises(harness.CandidateRejected, match='agent_content_repair_limit'):
+    with pytest.raises(harness.CandidateRejected, match='agent_source_conflict_limit'):
         run(worker, limit=1)
     assert model.cursor == 2
     assert worker['renders'] == []
@@ -401,3 +401,199 @@ def test_real_transport_requests_are_ledgered_and_have_noncredential_evidence(wo
         assert data['payload']['messages'] and data['payload']['tools']
         assert 'Authorization' not in path.read_text(encoding='utf-8')
         assert config().worker.api_key not in path.read_text(encoding='utf-8')
+
+
+def test_manual_edit_after_exhausted_repair_requires_fresh_validation_before_submission(worker,monkeypatch):
+    def reject_bad(text):
+        if text=='bad':
+            raise ValueError('too_much_screen_text')
+        worker['validate'](text)
+    install(monkeypatch,[call('write_source',{'content':'bad'},'write-bad'),
+                         call('render_candidate',{'source_sha256':sha('bad')},'render-bad')])
+    with pytest.raises(harness.CandidateRejected,match='agent_content_repair_limit') as caught:
+        run(worker,validate=reject_bad,limit=0)
+    folder=Path(caught.value.metadata['agent_work_dir'])
+    assert not (folder/'submission.json').exists()
+    (folder/'candidate.txt').write_text('good',encoding='utf-8')
+    model=install(monkeypatch,[call('read_source',{},'read-edited'),
+                              call('render_candidate',{'source_sha256':sha('good')},'render-edited'),
+                              call('submit_candidate',{'source_sha256':sha('good')},'submit-edited')])
+    text,meta=run(worker,validate=reject_bad)
+    assert text=='good' and worker['renders']==['good']
+    assert Path(meta['agent_work_dir'])==folder
+    assert any(isinstance(message,ToolMessage) and message.name=='read_source'
+               and json.loads(message.content).get('source_sha256')==sha('good')
+               for messages in model.seen for message in messages)
+    saved=json.loads((folder/'submission.json').read_text(encoding='utf-8'))
+    assert saved['source_sha256']==sha('good') and saved['checked']['quality']['status']=='pass'
+
+
+def test_source_version_conflict_does_not_consume_quality_repair_allowance(worker,monkeypatch):
+    def reject_bad(text):
+        if text=='bad':raise ValueError('visual_quality_failed')
+        worker['validate'](text)
+    model=install(monkeypatch,[call('write_source',{'content':'bad'},'write-bad'),
+        call('render_candidate',{'source_sha256':sha('bad')},'bad-render'),
+        call('patch_source',{'expected_sha256':'stale','old':'bad','new':'good'},'stale-patch'),
+        call('read_source',{},'read-current'),
+        call('patch_source',{'expected_sha256':sha('bad'),'old':'bad','new':'good'},'patch'),
+        call('render_candidate',{'source_sha256':sha('good')},'render'),
+        call('submit_candidate',{'source_sha256':sha('good')},'submit')])
+    text,meta=run(worker,validate=reject_bad,limit=1)
+    assert text=='good' and meta['correction_rounds']==1 and meta['source_conflicts']==1
+    assert worker['renders']==['good']
+
+
+def test_multiple_source_edits_in_one_batch_are_rejected_before_any_write(worker,monkeypatch):
+    batch=AIMessage(content='',tool_calls=[
+        {'id':'p1','name':'patch_source','args':{'expected_sha256':sha('bad'),'old':'bad','new':'first'}},
+        {'id':'p2','name':'patch_source','args':{'expected_sha256':sha('bad'),'old':'bad','new':'second'}}])
+    model=install(monkeypatch,[call('write_source',{'content':'bad'},'write'),batch,
+        call('read_source',{},'read'),call('patch_source',{'expected_sha256':sha('bad'),'old':'bad','new':'good'},'patch'),
+        call('render_candidate',{'source_sha256':sha('good')},'render'),
+        call('submit_candidate',{'source_sha256':sha('good')},'submit')])
+    text,meta=run(worker,limit=1)
+    assert text=='good' and meta['source_conflicts']==1 and meta['correction_rounds']==0
+    read=next(message for message in model.seen[3] if isinstance(message,ToolMessage) and message.name=='read_source')
+    assert json.loads(read.content)['source']=='bad'
+
+
+def test_repeated_source_conflicts_are_still_bounded(worker,monkeypatch):
+    install(monkeypatch,[call('write_source',{'content':'good'},'write'),
+        call('check_source',{'source_sha256':'stale'},'stale-1'),
+        call('check_source',{'source_sha256':'stale'},'stale-2')])
+    with pytest.raises(harness.CandidateRejected,match='agent_source_conflict_limit'):
+        run(worker,limit=1)
+    assert worker['renders']==[]
+
+
+def test_checkpoint_reclamation_releases_disk_but_keeps_latest_state_and_pending_writes(tmp_path):
+    import sqlite3
+    from langgraph.checkpoint.sqlite import SqliteSaver
+    path=tmp_path/'checkpoints.sqlite3'
+    with SqliteSaver.from_conn_string(str(path)) as saver:
+        saver.setup()
+        for index in range(6):
+            ident=f'{index:03d}'
+            saver.conn.execute('INSERT INTO checkpoints VALUES (?,?,?,?,?,?,?)',
+                ('thread','',ident,f'{index-1:03d}' if index else None,'json',b'x'*(2*1024**2),b'{}'))
+            saver.conn.execute('INSERT INTO writes(thread_id,checkpoint_ns,checkpoint_id,task_id,task_path,idx,channel,type,value) '
+                               'VALUES (?,?,?,?,?,?,?,?,?)',('thread','',ident,'pending','',0,'messages','json',b'current tool write'))
+        saver.conn.commit()
+        latest=saver.conn.execute('SELECT * FROM checkpoints ORDER BY checkpoint_id DESC LIMIT 1').fetchone()
+        latest_write=saver.conn.execute("SELECT * FROM writes WHERE checkpoint_id='005'").fetchone()
+    before=path.stat().st_size
+    result=harness._reclaim_checkpoints(tmp_path)
+    db=sqlite3.connect(path)
+    try:
+        assert db.execute('SELECT checkpoint_id FROM checkpoints ORDER BY checkpoint_id').fetchall()==[('003',),('004',),('005',)]
+        assert db.execute('SELECT * FROM checkpoints ORDER BY checkpoint_id DESC LIMIT 1').fetchone()==latest
+        assert db.execute("SELECT * FROM writes WHERE checkpoint_id='005'").fetchone()==latest_write
+        assert db.execute('SELECT count(*) FROM writes').fetchone()[0]==3
+        assert db.execute("SELECT parent_checkpoint_id FROM checkpoints WHERE checkpoint_id='003'").fetchone()[0] is None
+    finally:
+        db.close()
+    assert result['deleted_checkpoints']==3 and result['reclaimed_bytes']>4*1024**2
+    assert path.stat().st_size<before
+
+
+def test_checkpoint_cleanup_failure_preserves_the_original_file(tmp_path):
+    path=tmp_path/'checkpoints.sqlite3'
+    path.write_bytes(b'not a valid SQLite database')
+    before=path.read_bytes()
+    result=harness._reclaim_checkpoints(tmp_path)
+    assert result['status']=='deferred' and path.read_bytes()==before
+
+
+@pytest.mark.parametrize('old_passed',[False,True])
+def test_validator_change_rebuilds_slot_but_recovers_corrected_source_not_old_calls_or_evidence(worker,monkeypatch,old_passed):
+    plan=worker['plan']
+    state=work_state(plan)
+    validator=Path(plan.runtime_layout.project_context_dir)/'validator.py'
+    validator.parent.mkdir(parents=True,exist_ok=True)
+    validator.write_text('first validator',encoding='utf-8')
+    state['active_work']['bindings'][str(validator)]=hashlib.sha256(validator.read_bytes()).hexdigest()
+    control.prepare_agent_work_refs(plan,state)
+    plan.production_context=state
+    def validate(text):
+        if not old_passed and text=='old':
+            raise ValueError('old candidate rejected')
+        worker['validate'](text)
+    install(monkeypatch,[call('write_source',{'content':'old'},'write-old'),
+                         call('render_candidate',{'source_sha256':sha('old')},'render-old'),
+                         RuntimeError('fixture stopped before submission')])
+    real_scope=harness.current_task
+    def earlier_prompt_file_version():
+        scope=dict(real_scope())
+        scope['identity']={**scope['identity'],'prompt_version':'old-whole-file-version'}
+        return scope
+    monkeypatch.setattr(harness,'current_task',earlier_prompt_file_version)
+    try:
+        with pytest.raises((harness.CandidateRejected,RuntimeError)):
+            run(worker,validate=validate,limit=0)
+        monkeypatch.setattr(harness,'current_task',real_scope)
+        old_folder=next(Path(plan.runtime_layout.session_context_root).glob('origin/agent-work/*/*/candidate.txt')).parent
+        (old_folder/'candidate.txt').write_text('corrected',encoding='utf-8')
+        old_refs=deepcopy(state['agent_work_refs'])
+        validator.write_text('second validator',encoding='utf-8')
+        state['active_work']['bindings'][str(validator)]=hashlib.sha256(validator.read_bytes()).hexdigest()
+        state['session_id']='reopened'
+        control.prepare_agent_work_refs(plan,state)
+        assert state['agent_work_refs']!=old_refs
+        model=install(monkeypatch,[call('read_source',{},'read-recovered'),
+                                  call('render_candidate',{'source_sha256':sha('corrected')},'render-current'),
+                                  call('submit_candidate',{'source_sha256':sha('corrected')},'submit-current')])
+        text,meta=run(worker,session='reopened',validate=validate)
+        folder=Path(meta['agent_work_dir'])
+        assert folder!=old_folder and text=='corrected'
+        assert worker['renders']==(['old'] if old_passed else [])+['corrected']
+        assert '已恢复未提交候选' in model.seen[0][-1].content
+        assert sha('corrected') in model.seen[0][-1].content
+        assert json.loads(model.seen[1][-1].content)['source']=='corrected'
+        events=[json.loads(line) for line in (folder/'events.jsonl').read_text(encoding='utf-8').splitlines()]
+        recovered=next(row for row in events if row['kind']=='candidate_recovered')
+        assert recovered['source_path']==str(old_folder/'candidate.txt') and recovered['status']=='unverified'
+        assert (old_folder/'candidate.txt').read_text(encoding='utf-8')=='corrected'
+    finally:
+        plan.production_context=None
+
+
+@pytest.mark.parametrize('change',['prompt','dependencies'])
+def test_changed_input_does_not_recover_a_candidate_from_another_task_version(worker,monkeypatch,change):
+    install(monkeypatch,happy('old'))
+    run(worker)
+    model=install(monkeypatch,[call('read_source',{},'read-new'),*happy('fresh')])
+    plan=worker['plan']
+    with request_task(plan,'new-prompt',task_id='render.s2.manim',stage='dispatch',profile='manim',
+                      target='s2',dependencies='changed-input' if change=='dependencies' else 'fixed-input',recipe='render'):
+        text,_=harness.run_worker_agent(cfg=config(),role_id='manim_worker',instructions='changed rules' if change=='prompt' else 'fixed rules',
+            prompt='changed task' if change=='prompt' else 'fixed task',validate=worker['validate'],validation=lambda:dict(worker['checked']),
+            artifacts=worker['artifacts'],repairable=(ValueError,))
+    assert text=='fresh'
+    assert json.loads(model.seen[1][-1].content)['source']==''
+    assert '已恢复未提交候选' not in model.seen[0][-1].content
+
+
+def test_recovering_source_in_new_slot_does_not_bypass_an_unknown_render(worker,monkeypatch):
+    plan=worker['plan']
+    state=work_state(plan)
+    control.prepare_agent_work_refs(plan,state)
+    plan.production_context=state
+    effects=[]
+    def uncertain(text):
+        effects.append(text)
+        raise RequestBlocked('fixture interrupted tool')
+    install(monkeypatch,happy()[:3])
+    try:
+        with pytest.raises(RequestBlocked,match='fixture interrupted tool'):
+            run(worker,validate=uncertain)
+        validator=Path(plan.runtime_layout.project_context_dir)/'new-validator.py'
+        validator.write_text('new checks',encoding='utf-8')
+        state['active_work']['bindings'][str(validator)]=hashlib.sha256(validator.read_bytes()).hexdigest()
+        control.prepare_agent_work_refs(plan,state)
+        model=install(monkeypatch,[])
+        with pytest.raises(RequestBlocked,match='tool_result_unknown:render_candidate'):
+            run(worker,validate=uncertain)
+        assert model.cursor==0 and effects==['good']
+    finally:
+        plan.production_context=None

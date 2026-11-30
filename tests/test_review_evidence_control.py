@@ -151,3 +151,111 @@ def test_ordinary_image_resource_change_keeps_valid_math_image_audits(prepared_r
     audit_visual_units(plan,'two',cfg,units,call)
     assert len(calls)==before+1
     assert [u['unit_id'] for u in calls[-1]['units']]==[units[0]['unit_id']]
+
+
+def test_parallel_rejections_are_saved_together_and_cached_without_resending(tmp_path,monkeypatch):
+    import hashlib
+    import threading
+    from manimind import review_evidence as review
+    plan=SimpleNamespace(runtime_layout=SimpleNamespace(project_context_dir=str(tmp_path/'project')))
+    frame=tmp_path/'frame.png';frame.write_bytes(b'offline image bytes')
+    units=[{'unit_id':f'shot-{n}','binding':f'current-{n}','formulas':[],'swiss':False,
+            'frames':[{'path':str(frame),'sha256':hashlib.sha256(frame.read_bytes()).hexdigest()}]}
+           for n in range(2)]
+    monkeypatch.setenv('MANIMIND_REVIEW_MAX_WORKERS','2')
+    monkeypatch.setattr(review,'pack_units',lambda selected,**kwargs:[[unit] for unit in selected])
+    barrier=threading.Barrier(2,timeout=3)
+    calls=[]
+    def call(**kwargs):
+        uid=kwargs['payload']['units'][0]['unit_id']
+        calls.append(uid);barrier.wait()
+        return {'unit_checks':[{'unit_id':uid,'status':'block','evidence':'修正该镜头标签'}]},{}
+    for _ in range(2):
+        with pytest.raises(ValueError,match='visual_unit_review_blocked') as caught:
+            audit_visual_units(plan,'offline',SimpleNamespace(),units,call)
+        assert {r['unit_id'] for r in caught.value.quality_diagnostic['blocked_units']}=={'shot-0','shot-1'}
+    assert len(calls)==2
+    receipts=[json.loads(path.read_text(encoding='utf-8')) for path in (tmp_path/'project/visual-audits').glob('*.json')]
+    assert len(receipts)==2 and all(row['status']=='block' for row in receipts)
+
+
+def test_human_final_script_style_cannot_block_media_review_but_media_failure_still_can(prepared_review):
+    from manimind.artifact_store import review_input_bindings
+    from manimind.production_quality import PRODUCTION_VERSION,fingerprint,script_content
+    from manimind.review_workflow import require_current_review_draft
+    from manimind.runtime_store import _write_json
+    import hashlib
+
+    plan=prepared_review
+    path=output_path_for_key(plan,'session-1',f'{plan.project_id}.narration.script')
+    script=json.loads(path.read_text(encoding='utf-8'))
+    script['full_narration']=''.join(row['narration'] for row in script['script_outline'])
+    submitted=Path(plan.runtime_layout.session_context_root)/'session-1/script-imports/human-final.json'
+    _write_json(submitted,{'script':script})
+    script['production_quality']={'version':PRODUCTION_VERSION,
+        'script_sha256':fingerprint(script_content(script['script_outline'],script['narrative_contract'])),
+        'human_authority':{'decision':'use_exact_text',
+            'submission':{'path':str(submitted),'sha256':hashlib.sha256(submitted.read_bytes()).hexdigest()}}}
+    _write_json(path,script)
+    events=Path(plan.runtime_layout.session_context_root)/'session-1/events.jsonl'
+    records=[json.loads(line) for line in events.read_text(encoding='utf-8').splitlines()]
+    for record in records:
+        if record.get('event')=='review.draft':
+            draft=record['payload']
+            draft['script_quality']={key:False for key in draft.get('script_quality',{})}
+            draft['input_bindings']=review_input_bindings(plan,'session-1')
+    events.write_text('\n'.join(json.dumps(record) for record in records),encoding='utf-8')
+    assert require_current_review_draft(plan,'session-1')['script_quality']['has_hooks'] is False
+    for record in records:
+        if record.get('event')=='review.draft':
+            record['payload']['evidence_checks'].append({'name':'render_integrity','status':'block'})
+    events.write_text('\n'.join(json.dumps(record) for record in records),encoding='utf-8')
+    with pytest.raises(RuntimeError,match='review_evidence_checks_failed'):
+        require_current_review_draft(plan,'session-1')
+
+
+@pytest.mark.parametrize('independent_shots', [False, True])
+def test_final_work_admits_actual_math_and_ordinary_image_audits(prepared_review, independent_shots):
+    from manimind import production_control as control
+    from manimind.execution_control import controlled_role, current_task, RequestBlocked
+    from production_fixtures import freeze_control
+
+    plan=prepared_review
+    script=control._read(plan,'narration.script')
+    base=script['script_outline'][0]
+    script['script_outline']=[{**base,'segment_id':'paragraph-plain','formulas':[]},
+                             {**base,'segment_id':'paragraph-math','formulas':['x^2']}]
+    # Independent visual shots do not share the manuscript paragraph IDs.
+    board={'shots':[{'shot_id':'shot-plain'},{'shot_id':'shot-math'}] if independent_shots else [],
+           'script_outline':[{**row,'segment_id':row['segment_id'].replace('paragraph-','shot-')}
+                             for row in script['script_outline']]}
+    entry=next(e for e in control._read(plan,'review.evidence')['render_evidence']
+               if not e.get('metadata',{}).get('swiss_production'))
+    rows=(board if independent_shots else script)['script_outline']
+    evidence=[{**entry,'segment_id':row['segment_id']} for row in rows]
+    for key,payload in [('narration.script',script),('storyboard.master',board),
+                        ('review.evidence',{'render_evidence':evidence})]:
+        output_path_for_key(plan,'unused',f'{plan.project_id}.{key}').write_text(
+            json.dumps(payload),encoding='utf-8')
+    state=control.load_control(plan)
+    state.update(action='final',active_work=control.work_list(plan,'final'))
+    freeze_control(plan,state)
+    units=review_units(plan,evidence,script)
+    profiles=[]
+
+    @controlled_role
+    def call(**kwargs):
+        profiles.append(current_task()['allowance']['profile'])
+        assert kwargs['images']
+        return unit_review_reply(kwargs['payload']),{}
+
+    cfg=SimpleNamespace(review=SimpleNamespace(model='admission-fixture'))
+    audits=audit_visual_units(plan,'final-admission',cfg,units,call)
+    assert {a['unit_id'] for a in audits}=={row['segment_id'] for row in rows}
+    assert sorted(profiles)==['audit','visual_audit']
+    # Fixing the plan must keep unrelated review recipes blocked.
+    from manimind.models import PipelineStage
+    from manimind.prompt_system import PromptRecipe
+    with pytest.raises(RequestBlocked,match='unplanned_task'):
+        call(plan=plan,session_id='final-admission',role_id='reviewer',stage=PipelineStage.REVIEW,
+             task_id='review.outputs',recipe=PromptRecipe('unplanned-review','','','',''),payload={})

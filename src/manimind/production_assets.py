@@ -66,12 +66,15 @@ def shot_view(plan, shots, *, require_complete=False):
     Renderers keep their existing input protocol while the graph owns progress.
     """
     from .models import ShotSpec
-    from .audio_timeline import measured_markers, validate_timeline
+    from .audio_timeline import measured_markers, measured_audio_words, validate_timeline
     import re
     script = _read(plan, 'narration.script')
     text = script.get('full_narration') or ''.join(r['narration'] for r in script['script_outline'])
     if require_complete:
-        validate_timeline(plan, script, require_confirmed=False)
+        # Independent shots can use verified ASR word boundaries even when an
+        # exact paragraph split is unavailable. Subtitle coverage stays separate.
+        words = measured_audio_words(plan)
+        timeline = validate_timeline(plan, script, require_confirmed=False, allow_partial=bool(words))
     timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
     with wave.open(timing['complete_audio_path'], 'rb') as audio:
         count, rate = audio.getnframes(), audio.getframerate()
@@ -151,6 +154,8 @@ def shot_view(plan, shots, *, require_complete=False):
                 'sample_rate':rate,'sentences':[],'bookmarks':[]}})
     if require_complete and (previous != count or text_end != len(text)):
         raise ValueError(f'shot_full_coverage_required:text={text_end}/{len(text)},audio={previous}/{count}')
+    if require_complete:
+        require_audio_text_correspondence(plan, script, shots, timeline=timeline, words=words)
     return result
 
 
@@ -316,7 +321,8 @@ def checkpoint_identity(plan, checkpoint, state, targets=None):
                 ('research.summary', 'glossary', 'formula.catalog')], 'text': text,
                 'narrative_contract': script.get('narrative_contract'),
                 'audits': {k: script.get('production_quality', {}).get(k)
-                           for k in ('source_sha256', 'policy_sha256', 'mathematical_audit', 'final_audit')}}
+                           for k in ('source_sha256', 'policy_sha256', 'mathematical_audit', 'final_audit', 'human_authority')
+                           if k!='human_authority' or script.get('production_quality',{}).get(k)}}
     if script.get('production_quality', {}).get('narrative_decision_sha256'):
         identity['narrative_decision_sha256'] = script['production_quality']['narrative_decision_sha256']
     if checkpoint == 'facts':
@@ -373,7 +379,8 @@ def legacy_checkpoint_identity(plan, checkpoint: str, targets: list[str] | None 
         value['text'] = narration_identity(script)
         value['narrative_contract'] = script['narrative_contract']
         quality = script.get('production_quality', {})
-        value['audits'] = {k:quality.get(k) for k in ('source_sha256','policy_sha256','mathematical_audit','final_audit')}
+        value['audits'] = {k:quality.get(k) for k in ('source_sha256','policy_sha256','mathematical_audit','final_audit','human_authority')
+                           if k!='human_authority' or quality.get(k)}
     if checkpoint in {'audio', 'storyboard', 'batch', 'final'}:
         reading=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
         value['spoken_narration_sha256']=hashlib.sha256(reading.read_bytes()).hexdigest() if reading.is_file() else None
@@ -398,3 +405,167 @@ def legacy_checkpoint_identity(plan, checkpoint: str, targets: list[str] | None 
         from .artifact_store import review_input_bindings
         value['review'] = review_input_bindings(plan, control.get('session_id', 'manual-session'))
     return digest(value)
+
+
+def require_audio_text_correspondence(plan, script, shots, *, timeline, words):
+    """Require content evidence in each shot, independently of listening approval.
+
+    ASR spelling differences remain tolerable; a long unrecognized passage is
+    missing alignment evidence, not a verdict that the speaker mispronounced it.
+    Confirmed sentence times can supply that evidence without changing the WAV.
+    """
+    import unicodedata
+    from difflib import SequenceMatcher
+
+    text = script.get('full_narration') or ''.join(r['narration'] for r in script['script_outline'])
+    candidate = spoken_record(plan).get('candidate', {})
+    # Keep exact written origins for expanded formula/English readings. Never
+    # interpolate a written character's location inside a spoken replacement.
+    spoken, origins, cursor = '', [], 0
+    for item in candidate.get('replacements', []):
+        a, b = item['start_char'], item['end_char']
+        if not cursor <= a < b <= len(text) or text[a:b] != item['written']:
+            raise ValueError('spoken_reading_replacement_mismatch')
+        spoken += text[cursor:a] + item['spoken']
+        origins.extend((i, i + 1) for i in range(cursor, a))
+        origins.extend([(a, b)] * len(item['spoken']))
+        cursor = b
+    spoken += text[cursor:]
+    origins.extend((i, i + 1) for i in range(cursor, len(text)))
+    if candidate.get('full_spoken_text', spoken) != spoken:
+        raise ValueError('spoken_reading_text_mismatch')
+    def key(value):
+        return ''.join(c for c in unicodedata.normalize('NFKC', value).casefold() if c.isalnum())
+    # ASR renders spoken percentages and dimensions as digits. Compare whole
+    # values atomically, so 93% matches ninety-three percent but never ninety-four.
+    # These units only establish content correspondence, not new timestamps.
+    import re
+    small='zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split()
+    tens='twenty thirty forty fifty sixty seventy eighty ninety'.split()
+    names=small+[tens[n//10-2]+(' '+small[n%10] if n%10 else '') for n in range(20,100)]+['one hundred']
+    values={key(name):n for n,name in enumerate(names)}
+    number_pattern='|'.join(re.escape(name).replace(r'\ ',r'[\s-]+') for name in sorted(names,key=len,reverse=True))
+    integer=r'(?:\d{1,3}|'+number_pattern+r')'
+    expression=re.compile(
+        r'(?<![A-Za-z0-9_.])(?P<sign>(?:minus|negative|plus|positive)[\s-]+|[+−-]\s*)?'
+        r'(?P<percent>'+integer+r')(?:\s*%|[\s-]+percent\b)'
+        r'|(?<![A-Za-z0-9_.+−-])(?P<rows>'+integer+r')'
+        r'(?:\s*[x×]\s*|\s+by\s+)(?P<columns>'+integer+r')(?![A-Za-z0-9_]|\.\d)')
+
+    def number_value(value):
+        number=int(value) if value.isdecimal() else values.get(key(value))
+        return number if number is not None and 0<=number<=100 else None
+
+    def comparison_units(raw):
+        raw=''.join(unicodedata.normalize('NFKC',char).casefold() for char in raw)
+        units, spans, cursor, position=[],[],0,0
+        def literal(value):
+            nonlocal position
+            for char in value:
+                for normalized in key(char):
+                    units.append(normalized)
+                    spans.append((position,position+1))
+                    position+=1
+        for match in expression.finditer(raw):
+            if match.group('percent') is not None:
+                number=number_value(match.group('percent'))
+                if number is None:
+                    continue
+                sign=match.group('sign') or ''
+                sign=-1 if sign.startswith(('-', '−', 'minus', 'negative')) else 1
+                unit=('percent',sign,number)
+            else:
+                rows,columns=(number_value(match.group(name)) for name in ('rows','columns'))
+                if rows is None or columns is None:
+                    continue
+                unit=('dimensions',rows,columns)
+            literal(raw[cursor:match.start()])
+            end=position+sum(len(key(char)) for char in match.group())
+            units.append(unit)
+            spans.append((position,end))
+            position=end
+            cursor=match.end()
+        literal(raw[cursor:])
+        return units,spans
+    timing = json.loads((Path(plan.runtime_layout.project_context_dir) / 'timing_manifest.json').read_text(encoding='utf-8'))
+    master = Path(timing['complete_audio_path'])
+    with wave.open(str(master), 'rb') as audio:
+        rate = audio.getframerate()
+    # Caller validates provider character times through measured_markers. They
+    # are a fallback when ASR is unavailable, never a way to hide an ASR gap.
+    receipt = master.with_suffix('.receipt.json')
+    alignment = (json.loads(receipt.read_text(encoding='utf-8')).get('alignment')
+                 if not words and receipt.is_file() else None)
+    confirmed, offset = [], 0
+    stream_shots = {}
+    if not (getattr(plan,'production_context',None) or {}).get('stream_candidate') and timing.get('stream_recording'):
+        from .streaming_audio import ready_candidates
+        for record in ready_candidates(plan):
+            for shot in record['board']['shots']:
+                stream_shots[shot['shot_id']] = (shot, record['words'])
+    for block in script['script_outline']:
+        span = timeline['segments'].get(block['segment_id'], {})
+        position = offset
+        if span.get('confirmed'):
+            origin = span['source_start_sample']
+            for sentence in span['sentences']:
+                end = position + len(sentence['text'])
+                confirmed.append((position, end,
+                    origin + round(sentence['start_seconds'] * rate),
+                    origin + round(sentence['end_seconds'] * rate)))
+                position = end
+        offset += len(block['narration'])
+    for shot in shots:
+        first, last = shot['start_sample'], shot['end_sample']
+        # Full-shot validation has already required contiguous written spans;
+        # adjacent spans within one shot may split an expression's spelling.
+        text_first, text_last = shot['text_spans'][0]['start_char'], shot['text_spans'][-1]['end_char']
+        selected = [(index, a, b) for index, (a, b) in enumerate(origins)
+                    if text_first <= a and b <= text_last]
+        # A cut through a converted expression has no exact spoken boundary.
+        if any(a < text_last and b > text_first and not text_first <= a < b <= text_last
+               for a, b in origins):
+            raise ValueError('shot_spoken_replacement_boundary_required:' + shot['shot_id'])
+        expected, evidence = '', []
+        for index, a, b in selected:
+            value = key(spoken[index])
+            expected += value
+            evidence.extend([(index, a, b)] * len(value))
+        if not expected:
+            continue
+        expected_units,expected_spans=comparison_units(''.join(spoken[index] for index,_,_ in selected))
+        measured = stream_shots.get(shot['shot_id'])
+        # Frozen window words measure the same final PCM for this exact shot;
+        # complete-take ASR and subtitle measurements retain their own source.
+        local_words = measured[1] if measured and all(shot.get(k)==measured[0].get(k)
+            for k in ('start_sample','end_sample','text_spans')) else words
+        actual_units,_=comparison_units(' '.join(w['text'] for w in local_words
+                         if first <= w['start_sample'] < w['end_sample'] <= last))
+        matched = set()
+        for match in SequenceMatcher(None, expected_units, actual_units, autojunk=False).get_matching_blocks():
+            for start,end in expected_spans[match.a:match.a+match.size]:
+                matched.update(range(start,end))
+        for i, (index, a, b) in enumerate(evidence):
+            if any(c <= a and b <= d and first <= start < end <= last for c, d, start, end in confirmed):
+                matched.add(i)
+            if (alignment and first <= round(alignment['character_start_times_seconds'][index] * rate)
+                    <= round(alignment['character_end_times_seconds'][index] * rate) <= last):
+                matched.add(i)
+        missing, run = [], []
+        for i in range(len(expected)):
+            if i not in matched:
+                run.append(i)
+            elif run:
+                missing.append(run); run = []
+        if run:
+            missing.append(run)
+        # Short homophone substitutions are ASR observations. Long unsupported
+        # passages, including silent/gibberish tails, cannot be declared aligned.
+        if len(matched) / len(expected) < .5 or any(len(gap) >= 12 for gap in missing):
+            gap = max(missing, key=len)
+            failure = ValueError('shot_audio_text_correspondence_required:' + shot['shot_id'])
+            failure.audio_diagnostic = {'shot_id': shot['shot_id'], 'start_sample': first, 'end_sample': last,
+                'unmatched_spoken_text': expected[gap[0]:gap[-1] + 1],
+                'matched_units': len(matched), 'expected_units': len(expected),
+                'detail': '缺少当前正文与所选音频的对应证据；请核对录音或补入已确认的实测句级时间，不会按字数估时或自动重录。'}
+            raise failure

@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import time
 import re
 from pathlib import Path
 from typing import Any
@@ -22,11 +23,28 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     content = json.dumps(payload, ensure_ascii=False, indent=2)
     tmp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    with tmp_path.open("w", encoding="utf-8") as handle:
-        handle.write(content)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp_path, path)
+    try:
+        with tmp_path.open("w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Windows readers/antivirus may briefly deny replacement of a complete
+        # snapshot. Retry only that operation; never truncate the old document.
+        delays=(0,.01,.025,.05,.1,.2,.4)
+        for attempt,delay in enumerate(delays):
+            if delay:
+                time.sleep(delay)
+            try:
+                os.replace(tmp_path, path)
+                break
+            except OSError as exc:
+                if getattr(exc,'winerror',None) not in {5,32,33} or attempt==len(delays)-1:
+                    raise
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _safe_key_name(key: str) -> str:

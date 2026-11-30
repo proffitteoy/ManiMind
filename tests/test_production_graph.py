@@ -358,8 +358,8 @@ def test_asr_word_markers_are_measured_and_verified_without_subtitle_confirmatio
     timing=json.loads(timing_path.read_text(encoding='utf-8'))
     report={'wav_sha256':timing['complete_audio_sha256'],'transcript':{
         'source':'asr','wav_sha256':timing['complete_audio_sha256'],
-        'words':[{'text':'实际','start_seconds':.12,'end_seconds':.31},
-                 {'text':'声音','start_seconds':.42,'end_seconds':.64}]}}
+        'words':[{'text':'可信事实','start_seconds':.12,'end_seconds':.31},
+                 {'text':'继续解释','start_seconds':1.42,'end_seconds':1.64}]}}
     if fault=='wave_binding':report['transcript']['wav_sha256']='other WAV'
     if fault=='backwards':report['transcript']['words'][1]['start_seconds']=.1
     if fault=='nan':report['transcript']['words'][0]['end_seconds']=float('nan')
@@ -378,7 +378,7 @@ def test_asr_word_markers_are_measured_and_verified_without_subtitle_confirmatio
     assert measured_audio_words(plan)==[{'text':w['text'],'start_sample':round(w['start_seconds']*rate),
         'end_sample':round(w['end_seconds']*rate)} for w in report['transcript']['words']]
     marks=measured_markers(plan,control._read(plan,'narration.script'))
-    assert {round(t*rate) for t in (.12,.31,.42,.64)}<=marks
+    assert {round(t*rate) for t in (.12,.31,1.42,1.64)}<=marks
     assert all(not s['confirmed'] for s in json.loads(timeline_path(plan).read_text())['segments'].values())
     original=role_executor.call_json_role
     def call(**kwargs):
@@ -461,7 +461,7 @@ def test_end_to_end_failure_restart_single_shot_rework_alignment_and_delivery(pl
     send(reopened,'approve')
     assert send(reopened,'continue')['checkpoint']=='batch'
     send(reopened,'approve')
-    with pytest.raises(ValueError,match='timeline_confirmation_required'):
+    with pytest.raises(ValueError,match='timeline_confirmation_required|caption_measured_timing_required'):
         send(reopened,'continue')
     assert control.load_control(reopened)['action']=='captions'
     before_approval=next(a for a in control.load_control(reopened)['approvals'] if a['checkpoint']=='audio')
@@ -741,3 +741,471 @@ def test_stale_rerun_does_not_write_its_draft_before_command_admission(plan,tmp_
         rerun(plan=plan,session_id='stale-rerun',source_manifest='fixture',
             runner_name='plan',script_draft=str(draft))
     assert not control.load_control(plan).get('script_draft')
+
+
+def test_human_manuscript_is_authoritative_without_models_or_starting_audio(plan,monkeypatch):
+    from manimind import role_executor as executor
+    from manimind.stages import review as review_stage, dispatch as dispatch_stage, audio as audio_stage, plan as planning_stage
+    from manimind.production_quality import fingerprint,script_content
+    _install_executor_stubs(monkeypatch)
+    first=send(plan,'continue')
+    script=control._read(plan,'narration.script')
+    original=deepcopy(script)
+    text=script['full_narration']+'\n\n这是我亲自补充的说明，先理解条件，再看结论。'
+    base=fingerprint(script_content(script['script_outline'],script['narrative_contract']))
+    monkeypatch.setattr(executor,'call_json_role',lambda **kwargs:pytest.fail('human text has no AI content review'))
+    monkeypatch.setattr(executor,'load_llm_runtime_config',lambda:pytest.fail('human import needs no model config'))
+    monkeypatch.setattr(audio_stage,'synthesize_and_build_timing',lambda **kwargs:pytest.fail('import cannot start audio'))
+    submitted=send(plan,'import_script',base_sha256=base,text=text)
+    assert submitted['action']=='script' and submitted['status']=='ready' and not submitted['approvals']
+    assert control._read(plan,'narration.script')==original
+    assert submitted['work_list']['allowed']==[]
+    current=send(plan,'continue')
+    assert current['checkpoint']=='script' and current['status']=='waiting_for_human'
+    assert not current['approvals'] and not current.get('script_import')
+    imported=control._read(plan,'narration.script')
+    assert imported['full_narration']==text
+    assert ''.join(row['narration'] for row in imported['script_outline'])==text
+    assert len(plan.segments)==len(imported['script_outline'])
+    assert imported['production_quality']['human_authority']['decision']=='use_exact_text'
+    assert 'final_audit' not in imported['production_quality']
+    assert current['versions']['script']!=first['versions']['script']
+    assert send(plan,'approve')['action']=='audio'
+
+
+def test_model_opinion_cannot_veto_an_imported_human_manuscript(plan,monkeypatch):
+    from manimind import role_executor as executor
+    from manimind.stages import review as review_stage, dispatch as dispatch_stage, audio as audio_stage, plan as planning_stage
+    from manimind.production_quality import fingerprint,script_content
+    _install_executor_stubs(monkeypatch)
+    send(plan,'continue')
+    original=deepcopy(control._read(plan,'narration.script'))
+    text=original['full_narration']+'\n\n保留我亲自写下的这一段。'
+    base=fingerprint(script_content(original['script_outline'],original['narrative_contract']))
+    def rejected(*args,**kwargs):
+        pytest.fail('a model must not be asked to approve human-authored content')
+    monkeypatch.setattr(executor,'call_json_role',rejected)
+    monkeypatch.setattr(planning_stage,'reaudit_preserved_script',rejected)
+    monkeypatch.setattr('manimind.humanizer.audit',rejected)
+    send(plan,'import_script',base_sha256=base,text=text)
+    current=send(plan,'continue')
+    assert current['checkpoint']=='script' and current['status']=='waiting_for_human'
+    assert control._read(plan,'narration.script')['full_narration']==text
+    assert send(plan,'approve')['action']=='audio'
+
+
+@pytest.mark.parametrize('change',['empty','stale_base'])
+def test_invalid_manuscript_submission_keeps_checkpoint_unchanged(plan,monkeypatch,change):
+    from manimind.production_quality import fingerprint,script_content
+    _install_executor_stubs(monkeypatch)
+    send(plan,'continue')
+    script=control._read(plan,'narration.script')
+    base=fingerprint(script_content(script['script_outline'],script['narrative_contract']))
+    before=snapshot(plan).config,control.load_control(plan)
+    text='  ' if change=='empty' else '修改后的正文。'
+    with pytest.raises(ValueError,match='script_import_'):
+        send(plan,'import_script',base_sha256='obsolete' if change=='stale_base' else base,text=text)
+    assert (snapshot(plan).config,control.load_control(plan))==before
+
+
+def test_submitted_manuscript_snapshot_cannot_change_before_review(plan,monkeypatch):
+    from manimind.production_quality import fingerprint,script_content
+    _install_executor_stubs(monkeypatch)
+    send(plan,'continue')
+    script=control._read(plan,'narration.script')
+    base=fingerprint(script_content(script['script_outline'],script['narrative_contract']))
+    send(plan,'import_script',base_sha256=base,text=script['full_narration']+'新补充。')
+    path=Path(control.load_control(plan)['script_import']['path'])
+    path.write_text('{}',encoding='utf-8')
+    monkeypatch.setattr('manimind.role_executor.call_json_role',lambda **kwargs:pytest.fail('changed snapshot must not send'))
+    with pytest.raises(ValueError,match='script_import_changed'):send(plan,'continue')
+    assert control.status(plan)['status']=='blocked'
+
+
+def test_manuscript_import_after_audio_revokes_approvals_and_keeps_existing_recording(plan,monkeypatch):
+    from manimind.production_quality import fingerprint,script_content
+    current=prepare_audio(plan,monkeypatch)
+    recording=Path(current['audio_master'])
+    audio_bytes=recording.read_bytes()
+    send(plan,'approve',listening_checks={'whole_recording':True})
+    script=control._read(plan,'narration.script')
+    base=fingerprint(script_content(script['script_outline'],script['narrative_contract']))
+    imported=send(plan,'import_script',base_sha256=base,text=script['full_narration']+'\n\n亲自补充的说明。')
+    assert imported['redo_audio'] and not imported['approvals']
+    assert recording.read_bytes()==audio_bytes
+    assert send(plan,'continue')['checkpoint']=='script'
+    assert recording.read_bytes()==audio_bytes
+    assert send(plan,'approve')['action']=='audio'
+
+
+@pytest.mark.parametrize('keep_formal_script',[True,False])
+def test_blocked_manuscript_import_uses_latest_full_draft(plan,monkeypatch,keep_formal_script):
+    from manimind.production_quality import fingerprint,script_content
+    _install_executor_stubs(monkeypatch)
+    send(plan,'continue')
+    draft=deepcopy(control._read(plan,'narration.script'))
+    draft['full_narration']+='\n\n这是最近一次尚未完成审核的完整草稿。'
+    state=control.load_control(plan)
+    folder=Path(plan.runtime_layout.session_context_root)/state['session_id']/'script-preparation'
+    _write_json(folder/'latest-human-edit-base.json',{'recipe':'script-repair','writing_version':3,'response':draft})
+    state.update(status='blocked',action='script',error='previous_script_audit_failed')
+    with control.project_lock(plan):update(plan,state)
+    if not keep_formal_script:
+        output_path_for_key(plan,'unused',f'{plan.project_id}.narration.script').unlink()
+    current=control.status(plan)
+    assert 'import_script' in current['available_actions']
+    candidate=control.script_for_editing(plan,current)
+    assert candidate['full_narration']==draft['full_narration']
+    base=fingerprint(script_content(candidate['script_outline'],candidate['narrative_contract']))
+    text=draft['full_narration']+'我的进一步修改。'
+    send(plan,'import_script',base_sha256=base,text=text)
+    assert send(plan,'continue')['checkpoint']=='script'
+    assert control._read(plan,'narration.script')['full_narration']==text
+
+
+@pytest.mark.parametrize('targets',[['s1'],['s1','s2']])
+def test_visual_rejection_automatically_repairs_scoped_media_and_reaudits(plan,monkeypatch,targets):
+    from manimind import role_executor as executor
+    from manimind.stages import review as review_stage, dispatch as dispatch_stage, audio as audio_stage, plan as planning_stage
+    monkeypatch.setenv('MANIMIND_HUMAN_REVIEW','essential')
+    current=prepare_audio(plan,monkeypatch)
+    install_media_tools(monkeypatch)
+    confirm_sentences(plan)
+    script=output_path_for_key(plan,'unused',f'{plan.project_id}.narration.script')
+    audio=Path(current['artifacts']['audio'])
+    protected=script.read_bytes(),audio.read_bytes()
+    send(plan,'approve',listening_checks={'whole_recording':True})
+    audio_approval=next(a for a in control.load_control(plan)['approvals'] if a['checkpoint']=='audio')
+    original_review=review_stage.run_review_stage
+    original_dispatch=dispatch_stage.run_dispatch_stage
+    reviews,dispatches,untouched=[],[],{}
+    def review(**kwargs):
+        reviews.append(True)
+        if len(reviews)==1:
+            failure=ValueError('visual_unit_review_blocked:'+','.join(targets))
+            failure.quality_diagnostic={'scope':'independent_visual_review','blocked_units':[
+                {'unit_id':sid,'binding':'offline-current-frame','status':'block',
+                 'check':{'status':'block','evidence':'修正标签对比度，保留原稿。'}} for sid in targets]}
+            raise failure
+        return original_review(**kwargs)
+    def dispatch(**kwargs):
+        dispatches.append(list(kwargs['segment_ids']))
+        if len(dispatches)>1:
+            feedback=control.active_feedback(plan)
+            assert {row['segment_id'] for row in feedback}==set(targets)
+            assert all(row['authority']=='independent_review' and '修正标签对比度' in row['reason'] for row in feedback)
+            for entry in control._read(plan,'review.evidence')['render_evidence']:
+                if entry['segment_id'] not in targets:
+                    untouched.update({name:hashlib.sha256(Path(name).read_bytes()).hexdigest()
+                        for name in entry['artifact_files'] if Path(name).name not in {'card-wall-index.html','swiss-index.html'}})
+        return original_dispatch(**kwargs)
+    monkeypatch.setattr(review_stage,'run_review_stage',review)
+    monkeypatch.setattr(dispatch_stage,'run_dispatch_stage',dispatch)
+    monkeypatch.setattr('manimind.post_produce.export_review_video',lambda *args:{'video':'offline-final.mp4'})
+    current=send(plan,'continue')
+    assert current['status']=='waiting_for_human' and current['checkpoint']=='final'
+    assert len(reviews)==2 and dispatches==[['s1','s2'],targets]
+    assert 'visual_repair_attempts' not in control.load_control(plan)
+    assert next(a for a in current['approvals'] if a['checkpoint']=='audio')==audio_approval
+    assert (script.read_bytes(),audio.read_bytes())==protected
+    assert all(hashlib.sha256(Path(name).read_bytes()).hexdigest()==sha for name,sha in untouched.items())
+    assert all(row.get('authority')!='human' for row in current['feedback'])
+
+
+def test_repeated_visual_rejection_is_bounded_and_continue_grants_another_automatic_try(plan,monkeypatch):
+    from manimind import role_executor as executor
+    from manimind.stages import review as review_stage, dispatch as dispatch_stage, audio as audio_stage, plan as planning_stage
+    monkeypatch.setenv('MANIMIND_HUMAN_REVIEW','essential')
+    prepare_audio(plan,monkeypatch)
+    install_media_tools(monkeypatch)
+    confirm_sentences(plan)
+    send(plan,'approve',listening_checks={'whole_recording':True})
+    _write_json(Path(plan.runtime_layout.project_context_dir)/'execution-policy.json',{'max_repair_rounds':1})
+    def review(**kwargs):
+        failure=ValueError('visual_unit_review_blocked:s1')
+        failure.quality_diagnostic={'scope':'independent_visual_review','blocked_units':[
+            {'unit_id':'s1','status':'block','check':{'status':'block','evidence':'标签仍不可读'}}]}
+        raise failure
+    monkeypatch.setattr(review_stage,'run_review_stage',review)
+    for expected in (1,2):
+        with pytest.raises(ValueError,match='visual_unit_repair_exhausted:s1'):
+            send(plan,'continue')
+        state=control.load_control(plan)
+        assert state['action']=='final' and state['status']=='blocked'
+        assert state['visual_repair_attempts']=={'s1':1}
+        assert len([row for row in state['feedback'] if row.get('authority')=='independent_review'])==expected
+        assert '无需手动修改源码' in state['failure']['message']
+
+
+@pytest.mark.parametrize('stale_binding',[False,True])
+def test_saved_visual_rejection_resumes_into_repair_only_when_evidence_is_current(plan,monkeypatch,stale_binding):
+    from manimind import role_executor as executor
+    from manimind.stages import review as review_stage, dispatch as dispatch_stage, audio as audio_stage, plan as planning_stage
+    from manimind.review_evidence import review_units
+    monkeypatch.setenv('MANIMIND_HUMAN_REVIEW','essential')
+    prepare_audio(plan,monkeypatch)
+    install_media_tools(monkeypatch)
+    confirm_sentences(plan)
+    send(plan,'approve',listening_checks={'whole_recording':True})
+    monkeypatch.setattr('manimind.post_produce.export_review_video',lambda *args:{'video':'offline-final.mp4'})
+    assert send(plan,'continue')['checkpoint']=='final'
+    unit=review_units(plan,control._read(plan,'review.evidence')['render_evidence'],
+                      control._read(plan,'narration.script'))[0]
+    failure=ValueError('visual_unit_review_blocked:'+unit['unit_id'])
+    failure.quality_diagnostic={'scope':'independent_visual_review','blocked_units':[
+        {'unit_id':unit['unit_id'],'binding':'stale-frame' if stale_binding else unit['binding'],
+         'check':{'status':'block','evidence':'标题文字缺少对比度'}}]}
+    state=control.load_control(plan)
+    state.update(action='final',status='blocked')
+    control._record_failure(plan,state,failure)
+    with control.project_lock(plan):update(plan,state)
+    original_dispatch=dispatch_stage.run_dispatch_stage
+    original_review=review_stage.run_review_stage
+    repairs=[]
+    def dispatch(**kwargs):
+        repairs.extend(kwargs['segment_ids'])
+        return original_dispatch(**kwargs)
+    def review(**kwargs):
+        assert repairs==([] if stale_binding else [unit['segment_id']])
+        return original_review(**kwargs)
+    monkeypatch.setattr(dispatch_stage,'run_dispatch_stage',dispatch)
+    monkeypatch.setattr(review_stage,'run_review_stage',review)
+    assert send(plan,'continue')['checkpoint']=='final'
+
+
+@pytest.mark.parametrize('fault', ['tail', 'unrelated', 'swapped', 'middle', 'valid', 'homophone', 'confirmed'])
+def test_shots_require_content_correspondence_even_when_ranges_cover_everything(plan, monkeypatch, fault):
+    plan.segments[1].narration = '最后还要核对实验条件和任务边界。这一段必须完整读出，才能说明结论适用的范围。'
+    prepare_audio(plan, monkeypatch)
+    send(plan, 'approve', listening_checks={'whole_recording': True})
+    send(plan, 'continue')
+    board = control._read(plan, 'storyboard.master')
+    script = control._read(plan, 'narration.script')
+    root = Path(plan.runtime_layout.project_context_dir)
+    timing_path = root / 'timing_manifest.json'
+    timing = json.loads(timing_path.read_text(encoding='utf-8'))
+    timeline = json.loads(timeline_path(plan).read_text(encoding='utf-8'))
+    with wave.open(timing['complete_audio_path'], 'rb') as audio:
+        rate = audio.getframerate()
+    rows = script['script_outline']
+    texts = [row['narration'] for row in rows]
+    if fault in {'tail', 'confirmed'}:
+        texts[-1] = ''
+    elif fault == 'unrelated':
+        texts[-1] = '甲乙丙丁戊己庚辛壬癸'
+    elif fault == 'swapped':
+        texts.reverse()
+    elif fault == 'middle':
+        texts[-1] = texts[-1][:4] + texts[-1][-4:]
+    elif fault == 'homophone':
+        texts[-1] = texts[-1].replace('核对', '合对')
+    words = [{'text':text, 'start_seconds':timeline['segments'][row['segment_id']]['source_start_sample']/rate,
+              'end_seconds':timeline['segments'][row['segment_id']]['source_end_sample']/rate}
+             for row, text in zip(rows, texts) if text]
+    report = {'wav_sha256':timing['complete_audio_sha256'], 'transcript':{
+        'source':'asr', 'wav_sha256':timing['complete_audio_sha256'], 'words':words}}
+    path = Path(plan.runtime_layout.session_context_root) / 'asr-correspondence/report.json'
+    _write_json(path, report)
+    timing['audio_quality']['complete_take_review'].update(report_path=str(path),
+        report_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    _write_json(timing_path, timing)
+    if fault == 'confirmed':
+        confirm_sentences(plan)
+    protected = {path:path.read_bytes() for path in (timing_path, timeline_path(plan),
+        Path(timing['complete_audio_path']))}
+    approvals = deepcopy(control.load_control(plan)['approvals'])
+    if fault in {'valid', 'homophone', 'confirmed'}:
+        assert len(shot_view(plan, board['shots'], require_complete=True)) == len(rows)
+    else:
+        with pytest.raises(ValueError, match='shot_audio_text_correspondence_required') as error:
+            shot_view(plan, board['shots'], require_complete=True)
+        assert error.value.audio_diagnostic['unmatched_spoken_text']
+        from manimind.failure import failure_summary
+        assert '整体试听批准不替代对齐' in failure_summary(error.value)['message']
+        # Cached renders cannot bypass the gate through direct audio export.
+        from manimind.post_produce import _join_locked_audio
+        with pytest.raises(ValueError, match='shot_audio_text_correspondence_required'):
+            _join_locked_audio(plan, [row['shot_id'] for row in board['shots']], root / 'must-not-exist.wav')
+        assert not (root / 'must-not-exist.wav').exists()
+        if fault == 'tail':
+            from manimind import role_executor as executor
+            from manimind.stages import review as review_stage, dispatch as dispatch_stage, audio as audio_stage, plan as planning_stage
+            monkeypatch.setattr(executor, 'call_json_role', lambda **_:pytest.fail('missing speech cannot be fixed by a planner request'))
+            with pytest.raises(ValueError, match='shot_audio_text_correspondence_required:complete_narration'):
+                from manimind.stages.storyboard import build_storyboard
+                build_storyboard(plan=plan,session_id='offline-resume',cfg=None,script=script,
+                                 previous=board,call_role=executor.call_json_role)
+    assert all(path.read_bytes() == content for path, content in protected.items())
+    assert control.load_control(plan)['approvals'] == approvals
+
+
+def test_provider_times_must_correspond_to_the_shot_text_without_asr(plan, monkeypatch):
+    prepare_audio(plan, monkeypatch)
+    send(plan, 'approve', listening_checks={'whole_recording': True})
+    send(plan, 'continue')
+    shots = deepcopy(control._read(plan, 'storyboard.master')['shots'])
+    from manimind.audio_timeline import measured_markers
+    markers = sorted(measured_markers(plan, control._read(plan, 'narration.script')))
+    # Both axes still cover everything and all endpoints are real, but most
+    # of the first sentence now falls in the second shot's audio interval.
+    shots[0]['end_sample'] = shots[1]['start_sample'] = markers[1]
+    with pytest.raises(ValueError, match='shot_audio_text_correspondence_required'):
+        shot_view(plan, shots, require_complete=True)
+
+
+@pytest.mark.parametrize('spoken,transcript,accepted',[
+    ('ninety-three percent','93%',True),
+    ('ninety-six percent','96 %',True),
+    ('ninety three percent','ninety-three percent',True),
+    ('one hundred percent','100%',True),
+    ('minus ninety-three percent','−93%',True),
+    ('93%','ninety-three percent',True),
+    ('ninety-three percent','94%',False),
+    ('ninety-three percent','ninety-four percent',False),
+    ('minus ninety-three percent','93%',False),
+    ('ninety-three percent','-93%',False),
+    ('ninety-three percent','93.5%',False),
+    ('ninety-three percent','没有读出这一段。',False),
+    ('three by three','3x3',True),
+    ('three by three','3 × 3',True),
+    ('3×3','three by three',True),
+    ('three by three','3x4',False),
+    ('three by three','4x3',False),
+    ('three by three','13x3',False),
+    ('three by three','3x3.5',False),
+    ('three by three','-3x3',False),
+    ('three by three','0.3x3',False),
+    ('three by three','没有读出这一段。',False),
+])
+def test_numeric_correspondence_requires_the_same_whole_value(plan,spoken,transcript,accepted):
+    from manimind.production_assets import require_audio_text_correspondence
+    from production_fixtures import write_voice
+    root=Path(plan.runtime_layout.project_context_dir)
+    audio=Path(write_voice(root/'percent.wav',spoken,duration=2))
+    _write_json(root/'timing_manifest.json',{'complete_audio_path':str(audio)})
+    _write_json(root/'spoken-narration.json',{'candidate':{'full_spoken_text':spoken,'replacements':[]}})
+    script={'full_narration':spoken,'script_outline':[{'segment_id':'s1','narration':spoken}]}
+    shots=[{'shot_id':'s1','start_sample':0,'end_sample':32000,
+            'text_spans':[{'start_char':0,'end_char':len(spoken)}]}]
+    kwargs={'timeline':{'segments':{}},'words':[{'text':transcript,'start_sample':0,'end_sample':32000}]}
+    if accepted:
+        require_audio_text_correspondence(plan,script,shots,**kwargs)
+    else:
+        with pytest.raises(ValueError,match='shot_audio_text_correspondence_required'):
+            require_audio_text_correspondence(plan,script,shots,**kwargs)
+
+
+@pytest.mark.parametrize('spoken,tokens',[
+    ('ninety-three percent',['93','%']),
+    ('three by three',['3','x','3']),
+])
+def test_numeric_correspondence_does_not_invent_a_time_inside_asr_words(plan,spoken,tokens):
+    from manimind.production_assets import require_audio_text_correspondence
+    from production_fixtures import write_voice
+    root=Path(plan.runtime_layout.project_context_dir)
+    audio=Path(write_voice(root/'percent.wav',spoken,duration=2))
+    _write_json(root/'timing_manifest.json',{'complete_audio_path':str(audio)})
+    _write_json(root/'spoken-narration.json',{'candidate':{'full_spoken_text':spoken,'replacements':[]}})
+    script={'full_narration':spoken,'script_outline':[{'segment_id':'s1','narration':spoken}]}
+    shot={'shot_id':'s1','start_sample':0,'end_sample':32000,
+          'text_spans':[{'start_char':0,'end_char':len(spoken)}]}
+    # These are fixture timestamps. The matcher may only consume whole words.
+    boundaries=[0,12000,32000] if len(tokens)==2 else [0,8000,12000,32000]
+    kwargs={'timeline':{'segments':{}},'words':[
+        {'text':token,'start_sample':boundaries[i],'end_sample':boundaries[i+1]}
+        for i,token in enumerate(tokens)]}
+    require_audio_text_correspondence(plan,script,[shot],**kwargs)
+    shot['end_sample']=16000
+    with pytest.raises(ValueError,match='shot_audio_text_correspondence_required'):
+        require_audio_text_correspondence(plan,script,[shot],**kwargs)
+
+
+@pytest.mark.parametrize('cut_expression', [False, True, 'adjacent_spans'])
+def test_correspondence_uses_audited_spoken_expansions_without_interpolating_them(plan, cut_expression):
+    from manimind.production_assets import require_audio_text_correspondence
+    from production_fixtures import write_voice
+    text = '取 MP 作为描述符。'
+    spoken = '取 艾姆皮 作为描述符。'
+    root = Path(plan.runtime_layout.project_context_dir)
+    audio = Path(write_voice(root / 'complete.wav', spoken, duration=2))
+    _write_json(root / 'timing_manifest.json', {'complete_audio_path':str(audio)})
+    _write_json(root / 'spoken-narration.json', {'candidate':{'full_spoken_text':spoken,
+        'replacements':[{'start_char':2, 'end_char':4, 'written':'MP', 'spoken':'艾姆皮'}]}})
+    script = {'full_narration':text, 'script_outline':[{'segment_id':'s1', 'narration':text}]}
+    shots = [{'shot_id':'s1', 'start_sample':0, 'end_sample':32000,
+              'text_spans':[{'start_char':0, 'end_char':3 if cut_expression is True else len(text)}]}]
+    if cut_expression == 'adjacent_spans':
+        shots[0]['text_spans'] = [{'start_char':0, 'end_char':3}, {'start_char':3, 'end_char':len(text)}]
+    kwargs = {'timeline':{'segments':{}}, 'words':[{'text':spoken, 'start_sample':0, 'end_sample':32000}]}
+    if cut_expression is True:
+        with pytest.raises(ValueError, match='shot_spoken_replacement_boundary_required'):
+            require_audio_text_correspondence(plan, script, shots, **kwargs)
+    else:
+        require_audio_text_correspondence(plan, script, shots, **kwargs)
+
+
+def test_html_plan_resume_revalidates_the_saved_alias_candidate_without_resending(plan,monkeypatch):
+    from manimind import role_executor as executor, swiss_production
+    from manimind.execution_control import ledger_summary
+    from production_fixtures import shot_plan_reply
+    from test_execution_control import Response, config
+    real_call=executor.call_json_role
+    real_validate=swiss_production.validate_shot_plan
+    prepare_audio(plan,monkeypatch)
+    send(plan,'approve',listening_checks={'whole_recording':True})
+    fixture_call=executor.call_json_role
+    root=Path(plan.runtime_layout.project_context_dir)
+    _write_json(root/'execution-policy.json',{'max_repair_rounds':0})
+    entries=[]
+    def call(**kwargs):
+        if kwargs['recipe'].name=='audio-visual-plan':
+            reply,meta=fixture_call(**kwargs)
+            for i,shot in enumerate(reply['shots']):
+                shot.update(segment_ids=[shot['shot_id']],shot_id=f'visual-{i}',renderer='html')
+            return reply,meta
+        if kwargs['recipe'].name=='swiss-shot-plan':
+            entries[:]=kwargs['payload']['entries']
+            kwargs['cfg']=config()
+            return real_call(**kwargs)
+        return fixture_call(**kwargs)
+    monkeypatch.setattr(executor,'call_json_role',call)
+    monkeypatch.setattr(executor,'load_llm_runtime_config',config)
+    monkeypatch.setattr('manimind.llm_client.load_llm_runtime_config',lambda **_:config())
+    calls=[]
+    def provider(req,timeout):
+        reply=shot_plan_reply(entries)
+        for shot,row in zip(reply['swiss_shots'],entries):
+            span=row['audio_timeline']
+            shot.update(segment_id=row['segment_ids'][0],shot_id=row['shot_id'],
+                        start_seconds=span['source_start_sample']/span['sample_rate'],
+                        end_seconds=span['source_end_sample']/span['sample_rate'])
+        calls.append(deepcopy(reply))
+        return Response({'choices':[{'message':{'content':json.dumps(reply,ensure_ascii=False)}}]})
+    monkeypatch.setattr('manimind.llm_client.request.urlopen',provider)
+    monkeypatch.setattr(swiss_production,'validate_shot_plan',lambda shots,rows,**_:real_validate(shots,rows))
+    protected=[output_path_for_key(plan,'unused',f'{plan.project_id}.narration.script'),
+               root/'timing_manifest.json',timeline_path(plan)]
+    audio=Path(json.loads((root/'timing_manifest.json').read_text(encoding='utf-8'))['complete_audio_path'])
+    before={path:path.read_bytes() for path in [*protected,audio]}
+    approvals=deepcopy(control.load_control(plan)['approvals'])
+    with pytest.raises(ValueError,match='swiss_segment_coverage_mismatch'):
+        send(plan,'continue')
+    assert len(calls)==1
+    diagnostic=control.status(plan)['error_message']
+    assert 'swiss_segment_coverage_mismatch' in diagnostic
+    assert 'missing_segment_ids' in diagnostic and 'unexpected_segment_ids' in diagnostic
+    failure=json.loads(Path(control.load_control(plan)['error_ref']).read_text(encoding='utf-8'))
+    saved_path=Path(failure['request']['repair_record'])
+    saved_response=json.loads(saved_path.read_text(encoding='utf-8'))['response']
+    sends=ledger_summary(root)['sends']
+    monkeypatch.setattr(swiss_production,'validate_shot_plan',real_validate)
+    monkeypatch.setattr('manimind.llm_client.request.urlopen',lambda *_,**__:pytest.fail('saved result must be revalidated locally'))
+    assert send(plan,'continue')['checkpoint']=='storyboard'
+    assert len(calls)==1 and ledger_summary(root)['sends']==sends
+    assert json.loads(saved_path.read_text(encoding='utf-8'))['response']==saved_response
+    master=control._read(plan,'storyboard.master')
+    assert [s['segment_id'] for s in master['swiss_shots']]==[row['segment_id'] for row in entries]
+    assert all(s['start_seconds']==0 and s['end_seconds']==row['duration_seconds']
+               for s,row in zip(master['swiss_shots'],entries))
+    assert all(path.read_bytes()==data for path,data in before.items())
+    assert control.load_control(plan)['approvals']==approvals

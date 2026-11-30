@@ -35,6 +35,22 @@ def has_current_script(plan: ProjectPlan) -> bool:
     return True
 
 
+def adopt_human_script(plan, submission):
+    """Use an exact human submission without requesting a model verdict."""
+    from ..production_control import _load_script_import, sync_script_segments
+    from ..production_quality import (PRODUCTION_VERSION, fingerprint, script_content,
+                                      source_fingerprint, require_preproduction)
+    from ..artifact_store import write_project_output
+    script=_load_script_import(plan,submission)['script']
+    script['production_quality']={'version':PRODUCTION_VERSION,
+        'script_sha256':fingerprint(script_content(script['script_outline'],script['narrative_contract'])),
+        'source_sha256':source_fingerprint(plan),
+        'human_authority':{'decision':'use_exact_text','submission':dict(submission)}}
+    require_preproduction(script,plan)
+    sync_script_segments(plan,script['script_outline'])
+    write_project_output(plan,'narration.script',script)
+
+
 def replan_approved_visuals(*, plan: ProjectPlan, session_id: str, cfg: LLMRuntimeConfig,
                           prompt_cache: PromptSectionCache, visual_feedback: dict | None = None,
                           attempt: int = 0) -> dict[str, Any]:

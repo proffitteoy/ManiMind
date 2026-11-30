@@ -497,6 +497,7 @@ def reviewer_recipe() -> PromptRecipe:
         ),
         extra_rules=[
             "不能输出 approve/approved。",
+            "若 preparation_audit.status=human_final，正文是用户亲自定稿，不能质疑、改写或以正文内容、文风、钩子或论述取舍否决它。只核对画面、字幕和执行是否忠于定稿及媒体是否可用；script_quality 的正文建议不构成退回理由，不得因此填写 overall_quality=fail、should_return=true 或 dimension_checks.fail。",
             "evidence_checks 的每项必须含 name 和 status；通过用 ok，缺证据用 missing，发现阻断问题用 block。不得用通过项覆盖已有的 schema 检查。",
             "必须指出人工还需要看的具体风险，而不是只写’整体良好’。",
             "evidence_checks 核验现有结构化产物、数学依据与技术检查；人工听审和完整播放的待办写入 must_check，由 human_reviewer 最终确认。decision=pending_human_confirmation 已表示尚未人工批准。",

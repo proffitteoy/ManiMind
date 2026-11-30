@@ -135,6 +135,8 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
     import subprocess
     import threading
     from collections import deque
+    if stop_path is None and current_task() is not None:
+        stop_path = current_task()['root']/'stop-requested'
     started, last = time.monotonic(), time.monotonic()
     messages, lines = queue.Queue(maxsize=2048), deque(maxlen=16000)
     flags = subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
@@ -289,7 +291,12 @@ def work_input_sha256(name: str) -> str | None:
             'MANIMIND_LOCAL_SPEECH_PYTHON','MANIMIND_LOCAL_TTS_MODEL_DIR','MANIMIND_LOCAL_ASR_MODEL_DIR',
             'MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO','MANIMIND_AUDIO_TRANSCRIPT_COMMAND','MANIMIND_LOCAL_SPEECH_TIMEOUT',
             'MANIMIND_TTS_CPU_THREADS','MANIMIND_ASR_CPU_THREADS','MANIMIND_TTS_ATTENTION',
-            'MANIMIND_PERFORMANCE_PROFILE')})
+            'MANIMIND_PERFORMANCE_PROFILE','MANIMIND_STREAM_AUDIO',
+            'MANIMIND_STREAM_WINDOW_SECONDS','MANIMIND_STREAM_OVERLAP_SECONDS',
+            'MANIMIND_STREAM_STEP_SECONDS','MANIMIND_STREAM_TTS_MEMORY_MB','MANIMIND_STREAM_ASR_MEMORY_MB')})
+    if name == 'stream_speech_settings':
+        from .streaming_audio import settings
+        return digest(settings())
     path = Path(name)
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
@@ -347,6 +354,9 @@ def controlled_role(function):
                 'candidate': payload.get('candidate_sha256'),
                 'operation_key':payload.get('operation_key'),
                 'segments': [(s.id, s.narration, s.formulas) for s in plan.segments]}
+        if (plan.production_context or {}).get('stream_candidate'):
+            from .streaming_audio import require_candidate
+            deps['stream_candidate'] = require_candidate(plan)
         if plan.source_bundle.creative_brief:
             deps['creative_brief'] = plan.source_bundle.creative_brief
             deps['narrative'] = (plan.production_context or {}).get('versions', {}).get('narrative')
@@ -355,9 +365,16 @@ def controlled_role(function):
         profile=profile_for(role,stage,recipe.name)
         if recipe.name=='visual-unit-review' and payload.get('requires_math_review'):
             profile='audit'
+        partition = None
+        if payload.get('operation_key') is not None and (stage=='summarize' or recipe.name=='visual-unit-review'):
+            keys = ([payload['operation_key']] if stage=='summarize' else
+                    [unit['unit_id'] for unit in payload.get('units',[])])
+            if keys:
+                partition = {'context':digest({key:value for key,value in deps.items() if key!='operation_key'}),
+                             'keys':keys}
         with request_task(plan, session, task_id=kwargs.get('task_id', 'role-exec'), stage=stage,
                           profile=profile, dependencies=deps,
-                          recipe=recipe.name + ':' + phase):
+                          recipe=recipe.name + ':' + phase, partition=partition):
             return function(*args, **kwargs)
     return call
 
@@ -372,8 +389,12 @@ def profile_for(role: str, stage: str = '', recipe: str = '') -> str:
 
 @contextmanager
 def request_task(plan, session_id: str, *, task_id: str, stage: str,
-                 profile: str, dependencies: Any, target: str = '', recipe: str = ''):
+                 profile: str, dependencies: Any, target: str = '', recipe: str = '',
+                 partition: dict | None = None):
     root = Path(plan.runtime_layout.project_context_dir)
+    if (getattr(plan,'production_context',None) or {}).get('stream_candidate'):
+        from .streaming_audio import require_candidate
+        root = Path(require_candidate(plan)['parent_project_dir'])
     if (root/'stop-requested').exists():
         raise RequestBlocked('execution_stop_requested')
     policy_path = root / 'execution-policy.json'
@@ -430,7 +451,7 @@ def request_task(plan, session_id: str, *, task_id: str, stage: str,
     token = _task.set({'root': root, 'session_id': session_id, 'identity': identity,
                        'profile': resources, 'policy': policy, 'plan': plan,
                        'explicit_limits':policy.get('profiles',{}).get(profile,{}),
-                       'work':work, 'allowance':matched})
+                       'work':work, 'allowance':matched, 'partition':partition})
     try:
         yield
     finally:
@@ -699,6 +720,13 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             if prior.get('stage') != current['stage']:
                 continue
             same = prior.get('task_id') == current['task_id']
+            previous_partition, partition = prior.get('partition'), scope.get('partition')
+            if (same and previous_partition and partition
+                    and prior.get('recipe')==current['recipe']
+                    and prior.get('prompt_version')==current['prompt_version']
+                    and previous_partition['context']==partition['context']
+                    and set(previous_partition['keys']).isdisjoint(partition['keys'])):
+                same = False
             if prior.get('recipe')==current.get('recipe')=='speech':
                 same=True  # Legacy paragraph sends overlap the new full take.
             if current['stage'] == 'dispatch':
@@ -715,7 +743,8 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             if same:
                 raise RequestBlocked('request_result_unknown_in_prior_scope')
         db.execute('INSERT OR IGNORE INTO operations(id,identity) VALUES (?,?)',
-                   (operation, json.dumps(scope['identity'], ensure_ascii=False)))
+                   (operation, json.dumps({**scope['identity'], **({'partition':scope['partition']}
+                       if scope.get('partition') else {})}, ensure_ascii=False)))
         count = db.execute('SELECT sends FROM operations WHERE id=?', (operation,)).fetchone()['sends']
         send_limit=policy.get('max_sends_per_operation')
         if send_limit is not None and count>=send_limit:

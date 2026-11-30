@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -27,7 +28,8 @@ def caption_plan(script: dict, timeline: dict, style: dict) -> dict:
         sid = block['segment_id']
         span = timeline['segments'][sid]
         sentences = span.get('sentences', [])
-        if not span.get('confirmed') or ''.join(s['text'] for s in sentences) != block['narration']:
+        if ((not span.get('confirmed') and span.get('timing_authority') != 'verified_asr')
+                or ''.join(s['text'] for s in sentences) != block['narration']):
             raise ValueError('caption_written_timing_required:'+sid)
         rate = span.get('sample_rate')
         origin = (span['source_start_sample']/rate if rate and 'source_start_sample' in span else cursor)
@@ -52,7 +54,9 @@ def caption_plan(script: dict, timeline: dict, style: dict) -> dict:
             'font':style['fonts']['chinese'], 'ink':captions.get('text_color',style['colors']['ink']),
             'font_size':captions.get('font_size',24),
             'reveal_seconds':captions.get('reveal_seconds',.5), 'bottom_margin':48,
-            'text_source':'approved_written_narration', 'timing_source':'confirmed_sentence_boundaries'}
+            'text_source':'approved_written_narration',
+            'timing_source':'verified_asr_word_boundaries' if timeline.get('asr_evidence') else 'confirmed_sentence_boundaries',
+            **({'asr_evidence':timeline['asr_evidence']} if timeline.get('asr_evidence') else {})}
 
 
 def _caption_wrap(atoms, widths, max_width):
@@ -174,9 +178,8 @@ class NarrationCaptions(Scene):
 
 def _inputs(plan):
     from .production_control import _read
-    from .audio_timeline import validate_timeline
     script = _read(plan, 'narration.script')
-    timeline = validate_timeline(plan, script)
+    timeline = caption_timeline(plan, script)
     style = json.loads((ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
     data = caption_plan(script, timeline, style)
     identity = digest([data, timeline, hashlib.sha256(Path(__file__).read_bytes()).hexdigest()])
@@ -308,3 +311,123 @@ def caption_review_frame(frame: Path, time_seconds: float, receipt: dict, output
     if result.returncode or not output.is_file():
         raise RuntimeError('caption_review_frame_failed:'+str(output))
     return output
+
+
+def caption_timeline(plan, script: dict) -> dict:
+    """Derive caption ranges from verified ASR; never write human confirmation.
+
+    Manual sentence marks take precedence. Other paragraphs use unique exact
+    context on both sides of real ASR word boundaries, with written formula
+    replacements kept whole. Unresolved positions are merged, never timed by
+    text length. This view and its report binding live only in caption inputs.
+    """
+    from copy import deepcopy
+    import unicodedata
+    from .audio_timeline import validate_timeline, measured_audio_words
+    from .production_assets import spoken_record, require_audio_text_correspondence
+
+    timeline = validate_timeline(plan, script, require_confirmed=False)
+    if all(span.get('confirmed') for span in timeline['segments'].values()):
+        return validate_timeline(plan, script, timeline=timeline)
+
+    def unresolved(sid, text):
+        error = ValueError('caption_measured_timing_required:'+sid)
+        error.audio_diagnostic = {'segment_id':sid, 'unresolved_text':text,
+            'detail':'缺少可核验的字幕词边界；请补入实测句级时间。已有录音、画面和试听批准保留。'}
+        raise error
+
+    words = measured_audio_words(plan)
+    if not words:
+        sid = next(sid for sid, span in timeline['segments'].items() if not span.get('confirmed'))
+        unresolved(sid, timeline['segments'][sid]['narration'])
+    timeline = deepcopy(timeline)
+    timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
+    timeline['asr_evidence'] = timing['audio_quality']['complete_take_review']
+    replacements = spoken_record(plan).get('candidate', {}).get('replacements', [])
+    # Validate the exact written/spoken mapping and content before deriving cuts.
+    full_text = ''.join(row['narration'] for row in script['script_outline'])
+    count = max(span['source_end_sample'] for span in timeline['segments'].values())
+    require_audio_text_correspondence(plan, script, [{'shot_id':'captions', 'start_sample':0,
+        'end_sample':count, 'text_spans':[{'start_char':0, 'end_char':len(full_text)}]}],
+        timeline=timeline, words=words)
+
+    def key(value):
+        return ''.join(c for c in unicodedata.normalize('NFKC', value).casefold() if c.isalnum())
+
+    offset, checks = 0, []
+    for block in script['script_outline']:
+        raw, sid = block['narration'], block['segment_id']
+        span = timeline['segments'][sid]
+        if span.get('confirmed'):
+            offset += len(raw)
+            continue
+        first, last, rate = span['source_start_sample'], span['source_end_sample'], span['sample_rate']
+        selected = [w for w in words if first <= w['start_sample'] < w['end_sample'] <= last and key(w['text'])]
+        if not selected:
+            unresolved(sid, raw)
+        local = {r['start_char']-offset:r for r in replacements if offset <= r['start_char'] < offset+len(raw)}
+        expected, positions, index = '', {0:0}, 0
+        while index < len(raw):
+            replacement = local.get(index)
+            if replacement:
+                if replacement['end_char'] > offset+len(raw):
+                    unresolved(sid, raw[index:])
+                expected += key(replacement['spoken'])
+                index = replacement['end_char']-offset
+            else:
+                expected += key(raw[index])
+                index += 1
+            positions[index] = len(expected)
+        actual, starts, ends = '', {}, {}
+        for word in selected:
+            starts[len(actual)] = word['start_sample']
+            actual += key(word['text'])
+            ends[len(actual)] = word['end_sample']
+        # Do not split an English word, decimal, Unicode symbol token or LaTeX.
+        protected = set()
+        for pattern in (_WORD_PATTERN, r'\$\$.*?\$\$|\$[^$]+\$|\\\(.*?\\\)|\\\[.*?\\\]'):
+            for match in re.finditer(pattern, raw, re.S):
+                protected.update(range(match.start()+1, match.end()))
+        anchors = {0:(selected[0]['start_sample'], selected[0]['start_sample']),
+                   len(raw):(selected[-1]['end_sample'], selected[-1]['end_sample'])}
+        for pos, normalized in positions.items():
+            if pos in protected:
+                continue
+            for size in (8, 6, 4):
+                left, right = min(size, normalized), min(size, len(expected)-normalized)
+                if not left or not right:
+                    continue
+                phrase = expected[normalized-left:normalized+right]
+                found = actual.find(phrase)
+                boundary = found+left
+                if (found >= 0 and actual.find(phrase, found+1) < 0
+                        and boundary in starts and boundary in ends):
+                    anchors[pos] = (ends[boundary], starts[boundary])
+                    break
+        cuts = [0]+[m.end() for m in re.finditer(r'[，。！？；：,!?;:]+[”’」』"]*|(?<!\d)\.(?!\d)', raw)
+                    if m.end() in anchors and raw[m.end():].strip()]+[len(raw)]
+        boundaries = [0]
+        for stop in cuts[1:]:
+            start = boundaries[-1]
+            # Readability chooses among measured cuts; it never assigns a time.
+            while stop-start > 50:
+                available = [pos for pos in anchors if start+10 <= pos <= min(start+45, stop-10)]
+                if not available:
+                    unresolved(sid, raw[start:stop])
+                start = max(available)
+                boundaries.append(start)
+            boundaries.append(stop)
+        sentences, previous = [], first
+        for start, stop in zip(boundaries, boundaries[1:]):
+            a, b = anchors[start][1], anchors[stop][0]
+            if not previous <= a < b <= last:
+                unresolved(sid, raw[start:stop])
+            sentences.append({'text':raw[start:stop], 'start_seconds':(a-first)/rate,
+                'end_seconds':(b-first)/rate, 'source':'asr_boundary'})
+            checks.append({'shot_id':f'{sid}:caption-{len(sentences)}', 'start_sample':a,
+                'end_sample':b, 'text_spans':[{'start_char':offset+start, 'end_char':offset+stop}]})
+            previous = b
+        span.update(sentences=sentences, timing_authority='verified_asr')
+        offset += len(raw)
+    require_audio_text_correspondence(plan, script, checks, timeline=timeline, words=words)
+    return validate_timeline(plan, script, require_confirmed=False, timeline=timeline)

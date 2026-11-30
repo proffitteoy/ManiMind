@@ -123,6 +123,8 @@ class RenderScheduler:
         self.agent_workers = min(max(1, count), _positive_override('MANIMIND_DISPATCH_MAX_WORKERS', self.allocation['cpu_count']))
         self.condition = Condition(RLock())
         self.active, self.waiting = {}, []
+        self.reserved = {}
+        self.memory_capacity = self.allocation.get('memory_available_bytes')
         self.sequence = 0
         self.log_path, self.stop_path = log_path, stop_path
         self.observations = []
@@ -134,6 +136,42 @@ class RenderScheduler:
         self.profile['renderer_identity'] = renderer_identity()
 
     @contextmanager
+    def reserve(self, kind, threads, *, memory_bytes=0, cancel=None):
+        """Reserve one execution's speech resources before its process starts."""
+        from .execution_control import RequestBlocked, progress_event
+        if type(threads) is not int or not 1 <= threads <= self.allocation['cpu_count'] or memory_bytes < 0:
+            raise ValueError('invalid_compute_reservation')
+        total = self.allocation.get('memory_total_bytes')
+        if total and memory_bytes > total:
+            raise ValueError('compute_reservation_exceeds_memory:'+kind)
+        with self.condition:
+            if kind in self.reserved:
+                raise ValueError('duplicate_compute_reservation:'+kind)
+            progress_event('task', kind, '等待计算资源', state='queued')
+            while True:
+                if self.stop_path and Path(self.stop_path).exists():
+                    raise RequestBlocked('execution_stop_requested')
+                if cancel is not None and cancel.is_set():
+                    raise RequestBlocked('compute_reservation_cancelled:'+kind)
+                free = available_resources().get('memory_available_bytes')
+                capacity = max(self.memory_capacity or 0, free or 0)
+                used_threads = sum(row['threads'] for row in self.active.values()) + sum(row['threads'] for row in self.reserved.values())
+                used_memory = sum(row.get('memory_bytes', 0) for row in self.active.values()) + sum(row['memory_bytes'] for row in self.reserved.values())
+                if (used_threads+threads <= self.allocation['cpu_count']
+                        and (not capacity or used_memory+memory_bytes <= capacity)
+                        and (not free or free >= memory_bytes)):
+                    break
+                self.condition.wait(.5)
+            self.reserved[kind] = {'threads':threads, 'memory_bytes':memory_bytes}
+            self.condition.notify_all()
+        try:
+            yield threads
+        finally:
+            with self.condition:
+                self.reserved.pop(kind, None)
+                self.condition.notify_all()
+
+    @contextmanager
     def slot(self, kind, task, *, priority=0):
         from .execution_control import progress_event, RequestBlocked
         with self.condition:
@@ -141,26 +179,33 @@ class RenderScheduler:
             ticket = (float(priority), self.sequence, task)
             self.waiting.append(ticket)
             progress_event('task', task, '等待渲染资源', state='queued', detail=kind)
-            while True:
-                if self.stop_path and Path(self.stop_path).exists():
-                    self.waiting.remove(ticket)
-                    self.condition.notify_all()
-                    raise RequestBlocked('execution_stop_requested')
-                resources = available_resources()
-                expected = self.allocation.get('memory_per_worker_bytes') or 0
-                free = resources.get('memory_available_bytes')
-                head = max(self.waiting, key=lambda item: (item[0], -item[1]))
-                if (head == ticket and len(self.active) < self.allocation['workers']
-                        and sum(row['threads'] for row in self.active.values()) < self.allocation['cpu_count']
-                        and (not free or not expected or free >= expected)):
-                    break
-                self.condition.wait(.5)
+            try:
+                while True:
+                    if self.stop_path and Path(self.stop_path).exists():
+                        raise RequestBlocked('execution_stop_requested')
+                    resources = available_resources()
+                    expected = self.allocation.get('memory_per_worker_bytes') or 0
+                    free = resources.get('memory_available_bytes')
+                    capacity = max(self.memory_capacity or 0, free or 0)
+                    reserved_threads = sum(row['threads'] for row in self.reserved.values())
+                    used_memory = sum(row.get('memory_bytes',0) for row in self.active.values()) + sum(row['memory_bytes'] for row in self.reserved.values())
+                    head = max(self.waiting, key=lambda item: (item[0], -item[1]))
+                    if (head == ticket and len(self.active) < self.allocation['workers']
+                            and sum(row['threads'] for row in self.active.values())+reserved_threads < self.allocation['cpu_count']
+                            and (not capacity or used_memory+expected <= capacity)
+                            and (not free or not expected or free >= expected)):
+                        break
+                    self.condition.wait(.5)
+            except BaseException:
+                self.waiting.remove(ticket)
+                self.condition.notify_all()
+                raise
             self.waiting.remove(ticket)
             threads = max(1, min(self.allocation['cpu_count']//self.allocation['workers'],
-                self.allocation['cpu_count']-sum(row['threads'] for row in self.active.values()),
+                self.allocation['cpu_count']-sum(row['threads'] for row in self.active.values())-reserved_threads,
                 _positive_override('MANIMIND_RENDER_THREADS', self.allocation['cpu_count'])))
             self.active[ticket[1]] = {'kind':kind, 'task':task, 'started':time.monotonic(), 'overlap':len(self.active)+1,
-                                    'threads':threads, 'thread_id':get_ident()}
+                                    'threads':threads, 'thread_id':get_ident(), 'memory_bytes':expected}
             for row in self.active.values():
                 row['overlap'] = max(row['overlap'], len(self.active))
             progress_event('resources','render.pool','本地渲染资源',active=len(self.active),workers=self.allocation['workers'],queued=len(self.waiting))

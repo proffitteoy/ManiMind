@@ -116,7 +116,7 @@ def _validate_production_response(raw, *, role_id, recipe, plan, payload, valida
                 raise ValueError('approved_narrative_contract_changed')
     if recipe.name == 'swiss-shot-plan':
         from .swiss_production import validate_shot_plan
-        validate_shot_plan(parsed.get('swiss_shots'), payload['entries'])
+        parsed['swiss_shots']=validate_shot_plan(parsed.get('swiss_shots'), payload['entries'],normalize=True)
     return validate(parsed) if validate else parsed
 
 

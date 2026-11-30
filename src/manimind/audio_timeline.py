@@ -209,11 +209,20 @@ def validate_timeline(plan, script: dict, *, require_confirmed: bool = True, tim
     expected = {r['segment_id']: r['narration'] for r in script['script_outline'] if r.get('narration')}
     if (not set(timeline.get('segments', {})).issubset(expected) or
             (not allow_partial and set(timeline.get('segments', {})) != set(expected))):
-        raise ValueError('timeline_segment_coverage_mismatch')
+        failure = ValueError('timeline_segment_coverage_mismatch')
+        failure.audio_diagnostic = {
+            'missing_segments': [{'segment_id':r['segment_id'], 'title':r.get('title') or r['segment_id']}
+                for r in script['script_outline'] if r['segment_id'] in expected
+                and r['segment_id'] not in timeline.get('segments', {})],
+            'unexpected_segments': sorted(set(timeline.get('segments', {}))-set(expected))}
+        raise failure
     timing_path=Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
     timing=json.loads(timing_path.read_text(encoding='utf-8')) if timing_path.is_file() else {}
     master_count=None
-    if timing.get('synthesis_scope')=='complete_narration':
+    if timing.get('synthesis_scope')=='audio_prefix_candidate':
+        from .streaming_audio import require_candidate
+        require_candidate(plan)
+    if timing.get('synthesis_scope') in {'complete_narration','audio_prefix_candidate'}:
         path=Path(timing['complete_audio_path'])
         if hashlib.sha256(path.read_bytes()).hexdigest()!=timing['complete_audio_sha256']:
             raise ValueError('complete_narration_waveform_changed')
@@ -286,6 +295,9 @@ def update_timeline(plan, script: dict, segment_id: str, *, sentences: list, boo
 
 def measured_audio_words(plan) -> list[dict]:
     """Read independent ASR anchors bound to this WAV and its saved report."""
+    if (getattr(plan,'production_context',None) or {}).get('stream_candidate'):
+        from .streaming_audio import candidate_words
+        return candidate_words(plan)
     timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
     reference = timing.get('audio_quality',{}).get('complete_take_review',{})
     if not reference.get('report_path'):
@@ -352,6 +364,12 @@ def measured_markers(plan, script: dict) -> set[int]:
             markers.update(origin+round(t*rate) for t in cut_times(span))
     for word in measured_audio_words(plan):
         markers.update((word['start_sample'],word['end_sample']))
+    if not (getattr(plan,'production_context',None) or {}).get('stream_candidate') and timing.get('stream_recording'):
+        from .streaming_audio import ready_candidates
+        for record in ready_candidates(plan):
+            markers.update((record['snapshot']['start_sample'],record['snapshot']['end_sample']))
+            for word in record['words']:
+                markers.update((word['start_sample'],word['end_sample']))
     return markers
 
 

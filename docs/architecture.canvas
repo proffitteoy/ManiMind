@@ -129,7 +129,7 @@
       "y": 40,
       "width": 320,
       "height": 260,
-      "text": "# 角色与工作循环\n\nlead / explorer / planner / coordinator\nHTML / SVG / Manim：agent_harness\nLangChain create_agent → 受限候选工具\n读写 / 修改 / 检查 / 渲染 / 提交\n图像路由可读取 SHA 绑定的 QA 帧\n提交后仍须独立 reviewer 与人工确认\nworker_adapters._controlled_worker：起始源码冻结 / 媒体QA / 工具缓存",
+      "text": "# 角色与工作循环\n\nlead / explorer / planner / coordinator\nHTML / SVG / Manim：agent_harness\nLangChain create_agent → 受限候选工具\n读写 / 修改 / 检查 / 渲染 / 提交\n图像路由可读取 SHA 绑定的 QA 帧\n提交后仍须独立 reviewer 与人工确认\nworker_adapters._controlled_worker：起始源码冻结 / 媒体QA / 工具缓存\n同任务最近候选恢复，不复制验证/提交；未知副作用仍阻断\n源码逐次SHA写入；版本冲突独立有界计数\n检查点每线程/namespace保留最新3个，保留完整消息与待执行写入",
       "color": "2"
     },
     {
@@ -238,7 +238,7 @@
       "width": 800,
       "height": 240,
       "color": "3",
-      "text": "# production_quality / audio_timeline / review_evidence\n\n完整录音先保存，ASR与声学疑点为提示\nSoundFile解码/librosa重采样 → Whisper数组接口\n分镜使用段落实测范围或核验后的ASR词时间，段落缺口独立保留\n会话ASR报告经SHA/WAV/时间范围校验 → 分镜逐词采样输入\n口播替换 + ASR内容 / 已确认句级时间 → 分镜前及每镜对应门禁\n无对应证据的剩余正文不能挂到尾部；整体试听不替代对齐\n完整正文/WAV覆盖；各媒介节拍≤45秒；旧方案与缓存预览重验\n可信范围继续预览，完整且确认的段落/句级字幕后交付\n真实关键帧与独立图片审核不可跳过\ncaption_track: 原稿+确认句级时间 → Manim透明条 → 合成审核帧\n字幕轨/源码/帧SHA绑定，状态查询只读\n字幕分行保留西文/数值/显式公式；原稿与实测时间不变\n叙事审核：主线/抽象层次/认知衔接\n失败须给正文位置、原因和修法\n断句记录/tts_text SHA与完整WAV绑定；旧整稿不强制重录\nHTML先快速浏览器/关键时刻预检，再完整帧导出和最终审核\n静态采样证据不冒充完整视频；PNG直接管道交FFmpeg"
+      "text": "# production_quality / audio_timeline / review_evidence\n\n完整录音先保存，ASR与声学疑点为提示\nSoundFile解码/librosa重采样 → Whisper数组接口\n分镜使用段落实测范围或核验后的ASR词时间，段落缺口独立保留\n会话ASR报告经SHA/WAV/时间范围校验 → 分镜逐词采样输入\n口播替换 + ASR内容 / 已确认句级时间 → 分镜前及每镜对应门禁\n无对应证据的剩余正文不能挂到尾部；整体试听不替代对齐\n完整正文/WAV覆盖；各媒介节拍≤45秒；旧方案与缓存预览重验\n可信范围继续预览，完整且确认的段落/句级字幕后交付\n真实关键帧与独立图片审核不可跳过\ncaption_track: 原稿+确认句级时间 → Manim透明条 → 合成审核帧\n字幕轨/源码/帧SHA绑定，状态查询只读\n字幕分行保留西文/数值/显式公式；原稿与实测时间不变\n叙事审核：主线/抽象层次/认知衔接\n失败须给正文位置、原因和修法\n断句记录/tts_text SHA与完整WAV绑定；旧整稿不强制重录\nHTML先快速浏览器/关键时刻预检，再完整帧导出和最终审核\n静态采样证据不冒充完整视频；PNG直接管道交FFmpeg\ncaption_timeline：人工句级时间或WAV绑定ASR唯一词边界\n只读字幕映射共用于轨道/审核/SRT/交付，不回写confirmed\n图片审核整批回执先保存，独立退回进入定向自动返修"
     },
     {
       "id": "node-shared-design",
@@ -268,7 +268,7 @@
       "width": 800,
       "height": 375,
       "color": "4",
-      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / SQLite / 项目写锁\ncommand：checkpoint/版本准入，取消先发信号\nGraph直接执行stages，不回调control制作业务\ncontrol：冻结准入 / 批准 / 路由 / 直接依赖失效\nprepare冻结原会话slot/输入/路由/资源与版本\nbegin_stage复核原绑定，含本地交付producer\n制作节点 → 独立human interrupt，不重放生成\nGraph保存结果，退出清除production_context\nstatus在detached plan派生阶段和task_results\nGraph优先；无Graph只读旧任务JSON\nAPI/CLI外层也取同一canonical视图\n无Graph不建库；不写原文缓存或trace索引\n只读WAL可能产生SQLite连接辅助文件\nrun_all/run_to_review均为advance同一函数\n独立镜头批次 → captions → final人审 → delivery\n旧冻结清单保留，源码变化拒绝后显式重新预检\nnarrative_first_required：新项目固定，旧记录不补写\nnarrative.options → 人工选路/编辑 → versions/narrative\n退回事实或叙事：撤销对应批准及下游\nessential默认：路线/讲稿/试听/最终观看四类人工停点\n分镜与批次automated_checks/validated_at；不伪造人工approved_at\nstepwise保留样片/小批次复查；最终独立审核仍强制\nRenderScheduler显式传给worker/字幕；临时对象不进入Graph"
+      "text": "# production_graph.py + production_control.py\n\nLangGraph 唯一制作状态 / SQLite / 项目写锁\ncommand：checkpoint/版本准入，取消先发信号\nGraph直接执行stages，不回调control制作业务\ncontrol：冻结准入 / 批准 / 路由 / 直接依赖失效\nprepare冻结原会话slot/输入/路由/资源与版本\nbegin_stage复核原绑定，含本地交付producer\n制作节点 → 独立human interrupt，不重放生成\nGraph保存结果，退出清除production_context\nstatus在detached plan派生阶段和task_results\nGraph优先；无Graph只读旧任务JSON\nAPI/CLI外层也取同一canonical视图\n无Graph不建库；不写原文缓存或trace索引\n只读WAL可能产生SQLite连接辅助文件\nrun_all/run_to_review均为advance同一函数\n独立镜头批次 → captions → final人审 → delivery\n旧冻结清单保留，源码变化拒绝后显式重新预检\nnarrative_first_required：新项目固定，旧记录不补写\nnarrative.options → 人工选路/编辑 → versions/narrative\n退回事实或叙事：撤销对应批准及下游\nessential默认：路线/讲稿/试听/最终观看四类人工停点\n分镜与批次automated_checks/validated_at；不伪造人工approved_at\nstepwise保留样片/小批次复查；最终独立审核仍强制\nRenderScheduler显式传给worker/字幕；临时对象不进入Graph\n用户Markdown → 本地定稿；human_authority不伪造模型审核\nfinal结构化退回 → 原return/worker → 实测校验与独立重审\nvisual_repair_attempts沿用轮数预算；只撤销目标镜头批准"
     },
     {
       "id": "node-request-control",
@@ -279,6 +279,16 @@
       "height": 240,
       "color": "1",
       "text": "# execution_control.py + llm_client.py\n\nrequest_task准入 / ControlledChatModel → 原 HTTP 请求账本\n两协议保留推理续接；工具结果齐全后发送图片\n未知结果阻断；人工对账认领响应或明确处置\n执行决定不可变，账单可独立追加，原费用保留\n回执绑定 AI 轮次、参数与实际图片观察\nLangChain 1.5.2 / core 1.8.5 / Graph 1.2.24 / SQLite 3.1.3\nperformance.py：环境画像/工具级资源准入/独立Agent与渲染名额\nCPU预算+实测子进程树内存；图形和编码共享资源\nperformance-profile.json为可重建提示，performance.jsonl为会话测量\n只调整后续准入，不抢占活跃任务；主线制作与账本状态不变"
+    },
+    {
+      "id": "node-streaming-audio",
+      "type": "text",
+      "x": 1210,
+      "y": 1410,
+      "width": 450,
+      "height": 360,
+      "color": "4",
+      "text": "# streaming_audio.py（可选）\n\nMANIMIND_STREAM_AUDIO=1；一次整稿generate\n实例decoder hook → 有界队列 → 不可变PCM/有限WAV\n单实例窗口ASR → 完整段落实测边界稳定 → 既有planner/worker\nTTS/ASR/实际渲染共享CPU与内存准入；模型等待不占渲染名额\naudio节点协调，退出停止新增候选并回收线程/进程\n候选context在session/audio-stream/take/candidates\n无第二个Graph；请求共用父项目账本/预算/停止信号\n完整WAV保存及整体试听后，storyboard节点核验并采纳\nPCM/正文/来源/ASR/规则/媒体SHA匹配；只补剩余画面\n窗口时间只服务对应候选；完整ASR、字幕保留独立来源\n录音回执恢复take引用；无效候选回原流程，不自动重配音\n最终独立审核、人工观看和正式交付门禁照常执行"
     }
   ],
   "edges": [
@@ -581,6 +591,30 @@
       "toNode": "node-taskboard",
       "toSide": "left",
       "label": "批准与任务投影"
+    },
+    {
+      "id": "edge-audio-stream-workflow",
+      "fromNode": "node-workflow",
+      "fromSide": "bottom",
+      "toNode": "node-streaming-audio",
+      "toSide": "left",
+      "label": "audio协调 / storyboard采纳"
+    },
+    {
+      "id": "edge-audio-stream-session",
+      "fromNode": "node-streaming-audio",
+      "fromSide": "top",
+      "toNode": "node-session-runtime",
+      "toSide": "bottom",
+      "label": "不可变快照 / ASR / 候选引用"
+    },
+    {
+      "id": "edge-audio-stream-ledger",
+      "fromNode": "node-streaming-audio",
+      "fromSide": "left",
+      "toNode": "node-request-control",
+      "toSide": "right",
+      "label": "同一账本与资源池"
     }
   ]
 }

@@ -384,3 +384,87 @@ def test_parallel_context_packets_and_trace_summary_keep_every_record(tmp_path,m
     assert len(query_traces(plan,'parallel'))==12
     events=Path(plan.runtime_layout.session_context_root)/'parallel/events.jsonl'
     assert len([json.loads(line) for line in events.read_text(encoding='utf-8').splitlines()])==12
+
+
+@pytest.mark.parametrize('winerror',[5,32,33])
+def test_atomic_json_retries_windows_sharing_errors_without_rewriting_or_truncating(tmp_path,monkeypatch,winerror):
+    from manimind import artifact_store as store
+    target=tmp_path/'project-plan.json'
+    store.write_json(target,{'old':'完整旧快照'})
+    before=target.read_bytes()
+    replacement=store.os.replace
+    attempts,sleeps=[],[]
+    def replace(source,destination):
+        attempts.append(Path(source))
+        assert target.read_bytes()==before
+        assert json.loads(Path(source).read_text(encoding='utf-8'))=={'new':'完整新快照'}
+        if len(attempts)<=2:
+            error=PermissionError('temporary Windows file sharing violation')
+            error.winerror=winerror
+            raise error
+        replacement(source,destination)
+    monkeypatch.setattr(store.os,'replace',replace)
+    monkeypatch.setattr(store.time,'sleep',sleeps.append)
+    store.write_json(target,{'new':'完整新快照'})
+    assert len(attempts)==3 and len(set(attempts))==1 and sleeps==[.01,.025]
+    assert json.loads(target.read_text(encoding='utf-8'))=={'new':'完整新快照'}
+    assert not list(tmp_path.glob('.*.tmp'))
+
+
+@pytest.mark.parametrize('winerror,attempts_expected',[(5,7),(None,1)])
+def test_atomic_json_failed_replace_keeps_old_file_and_reclaims_its_temporary_file(tmp_path,monkeypatch,winerror,attempts_expected):
+    from manimind import artifact_store as store
+    target=tmp_path/'snapshot.json'
+    store.write_json(target,{'old':'must survive'})
+    before=target.read_bytes()
+    error=PermissionError('persistent access failure')
+    if winerror is not None:error.winerror=winerror
+    attempts=[]
+    def fail(*args):
+        attempts.append(1)
+        raise error
+    monkeypatch.setattr(store.os,'replace',fail)
+    monkeypatch.setattr(store.time,'sleep',lambda _:None)
+    with pytest.raises(PermissionError) as caught:
+        store.write_json(target,{'new':'not committed'})
+    assert caught.value is error and len(attempts)==attempts_expected
+    assert target.read_bytes()==before and not list(tmp_path.glob('.*.tmp'))
+
+
+@pytest.mark.skipif(__import__('os').name!='nt',reason='actual Windows sharing violation')
+def test_atomic_json_recovers_after_actual_windows_reader_releases_file(tmp_path,monkeypatch):
+    import ctypes
+    from ctypes import wintypes
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from manimind import artifact_store as store
+    target=tmp_path/'project-plan.json'
+    store.write_json(target,{'old':'保留旧文件'})
+    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+    kernel.CreateFileW.argtypes=[wintypes.LPCWSTR,wintypes.DWORD,wintypes.DWORD,ctypes.c_void_p,
+                                wintypes.DWORD,wintypes.DWORD,wintypes.HANDLE]
+    kernel.CreateFileW.restype=wintypes.HANDLE
+    kernel.CloseHandle.argtypes=[wintypes.HANDLE]
+    handle=kernel.CreateFileW(str(target),0x80000000,3,None,3,0x80,None)
+    assert handle!=wintypes.HANDLE(-1).value,ctypes.get_last_error()
+    blocked=Event()
+    replacement=store.os.replace
+    observed=[]
+    def replace(*args):
+        try:return replacement(*args)
+        except OSError as exc:
+            observed.append(exc.winerror)
+            blocked.set()
+            raise
+    monkeypatch.setattr(store.os,'replace',replace)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(store.write_json,target,{'new':'更新完成','text':'字'*40000})
+        try:
+            assert blocked.wait(2)
+            assert json.loads(target.read_text(encoding='utf-8'))=={'old':'保留旧文件'}
+        finally:
+            kernel.CloseHandle(handle)
+        future.result(timeout=3)
+    assert observed and set(observed)<={5,32,33}
+    assert json.loads(target.read_text(encoding='utf-8'))['new']=='更新完成'
+    assert not list(tmp_path.glob('.*.tmp'))

@@ -133,6 +133,8 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
     report['report_path']=str(path.resolve())
     path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     if issues:
+        # The structured diagnostic retains frames and OCR. Keep exception
+        # messages short so wrapper exceptions do not recursively embed JSON.
         summary='; '.join(f"{item['reason']}@{item['time_seconds']:.3f}s: "+', '.join(
             f"{metric['metric']}={metric['actual']}, expected{metric['comparison']}{metric['threshold']}"
             for metric in item['metrics']) for item in issues[:3])

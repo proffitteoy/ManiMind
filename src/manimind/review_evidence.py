@@ -21,9 +21,9 @@ def _file(path: str, root: Path) -> tuple[Path, str]:
 
 def review_units(plan, evidence: list[dict], script: dict, *, compose_captions=False) -> list[dict]:
     root = Path(plan.runtime_layout.output_dir)
-    from .artifact_store import load_summarize_context
+    from .artifact_store import load_summarize_context as _load_summarize_context
     from .production_quality import source_fingerprint
-    facts=load_summarize_context(plan,'unused')
+    facts=_load_summarize_context(plan,'unused')
     fact_context={k:facts[k] for k in ('research_summary','formula_catalog','source_highlights') if k in facts}
     facts_sha=source_fingerprint(plan)
     from .production_control import _read
@@ -33,8 +33,8 @@ def review_units(plan, evidence: list[dict], script: dict, *, compose_captions=F
     origins = {row['shot_id']:row['start_sample']/captions['sample_rate']
                for row in board.get('shots',[])} if captions else {}
     if captions and not origins:
-        from .audio_timeline import validate_timeline
-        timeline = validate_timeline(plan,script)
+        from .caption_track import caption_timeline
+        timeline = caption_timeline(plan,script)
         cursor = 0.0
         for row in script['script_outline']:
             span = timeline['segments'][row['segment_id']]
@@ -164,15 +164,27 @@ def audit_visual_units(plan, session_id: str, cfg, units: list[dict], call) -> l
     def cache_path(unit):
         limits=resources['audit' if unit.get('formulas') else 'visual_audit']
         return root/(digest([unit['binding'],{**policy,'resources':limits}])+'.json')
-    cached, pending = {}, []
+    def blocked_error(results):
+        blocked=[result for result in results if result['status']!='ok']
+        error=ValueError('visual_unit_review_blocked:'+','.join(r['unit_id'] for r in blocked))
+        error.quality_diagnostic={'scope':'independent_visual_review','blocked_units':blocked,
+            'detail':'审核退回结果不是执行异常；按具体镜头修复后重审，不改讲稿、录音或既有批准。'}
+        return error
+    cached, pending, rejected = {}, [], []
     for unit in units:
         path = cache_path(unit)
         if path.exists():
             prior = json.loads(path.read_text(encoding='utf-8'))
-            if prior.get('binding')==unit['binding'] and prior.get('status')=='ok':
-                cached[unit['unit_id']] = prior
-                continue
+            if prior.get('binding')==unit['binding']:
+                if prior.get('status')=='ok':
+                    cached[unit['unit_id']] = prior
+                    continue
+                if prior.get('status')=='block':
+                    rejected.append(prior)
+                    continue
         pending.append(unit)
+    if rejected:
+        raise blocked_error(rejected)
     from .models import PipelineStage
     batches=[]
     for name,limits in resources.items():
@@ -190,23 +202,44 @@ def audit_visual_units(plan, session_id: str, cfg, units: list[dict], call) -> l
         results = []
         for unit in batch:
             check = checks[unit['unit_id']]
-            if check.get('status')!='ok' or not str(check.get('evidence','')).strip():
-                raise ValueError('visual_unit_review_blocked:'+unit['unit_id'])
+            passed=check.get('status')=='ok' and bool(str(check.get('evidence','')).strip())
             swiss_check = swiss.get(unit['unit_id'])
             if unit['swiss']:
                 for name in ('system','flatness','hierarchy','chart_match'):
                     item = (swiss_check or {}).get(name,{})
                     if item.get('status')!='ok' or not str(item.get('evidence','')).strip():
-                        raise ValueError('swiss_image_review_blocked:'+unit['unit_id'])
-            result = {'unit_id':unit['unit_id'],'binding':unit['binding'],'status':'ok',
-                      'check':check,'swiss_check':swiss_check,'request':meta}
+                        passed=False
+            result = {'unit_id':unit['unit_id'],'binding':unit['binding'],'status':'ok' if passed else 'block',
+                      'check':check,'swiss_check':swiss_check,'request':meta,
+                      'summary':reply.get('summary'), 'risk_notes':reply.get('risk_notes',[]),
+                      'must_check':reply.get('must_check',[])}
             _write_json(cache_path(unit),result)
             results.append(result)
+        # Save every verdict in a returned batch before stopping, including
+        # successful siblings. A plain continue must not buy the same rejection.
+        if any(result['status']!='ok' for result in results):
+            raise blocked_error(results)
         return results
-    for results in bounded_map(audit_batch, batches,
-                               max_workers=worker_limit('MANIMIND_REVIEW_MAX_WORKERS'), progress_label='图片审核队列'):
-        for result in results:
-            cached[result['unit_id']] = result
+    try:
+        for results in bounded_map(audit_batch, batches,
+                                   max_workers=worker_limit('MANIMIND_REVIEW_MAX_WORKERS'), progress_label='图片审核队列'):
+            for result in results:
+                cached[result['unit_id']] = result
+    except ValueError as exc:
+        if getattr(exc,'quality_diagnostic',{}).get('scope')!='independent_visual_review':
+            raise
+        # bounded_map has joined in-flight batches. Include their rejections so
+        # the graph repairs all known failures together, retaining passed units.
+        rejected=[]
+        for unit in units:
+            path=cache_path(unit)
+            if path.is_file():
+                prior=json.loads(path.read_text(encoding='utf-8'))
+                if prior.get('binding')==unit['binding'] and prior.get('status')=='block':
+                    rejected.append(prior)
+        if rejected:
+            raise blocked_error(rejected) from exc
+        raise
     return [cached[u['unit_id']] for u in units]
 
 
@@ -215,11 +248,16 @@ def compact_final_payload(plan, script: dict, evidence: list[dict], audits: list
         check = check or {}
         text = str(check.get('evidence',''))
         return {'status':check.get('status'),'evidence':text[:limit],'truncated':len(text)>limit}
-    receipt = script['production_quality']['final_audit']
+    authority=script['production_quality'].get('human_authority')
+    receipt = script['production_quality'].get('final_audit',{})
     preparation_checks={c.get('name'):c for c in receipt.get('audit',{}).get('evidence_checks',[])}
     preparation = {'candidate_sha256':receipt.get('candidate_sha256'),'status':receipt.get('status'),
                    'checks':[{'name':name,**check_summary(preparation_checks.get(name),240)}
                              for name in ('mathematics','claim_scope','continuity','spoken_language','language_consistency','visual_load')]}
+    if authority:
+        preparation={'status':'human_final','authority':authority,
+                     'candidate_sha256':script['production_quality']['script_sha256'],
+                     'scope':'User-authored final manuscript. Do not judge, rewrite or reject its content or style.'}
     summaries = []
     for audit in audits:
         summary = {k:audit[k] for k in ('unit_id','binding','status')}
@@ -239,7 +277,10 @@ def compact_final_payload(plan, script: dict, evidence: list[dict], audits: list
                              'dispatch_decision':e.get('metadata',{}).get('dispatch_decision')}
                             for e in evidence],
             'operation_key':digest([a['binding'] for a in audits]),
-            'review_scope':'Validate whole-film claims, narration and transitions using bound text and visual audits; do not claim to have listened to audio.'}
+            'review_scope':('The human manuscript is authoritative. Check only whether visuals, captions and execution match it; '
+                            'do not re-audit or reject the manuscript content or style. Do not claim to have listened to audio.'
+                            if authority else
+                            'Validate whole-film claims, narration and transitions using bound text and visual audits; do not claim to have listened to audio.')}
 
 
 def measure_review_packets(plan, script: dict, evidence: list[dict]) -> dict:

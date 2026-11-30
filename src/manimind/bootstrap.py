@@ -116,7 +116,10 @@ def check_tools() -> dict[str, bool]:
     def _path_exists(raw_path: str | None) -> bool:
         if not raw_path:
             return False
-        return Path(raw_path).expanduser().exists()
+        try:
+            return Path(raw_path).expanduser().exists()
+        except OSError:
+            return False
 
     def _tool_available(name: str, *, env_var: str, extra_candidates: list[str]) -> bool:
         if which(name) is not None:
