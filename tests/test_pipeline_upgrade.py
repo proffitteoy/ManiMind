@@ -413,7 +413,7 @@ def test_spoken_repair_continues_through_real_ledger_when_first_repair_is_unchan
                 'full_spoken_text':'模型 '+spoken+'。'}
         return Response({'choices':[{'message':{'content':json.dumps(value,ensure_ascii=False)}}],
                          'usage':{'prompt_tokens':10,'completion_tokens':4}})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     rows=[{'segment_id':'s1','narration':'模型 KNN。'}]
     if resume:
         with pytest.raises(ValueError,match='spoken_reading_audit_blocked'):

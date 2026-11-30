@@ -215,7 +215,7 @@ def _install_worker_model(monkeypatch, source=None):
         return Response({'choices': [{'message': _worker_tool_reply(text, body['messages'])}],
                          'usage': {'prompt_tokens': 10, 'completion_tokens': 4}})
 
-    monkeypatch.setattr('manimind.llm_client.request.urlopen', send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http', send)
 
 
 def _install_text_stub(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -421,7 +421,7 @@ def test_real_worker_harness_sends_each_tool_error_back_to_the_worker_model(tmp_
         calls.append(json.loads(req.data))
         return Response({'choices':[{'message':_worker_tool_reply(text, calls[-1]['messages'])}],
                          'usage':{'prompt_tokens':10,'completion_tokens':4}})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     monkeypatch.setattr('manimind.worker_adapters.load_llm_runtime_config',lambda:cfg)
     monkeypatch.setattr('manimind.worker_adapters._find_tool',lambda *a:'fixture-renderer')
     monkeypatch.setattr('manimind.worker_adapters.inspect_video',visual_report)

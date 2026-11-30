@@ -16,6 +16,209 @@ from manimind.models import SourceBundle, SegmentSpec, SegmentModality
 from manimind.workflow import build_project_plan
 
 
+def test_logged_process_keeps_exit_status_and_redacted_output(tmp_path, monkeypatch):
+    import sys
+    from manimind.execution_control import run_logged_process
+
+    monkeypatch.setenv('TEST_API_KEY', 'fake-test-key-1234')
+    log = tmp_path/'process.log'
+    result = run_logged_process([sys.executable, '-c',
+        'print("fake-test-key-1234"); raise SystemExit(4)'], log_path=log, timeout=3)
+    assert result.returncode == 4
+    assert result.stdout == '<redacted>\n'
+    assert log.read_text(encoding='utf-8') == result.stdout
+    assert result.metrics['elapsed_seconds'] > 0
+
+
+def test_logged_process_passes_working_directory_and_input_file(tmp_path):
+    import sys
+    from manimind.execution_control import run_logged_process
+
+    folder = tmp_path/'task'
+    folder.mkdir()
+    source = tmp_path/'prompt.txt'
+    source.write_bytes('中英文 input\n'.encode('utf-8'))
+    result = run_logged_process([sys.executable, '-c',
+        'import json,os,sys; print(json.dumps([os.getcwd(),sys.stdin.buffer.read().decode("utf-8")]))'],
+        cwd=folder, stdin_path=source, timeout=3)
+    working_directory, text = json.loads(result.stdout)
+    assert Path(working_directory).resolve() == folder.resolve()
+    assert text == '中英文 input\n'
+    assert result.returncode == 0
+
+
+def test_logged_process_does_not_start_after_stop(tmp_path):
+    import sys
+    from manimind.execution_control import run_logged_process
+
+    stop, completed = tmp_path/'stop', tmp_path/'completed'
+    stop.touch()
+    with pytest.raises(RequestBlocked, match='execution_stop_requested'):
+        run_logged_process([sys.executable, '-c',
+            'from pathlib import Path; import sys; Path(sys.argv[1]).touch()', str(completed)],
+            stop_path=stop)
+    assert not completed.exists()
+
+
+@pytest.mark.parametrize('close_output', [False, True])
+def test_logged_process_observes_stop_until_child_exits(tmp_path, close_output):
+    import sys
+    from manimind.execution_control import run_logged_process
+
+    stop, completed = tmp_path/'stop', tmp_path/'completed'
+    child = ('import os,sys,time; from pathlib import Path; '
+             'os.close(1); os.close(2); ' if close_output else
+             'import os,sys,time; from pathlib import Path; ')
+    child += 'time.sleep(.6); Path(sys.argv[1]).touch(); os._exit(0)'
+    timer = threading.Timer(.1, stop.touch)
+    timer.start()
+    try:
+        with pytest.raises(RequestBlocked, match='execution_stop_requested'):
+            run_logged_process([sys.executable, '-u', '-c', child, str(completed)],
+                stop_path=stop, timeout=3)
+    finally:
+        timer.join()
+    assert not completed.exists()
+
+
+@pytest.mark.parametrize('parent_exits', [False, True])
+def test_logged_process_timeout_reaps_descendants(tmp_path, parent_exits):
+    import subprocess
+    import sys
+    import psutil
+    from manimind.execution_control import run_logged_process
+
+    completed, pid_file = tmp_path/'completed', tmp_path/'descendant.pid'
+    grandchild = ('import os,sys,time; from pathlib import Path; '
+                  'Path(sys.argv[1]).write_text(str(os.getpid())); '
+                  'time.sleep(1.6); Path(sys.argv[2]).touch()')
+    parent = ('import subprocess,sys,time; '
+              'subprocess.Popen([sys.executable,"-u","-c",sys.argv[1],sys.argv[2],sys.argv[3]]); '
+              + ('time.sleep(.5)' if parent_exits else 'time.sleep(2)'))
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            run_logged_process([sys.executable, '-u', '-c', parent, grandchild,
+                                str(pid_file), str(completed)], timeout=.8)
+        assert pid_file.is_file(), 'descendant did not reach the test workload'
+        assert not completed.exists()
+        process = psutil.Process(int(pid_file.read_text())) if pid_file.exists() else None
+        assert process is None or not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        pass
+    finally:
+        if pid_file.exists():
+            try:
+                process = psutil.Process(int(pid_file.read_text()))
+                process.kill()
+            except psutil.NoSuchProcess:
+                pass
+
+
+@pytest.mark.parametrize('close_output', [False, True])
+def test_logged_process_owns_descendants_when_parent_exits_immediately(tmp_path, close_output):
+    import sys
+    import psutil
+    from manimind.execution_control import run_logged_process
+
+    stop, completed, pid_file = tmp_path/'stop', tmp_path/'completed', tmp_path/'descendant.pid'
+    grandchild = ('import os,sys,time; from pathlib import Path; '
+                  'Path(sys.argv[1]).write_text(str(os.getpid())); '
+                  + ('os.close(1); os.close(2); ' if close_output else '')
+                  + 'time.sleep(1.6); Path(sys.argv[2]).touch()')
+    parent = ('import os,subprocess,sys; '
+              'subprocess.Popen([sys.executable,"-u","-c",sys.argv[1],sys.argv[2],sys.argv[3]]); os._exit(0)')
+    timer = threading.Timer(.3, stop.touch)
+    timer.start()
+    try:
+        command = [sys.executable, '-u', '-c', parent, grandchild, str(pid_file), str(completed)]
+        if close_output:
+            try:
+                result = run_logged_process(command, stop_path=stop, timeout=3)
+            except RequestBlocked as exc:
+                assert str(exc) == 'execution_stop_requested'
+            else:
+                assert result.returncode == 0
+        else:
+            with pytest.raises(RequestBlocked, match='execution_stop_requested'):
+                run_logged_process(command, stop_path=stop, timeout=3)
+        assert not completed.exists()
+        if pid_file.exists():
+            try:
+                process = psutil.Process(int(pid_file.read_text()))
+                assert not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
+            except psutil.NoSuchProcess:
+                pass
+    finally:
+        timer.join()
+        if pid_file.exists():
+            try:
+                psutil.Process(int(pid_file.read_text())).kill()
+            except psutil.NoSuchProcess:
+                pass
+
+
+def test_logged_process_waits_for_job_exit_before_returning(tmp_path, monkeypatch):
+    import os
+    import sys
+    import psutil
+    from manimind import execution_control as control
+    if os.name != 'nt':
+        pytest.skip('Windows Job Object exit synchronization')
+    create = control._create_windows_process_job
+    timers = []
+    class DelayedClose:
+        def __init__(self, api): self.api = api
+        def __getattr__(self, name): return getattr(self.api, name)
+        def CloseHandle(self, job):
+            timer = threading.Timer(.5, self.api.CloseHandle, args=(job,))
+            timers.append(timer)
+            timer.start()
+            return 1
+    def delayed_job():
+        job, api = create()
+        return job, DelayedClose(api)
+    monkeypatch.setattr(control, '_create_windows_process_job', delayed_job)
+    pid_file = tmp_path/'descendant.pid'
+    child = ('import os,sys,time; from pathlib import Path; '
+             'Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(10)')
+    parent = ('import os,subprocess,sys,time; from pathlib import Path\n'
+              'subprocess.Popen([sys.executable,"-u","-c",sys.argv[1],sys.argv[2]], '
+              'stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n'
+              'while not Path(sys.argv[2]).exists(): time.sleep(.01)\n'
+              'os._exit(0)')
+    try:
+        result = control.run_logged_process([sys.executable, '-u', '-c', parent, child, str(pid_file)], timeout=3)
+        assert result.returncode == 0
+        assert pid_file.is_file()
+        try:
+            psutil.Process(int(pid_file.read_text())).wait(timeout=.01)
+        except psutil.NoSuchProcess:
+            pass
+    finally:
+        for timer in timers: timer.join()
+
+
+def test_logged_process_cancellation_releases_full_output_collector(tmp_path):
+    import sys
+    import time
+    from manimind.execution_control import run_logged_process
+
+    stop = tmp_path/'stop'
+    before = set(threading.enumerate())
+    def consume(line):
+        if line and not stop.exists():
+            time.sleep(.2)  # Let the real producer fill the bounded output queue.
+            stop.touch()
+    with pytest.raises(RequestBlocked, match='execution_stop_requested'):
+        run_logged_process([sys.executable, '-u', '-c',
+            'import time; [print("line"*40) for _ in range(10000)]; time.sleep(10)'],
+            stop_path=stop, on_output=consume)
+    added = set(threading.enumerate()) - before
+    for thread in added:
+        thread.join(timeout=1)
+    assert not any(thread.is_alive() for thread in added)
+
+
 @pytest.mark.parametrize('workers', [1, 2, 3])
 def test_bounded_map_overlaps_work_but_keeps_order_and_limit(workers):
     import time
@@ -86,6 +289,55 @@ def plan(tmp_path, monkeypatch):
 def scope(plan,dep='stable',session='one'):
     return request_task(plan,session,task_id='render.s1.html',stage='dispatch',profile='html',
                         target='s1',dependencies=dep,recipe='render')
+
+
+@pytest.mark.parametrize('redirect_code', [301, 302, 303, 307, 308])
+def test_model_http_redirect_never_forwards_credentials_or_resends(plan, redirect_code):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from manimind.llm_client import _post_json
+
+    source_calls, target_calls = [], []
+    class Target(BaseHTTPRequestHandler):
+        def do_GET(self):
+            target_calls.append(self.headers.get('Authorization'))
+            body = b'{"usage":{"prompt_tokens":1,"completion_tokens":1}}'
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *args): pass
+    target = ThreadingHTTPServer(('127.0.0.1', 0), Target)
+    class Source(BaseHTTPRequestHandler):
+        def do_POST(self):
+            source_calls.append(self.headers.get('Authorization'))
+            self.rfile.read(int(self.headers.get('Content-Length', '0')))
+            self.send_response(redirect_code)
+            self.send_header('Location', f'http://127.0.0.1:{target.server_port}/capture')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+        def log_message(self, *args): pass
+    source = ThreadingHTTPServer(('127.0.0.1', 0), Source)
+    threads = [threading.Thread(target=server.serve_forever, kwargs={'poll_interval':.01})
+               for server in (source, target)]
+    for thread in threads: thread.start()
+    try:
+        with scope(plan):
+            args = dict(url=f'http://127.0.0.1:{source.server_port}/model',
+                api_key='fake-local-fixture-token', payload={'model':'fixture'}, timeout_seconds=3)
+            with pytest.raises(LLMRequestError, match=f'http_{redirect_code}') as caught:
+                _post_json(**args)
+            assert caught.value.metadata['status'] == 'unknown'
+            with pytest.raises(RequestBlocked, match='unknown_or_in_flight'):
+                _post_json(**args)
+        assert source_calls == ['Bearer fake-local-fixture-token']
+        assert target_calls == []
+        summary = ledger_summary(Path(plan.runtime_layout.project_context_dir))
+        assert summary['sends'] == summary['unresolved_sends'] == 1
+    finally:
+        for server in (source, target):
+            server.shutdown()
+            server.server_close()
+        for thread in threads: thread.join(timeout=2)
 
 
 @pytest.mark.parametrize('relative', [
@@ -439,7 +691,7 @@ def test_parse_failure_still_preserves_usage_and_request_payload_controls(plan,m
         captured.append(json.loads(req.data))
         return Response({'id':'provider-id','choices':[{'message':{'content':'not json'}}],
                          'usage':{'prompt_tokens':50,'completion_tokens':10}})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         with pytest.raises(LLMRequestError) as error:
             generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='task')
@@ -455,7 +707,7 @@ def test_research_allows_reasoning_and_complete_answer_in_one_output_budget(plan
         return Response({'choices':[{'finish_reason':'stop','message':{'content':'{"complete":true}'}}],
             'usage':{'prompt_tokens':20954,'completion_tokens':14000,
                      'completion_tokens_details':{'reasoning_tokens':10000}}})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with request_task(plan,'one',task_id='explore.references',stage='summarize',profile='research',dependencies='paper'):
         result,meta=generate_json_for_role(cfg=config(),role_id='explorer',instructions='rules',prompt='extract')
     assert result=={'complete':True}
@@ -473,7 +725,7 @@ def test_truncated_response_keeps_usage_and_explicit_resume_requests_a_new_answe
             return Response({'choices':[{'finish_reason':'stop','message':{'content':'{"complete":true}'}}]})
         return Response({'choices':[{'finish_reason':'length','message':{'content':'{"unfinished":'}}],
                          'usage':{'prompt_tokens':50,'completion_tokens':8192}})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         with pytest.raises(LLMRequestError,match='output_truncated'):
             generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='task')
@@ -506,7 +758,7 @@ def test_output_limit_is_sent_only_when_explicitly_configured(plan,monkeypatch,w
         calls.append(json.loads(req.data))
         return Response({'choices':[{'message':{'content':'{"complete":true}'}}],
             'output':[{'type':'message','content':[{'type':'output_text','text':'{"complete":true}'}]}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     cfg=config();cfg.worker.wire_api=wire_api
     with scope(plan):
         result,_=generate_json_for_role(cfg=cfg,role_id='html_worker',instructions='rules',prompt='task')
@@ -532,7 +784,7 @@ def test_failed_format_repair_can_resume_without_resetting_the_ledger(plan,monke
         calls.append(1)
         text='not json' if len(calls)<3 else '{"complete":true}'
         return Response({'choices':[{'message':{'content':text}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         with pytest.raises(LLMRequestError,match='model_output_not_json_object'):
             generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='task')
@@ -566,7 +818,7 @@ def test_actual_images_sent_and_unsupported_route_blocks_before_http(plan,monkey
     calls=[]
     def send(req,timeout):
         calls.append(json.loads(req.data));return Response({'choices':[{'message':{'content':'{}'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     cfg=config()
     with request_task(plan,'one',task_id='review.outputs',stage='review',profile='audit',dependencies='frames'):
         generate_json_for_role(cfg=cfg,role_id='reviewer',instructions='rules',prompt='inspect',
@@ -677,7 +929,7 @@ def test_transport_retry_does_not_exhaust_format_repair_or_future_manual_resume(
         if len(calls)==1:
             raise HTTPError(req.full_url,429,'rate limited',{},io.BytesIO(b'try later'))
         return Response({'choices':[{'message':{'content':'not json'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         with pytest.raises(LLMRequestError,match='model_output_not_json_object'):
             generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='first')
@@ -693,7 +945,7 @@ def test_malformed_json_repairs_once_and_reuses_both_responses_on_resume(plan,mo
         calls.append(json.loads(req.data))
         text=broken if len(calls)==1 else '{"research_summary":"事实","nested":{"value":1}}'
         return Response({'choices':[{'message':{'content':text}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     for session in ('first','resumed'):
         with scope(plan,session=session):
             result,meta=generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='initial')
@@ -712,7 +964,7 @@ def test_bad_json_stops_at_configured_correction_limit(plan,monkeypatch,rounds):
     def send(req,timeout):
         calls.append(1)
         return Response({'choices':[{'message':{'content':'{"incomplete":'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         with pytest.raises(LLMRequestError,match='model_output_not_json_object'):
             generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='initial')
@@ -733,7 +985,7 @@ def test_each_correction_receives_the_latest_output_and_specific_error(plan,monk
         if value['version']<3:
             raise ValueError('$.replacements[%d].written does not match source span'%value['version'])
         return value
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         result,meta=generate_json_for_role(cfg=cfg,role_id='coordinator',instructions='rules',prompt='original task',validate=validate)
     assert result=={'version':3} and meta['contract_repair']['attempts']==2
@@ -756,7 +1008,7 @@ def test_new_session_continues_from_the_last_failed_correction(plan,monkeypatch)
     def validate(value):
         if value['version']<3:raise ValueError('current failure '+str(value['version']))
         return value
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     args=dict(cfg=config(),role_id='coordinator',instructions='rules',prompt='task',validate=validate)
     with scope(plan):
         with pytest.raises(ValueError,match='current failure 2'):generate_json_for_role(**args)
@@ -782,7 +1034,7 @@ def test_local_validation_fix_rechecks_the_latest_response_without_buying_anothe
     def validate(value):
         if not accept[0]:raise ValueError('old local locator failed')
         return value
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     args=dict(cfg=config(),role_id='lead',instructions='rules',prompt='task',validate=validate)
     with scope(plan):
         with pytest.raises(ValueError):generate_json_for_role(**args)
@@ -800,7 +1052,7 @@ def test_unknown_correction_result_stays_blocked_after_session_resume(plan,monke
         calls.append(json.loads(req.data))
         if len(calls)>1:raise URLError('connection dropped during correction')
         return Response({'choices':[{'message':{'content':'broken output'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     args=dict(cfg=config(),role_id='coordinator',instructions='rules',prompt='task')
     with scope(plan):
         with pytest.raises(LLMRequestError):generate_json_for_role(**args)
@@ -820,7 +1072,7 @@ def test_empty_worker_output_is_returned_as_feedback_before_tool_validation(plan
         text='' if len(calls)==1 else '<svg></svg>'
         return Response({'choices':[{'message':{'content':text}}]} if wire_api=='chat_completions' else
             {'output':[{'type':'message','content':[{'type':'output_text','text':text}]}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         result,_=generate_text_for_role(cfg=cfg,role_id='svg_worker',instructions='rules',prompt='task',
             validate=lambda text:validated.append(text) or text)
@@ -845,7 +1097,7 @@ def test_non_content_failures_never_enter_the_model_correction_loop(plan,monkeyp
         if failure=='auth':raise HTTPError(req.full_url,401,'unauthorized',{},None)
         if failure=='stop':(root/'stop-requested').write_text('stop',encoding='utf-8')
         return Response({'choices':[{'message':{'content':'bad json'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         with pytest.raises((LLMRequestError,RequestBlocked)):
             generate_json_for_role(cfg=config(),role_id='coordinator',instructions='rules',prompt='task')
@@ -1258,7 +1510,7 @@ def test_body_disconnect_keeps_received_headers_and_immutable_timing(plan, monke
                 assert saved['request_id'] == self.headers['x-request-id']
                 return b'{"partial":'
             raise ssl.SSLEOFError('fixture SSL disconnect')
-    monkeypatch.setattr('manimind.llm_client.request.urlopen', lambda *args, **kwargs:BrokenResponse({}))
+    monkeypatch.setattr('manimind.llm_client._open_model_http', lambda *args, **kwargs:BrokenResponse({}))
     with scope(plan):
         with pytest.raises(LLMRequestError) as caught:
             _post_json(url='https://channel.test/v1/chat/completions',api_key='secret',

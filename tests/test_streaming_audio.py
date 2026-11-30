@@ -349,9 +349,17 @@ def test_candidate_isolated_gates_and_formal_adoption_reuses_media(candidate_tak
     state.update(action='storyboard',active_work=work_list(plan,'storyboard'))
     write_project_output(plan,'review.evidence',{'render_evidence':[{'task_id':'render.obsolete.manim'}]})
     previous=read_project_output(plan,'storyboard.master')
+    ready=stream.ready_candidates
+    candidate_checks=[]
+    def checked(current):
+        candidate_checks.append(current.project_id)
+        return ready(current)
+    monkeypatch.setattr(stream,'ready_candidates',checked)
     master=storyboard.build_storyboard(plan=plan,session_id='formal',cfg=object(),
         script=read_project_output(plan,'narration.script'),previous=previous,
         call_role=role_executor.call_json_role)
+    assert len(candidate_checks)<=3
+    monkeypatch.setattr(stream,'ready_candidates',ready)
     commit_storyboard(plan,'formal',master,previous,'offline')
     board=read_project_output(plan,'storyboard.master')
     assert board['stream_adoptions'] and len(board['shots'])==2
@@ -373,6 +381,25 @@ def test_candidate_isolated_gates_and_formal_adoption_reuses_media(candidate_tak
     result=dispatch.run_dispatch_stage(plan=plan,session_id='formal',segment_ids=pending,
                                        call_role=role_executor.call_json_role)
     assert {r['segment_id'] for r in result['render_evidence']}=={adopted,'remaining'}
+
+
+def test_formal_storyboard_revalidates_audio_after_model_wait(candidate_take,monkeypatch):
+    from manimind import role_executor
+    from manimind.production_control import work_list
+    from manimind.stages.storyboard import build_storyboard
+    plan,folder,*_=candidate_take
+    completed_candidate(candidate_take)
+    plan.production_context.update(action='storyboard',active_work=work_list(plan,'storyboard'))
+    root=Path(plan.runtime_layout.project_context_dir)
+    master=Path(stream.read_json(root/'timing_manifest.json')['complete_audio_path'])
+    def changed_after_planning(**kwargs):
+        result=role_executor.call_json_role(**kwargs)
+        master.write_bytes(master.read_bytes()+b'changed after planning')
+        return result
+    with pytest.raises(ValueError,match='(audio|waveform|recording)'):
+        build_storyboard(plan=plan,session_id='changed-after-planning',cfg=object(),
+            script=read_project_output(plan,'narration.script'),
+            previous=read_project_output(plan,'storyboard.master'),call_role=changed_after_planning)
 
 
 @pytest.mark.parametrize('change',['master','media','script','asr','source','scope'])

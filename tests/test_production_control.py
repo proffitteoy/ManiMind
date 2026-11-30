@@ -431,3 +431,62 @@ def test_finalize_voice_option_rejects_before_migration():
     from manimind.post_produce import finalize_delivery
     with pytest.raises(ValueError, match='finalize_tts_provider_retired'):
         finalize_delivery(None, 'not-started', tts_provider='f5_tts')
+
+
+def test_pending_script_uses_producer_record_time_when_filesystem_times_tie(plan, monkeypatch):
+    from types import SimpleNamespace
+    import os
+    from manimind.production_control import pending_script
+    from manimind.models import PipelineStage
+
+    old_script = {'full_narration': '这是第一份旧稿。', 'narrative_contract': {
+        'central_question': '问题', 'throughline': '主线', 'ending_answer': '答案'}}
+    new_script = {**old_script, 'full_narration': '这是第二份新稿。'}
+    old_meta = {'request': {'attempt_id': 22, 'send_finished_at': '2026-11-30T00:00:20Z'}}
+    new_meta = {'request': {'attempt_id': 1, 'send_finished_at': '2026-11-30T00:00:10Z',
+                            'cache_hit': True, 'new_sends': 0}}
+    replies = iter([(old_script, old_meta), (new_script, new_meta)])
+    identities = iter(['0' * 32, 'f' * 32])
+    stamps = iter([1_800_000_000_000_000_001, 1_800_000_000_000_000_002])
+    monkeypatch.setattr(role_executor, 'build_prompt_bundle', lambda **_: SimpleNamespace(
+        packet={}, prompt_sections=[], system_prompt='', user_prompt=''))
+    monkeypatch.setattr(role_executor, 'generate_json_for_role', lambda **_: next(replies))
+    monkeypatch.setattr(role_executor, 'uuid4', lambda: SimpleNamespace(hex=next(identities)))
+    monkeypatch.setattr(role_executor.time, 'time_ns', lambda: next(stamps))
+    for _ in range(2):
+        role_executor._execute_role(cfg=object(), plan=plan, session_id='candidate-order',
+            role_id='coordinator', stage=PipelineStage.PLAN, task_id='plan.storyboard',
+            recipe=SimpleNamespace(name='continuous-script'), payload={}, prompt_cache=None,
+            production=True, persist=False)
+
+    folder = Path(plan.runtime_layout.session_context_root) / 'candidate-order' / 'script-preparation'
+    paths = sorted(folder.glob('*.json'))
+    assert len(paths) == 2
+    for path in paths:
+        os.utime(path, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    before = {path: path.read_bytes() for path in paths}
+    current = {'session_id': 'candidate-order'}
+    assert pending_script(plan, current)[0]['full_narration'] == new_script['full_narration']
+    records = [json.loads(path.read_text(encoding='utf-8')) for path in paths]
+    assert [record['recorded_at_ns'] for record in records] == [
+        1_800_000_000_000_000_001, 1_800_000_000_000_000_002]
+    assert [record['request'] for record in records] == [old_meta['request'], new_meta['request']]
+    assert [record['response'] for record in records] == [old_script, new_script]
+    assert pending_script(plan, current)[0]['full_narration'] == new_script['full_narration']
+    assert {path: path.read_bytes() for path in paths} == before
+
+
+def test_pending_script_reads_legacy_candidates_by_nanosecond_mtime(plan):
+    import os
+    from manimind.production_control import pending_script
+
+    folder = Path(plan.runtime_layout.session_context_root) / 'legacy-order' / 'script-preparation'
+    folder.mkdir(parents=True)
+    for index, text in enumerate(['这是第一份旧稿。', '这是第二份新稿。']):
+        path = folder / f'legacy-{index}.json'
+        _write_json(path, {'recipe': 'continuous-script', 'writing_version': 3,
+            'response': {'full_narration': text, 'narrative_contract': {
+                'central_question': '问题', 'throughline': '主线', 'ending_answer': '答案'}}})
+        stamp = 1_700_000_000_000_000_000 + index * 1000
+        os.utime(path, ns=(stamp, stamp))
+    assert pending_script(plan, {'session_id': 'legacy-order'})[0]['full_narration'] == '这是第二份新稿。'

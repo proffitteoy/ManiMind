@@ -10,7 +10,6 @@ from typing import Any
 
 PRODUCTION_VERSION = 2
 MAX_SCREEN_UNITS = 70
-MAX_LABEL_UNITS = 26
 NARRATION_PROFILE = {
     'register':'自然、克制的科学讲解，保留原稿的中文或英文；全片由同一位讲述者连续解释。',
     'viewpoint':'以客观陈述为主，需要共同操作时中文统一用“我们”、英文用we；不随意切换人称或语体。',
@@ -147,9 +146,6 @@ def validate_script(outline: list[dict], narrative: dict) -> list[dict]:
             labels = beat.get("on_screen_text")
             if not isinstance(labels, list) or any(not isinstance(s, str) for s in labels):
                 issues.append({"segment_id": sid, "reason": "invalid_screen_text"})
-            elif (len(labels) > 4 or sum(map(text_units, labels)) > MAX_SCREEN_UNITS
-                  or any(text_units(s) > MAX_LABEL_UNITS for s in labels)):
-                issues.append({"segment_id": sid, "reason": "screen_text_over_budget"})
             if not isinstance(beat.get("action"), str) or not beat["action"].strip():
                 issues.append({"segment_id": sid, "reason": "missing_visual_action"})
         if abs(end-1) > .001:

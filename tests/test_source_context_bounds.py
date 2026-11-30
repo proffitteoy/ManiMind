@@ -187,6 +187,26 @@ def test_source_scan_cache_resumes_without_buying_reads_and_invalidates_changed_
     assert _source_findings_cache(plan,chunks)[2] is None
 
 
+def test_source_scan_cache_invalidates_changed_research_skill(plan, monkeypatch):
+    from manimind.stages import summarize
+    from manimind.execution_control import digest
+    from manimind.runtime_store import _write_json
+
+    chunks = source_chunks(plan)
+    path, identity, _ = summarize._source_findings_cache(plan, chunks)
+    rows = [{key:[] for key in ('document_findings','formula_candidates','glossary_candidates',
+             'story_beats','risk_flags','source_highlights')} for _ in chunks]
+    _write_json(path, {'identity':identity, 'coverage':[{k:v for k,v in c.items() if k!='excerpt'} for c in chunks],
+                      'findings':rows, 'findings_sha256':digest(rows)})
+    assert summarize._source_findings_cache(plan, chunks)[2] == rows
+    saved = path.read_bytes()
+    skill = Path(summarize.__file__).resolve().parents[3]/'resources/skills/paper-research/SKILL.md'
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda p: read(p)+(b'\nchanged research rule' if p==skill else b''))
+    assert summarize._source_findings_cache(plan, chunks)[2] is None
+    assert path.read_bytes() == saved
+
+
 def test_five_small_findings_go_directly_to_final_summary(plan,monkeypatch):
     from manimind.stages.summarize import _research_payload_fits
     from manimind.prompt_system import lead_summary_recipe
@@ -210,6 +230,11 @@ def test_reported_legacy_json_failure_can_reuse_finished_scans_only_with_matchin
     _write_json(failure,record)
     _write_json(state_path(plan),{'error_ref':str(failure)})
     next(t for t in plan.execution_tasks if t.id=='explore.references').status=TaskStatus.COMPLETED
+    assert _source_findings_cache(plan,chunks)[2] is None
+    import hashlib
+    skill = Path(__file__).resolve().parents[1]/'resources/skills/paper-research/SKILL.md'
+    record['work']['bindings'][str(skill)] = hashlib.sha256(skill.read_bytes()).hexdigest()
+    _write_json(failure,record)
     assert _source_findings_cache(plan,chunks)[2]==rows
     key=next(k for k in record['work']['bindings'] if k.endswith('explorer.md'))
     record['work']['bindings'][key]='changed'

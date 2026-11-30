@@ -332,8 +332,14 @@ def freeze_control(plan,state):
 
 def adapter_review(plan,session_id,**kwargs):
     """Exercise the independent final-review adapter without scheduling a run."""
-    from manimind.review_workflow import apply_human_review_decision
-    return apply_human_review_decision(plan,session_id,_checkpoint_internal=True,**kwargs)
+    from manimind.review_workflow import _record_final_approval
+    from legacy_stage_harness import return_legacy_review
+    decision = kwargs.pop('decision').strip().lower()
+    if decision in {'approve', 'approved'}:
+        return _record_final_approval(plan, session_id, **kwargs)
+    if decision == 'return':
+        return return_legacy_review(plan, session_id, **kwargs)
+    raise ValueError(f'unsupported_review_decision:{decision}')
 
 
 def install_media_tools(monkeypatch):
