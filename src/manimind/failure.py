@@ -46,6 +46,15 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
     else:
         text = str(reason)
     lowered = text.lower()
+    code=str(reason).lower().split(':',1)[0]
+    if code in {'valueerror','runtimeerror'} and ':' in str(reason):
+        code=str(reason).lower().split(':',2)[1]
+    if code in {'swiss_segment_coverage_mismatch','swiss_measured_duration_required',
+                'swiss_shot_plan_required','swiss_shot_id_invalid','swiss_shot_timing_invalid',
+                'swiss_shot_duration_outside_15_45','swiss_chart_selection_required',
+                'swiss_composition_required','swiss_shot_missing','swiss_cue_quote_not_in_narration',
+                'swiss_shot_coverage_incomplete'}:
+        return FailureCategory.SCHEMA_VALIDATION_FAILED
 
     if 'budget' in lowered:
         return FailureCategory.REQUEST_BUDGET
@@ -59,7 +68,8 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
     if 'output_truncated' in lowered:
         return FailureCategory.OUTPUT_TRUNCATED
     if any(value in lowered for value in ('request_result_unknown', 'tool_result_unknown',
-                                          'connection_reset', 'incomplete_read')):
+                                         'unknown_or_in_flight', 'unknown_in_prior_scope',
+                                         'connection_reset', 'incomplete_read')):
         return FailureCategory.REQUEST_UNKNOWN
     if 'timeout' in lowered:
         return FailureCategory.TIMEOUT
@@ -73,7 +83,7 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
     if any(part in lowered for part in ('schema_validation_failed','humanizer_annotation','humanizer_review_',
                                        'coordinator_segment_coverage','review_protocol:')):
         return FailureCategory.SCHEMA_VALIDATION_FAILED
-    if "html_render_failed" in lowered:
+    if "html_render_failed" in lowered or 'html_render_or_visual_quality_failed' in lowered:
         return FailureCategory.HTML_RENDER_FAILED
     if "manim_render_failed" in lowered and "latex_error" in lowered:
         return FailureCategory.MANIM_LATEX_ERROR
@@ -120,6 +130,29 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         message='完整音轨已保存，但后端缺少实测时间戳，已停在对齐前；不会按字数估时或重新逐段配音。'
     if 'timeline_segment_coverage_mismatch' in text or 'timeline_master_coverage_incomplete' in text:
         message='时间映射尚未覆盖完整讲稿和录音，请先输入“重新对齐”或补入实测时间，再继续制作分镜；已有录音和试听批准保留。'
+        missing=getattr(reason,'audio_diagnostic',{}).get('missing_segments',[])
+        if missing:
+            message+=' 缺失段落：'+'、'.join(row['title'] for row in missing)+'。重复“继续”不会补齐时间。'
+    if 'timeline_confirmation_required' in text or 'caption_measured_timing_required' in text:
+        message='字幕缺少已确认的句级时间或可核验的ASR词边界。请补入实测时间（终端“更新时间 <JSON路径>”）；已有画面、录音和试听批准保留，重复“继续”不会补齐缺口。'
+        diagnostic=getattr(reason,'audio_diagnostic',{})
+        if diagnostic.get('segment_id'):
+            message+=' 段落：'+diagnostic['segment_id']+'；待核对原文：'+diagnostic.get('unresolved_text','')+'。'
+    if 'shot_audio_text_correspondence_required' in text:
+        message='正文与所选音频缺少对应证据，已停止分镜和后续制作。请先核对疑点录音：识别不准可补入已确认的实测句级时间；实际漏读须明确退回整稿录音。整体试听批准不替代对齐，继续不会自动重录。'
+    if 'swiss_' in text and category==FailureCategory.SCHEMA_VALIDATION_FAILED:
+        message='HTML分镜计划校验未通过，已停止后续制作。具体错误列出镜头编号、缺失或多余项、期望值与实际值；已有讲稿、录音和返回候选保留，修复流程后复用。'
+    if 'visual_quality_failed' in text or 'too_much_screen_text' in text:
+        message='镜头画面质量检查未通过，已停止本批制作。具体错误列出镜头、时间和实测值/上限，完整报告保留逐行OCR文字与阅读量；继续修正当前镜头，保留其他合格镜头、讲稿和录音。'
+    if 'visual_unit_review_blocked' in text or 'swiss_image_review_blocked' in text:
+        message='独立画面审核已退回具体镜头；继续后由原制作 Agent 自动返修并重审，原讲稿、录音及其他镜头保留。'
+        for unit in getattr(reason,'quality_diagnostic',{}).get('blocked_units',[])[:2]:
+            evidence=unit.get('check',{}).get('evidence','')
+            message+=' '+unit['unit_id']+'：'+str(evidence)[:240]
+    if 'visual_unit_repair_exhausted' in text:
+        message='本轮已达到自动返修轮数，仍未通过独立画面审核，具体意见已保存。输入“继续”可再尝试自动返修；无需手动修改源码，讲稿和录音保留。'
+    if 'agent_source_conflict_limit' in text or 'candidate_source_changed_or_missing' in text:
+        message='制作 Agent 连续使用了过期的候选源码哈希，当前候选和已完成镜头保留。修复后的工具会返回当前哈希并要求逐次修改；输入“继续”恢复未完成镜头，无需手动改源码。'
     if 'tts_formula_reading_required' in text:
         message='公式尚缺明确口播，已在配音前停止；请核对诊断中的公式读法，不让通用数字规范化猜测。'
     if 'spoken_reading_' in text:

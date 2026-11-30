@@ -1107,3 +1107,131 @@ def test_local_compute_summary_keeps_interrupted_generation_unknown_and_excludes
     assert summary['sends']==0 and summary['known_cost']=={}
     assert local['model_generations_recorded']==3 and local['unknown_generation_jobs']==1
     assert local['full_cache_hits']==1 and local['chunk_cache_hits']==2 and not local['api_cost_applicable']
+
+
+@pytest.mark.parametrize('role,recipe_name,stage', [
+    ('explorer', 'explorer-findings', 'summarize'),
+    ('lead', 'lead-summary', 'summarize'),
+    ('reviewer', 'visual-unit-review', 'review'),
+])
+def test_independent_role_operations_send_in_parallel_and_reuse_results(plan, role, recipe_name, stage):
+    from manimind.execution_control import controlled_role
+    from manimind.models import PipelineStage
+    from manimind.prompt_system import PromptRecipe
+
+    barrier = threading.Barrier(3, timeout=5)
+    sent = []
+
+    @controlled_role
+    def call(**kwargs):
+        key = kwargs['payload']['operation_key']
+        def send():
+            sent.append(key)
+            barrier.wait()
+            return {'value': key}
+        return request(send, {'model': 'test', 'prompt': key})
+
+    args = dict(plan=plan, role_id=role, stage=PipelineStage(stage), task_id='parallel-role',
+                recipe=PromptRecipe(recipe_name, '', '', '', ''))
+    def run(index, session):
+        return call(**args, session_id=session, payload={
+            'operation_key': str(index), 'units': [{'unit_id': str(index)}]})
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(lambda index: run(index, 'first'), range(3)))
+    assert [result['value'] for result in results] == ['0', '1', '2']
+    assert sorted(sent) == ['0', '1', '2']
+    for index in range(3):
+        assert run(index, 'reopened')['_control']['cache_hit']
+    assert len(sent) == 3
+
+
+def test_role_partition_does_not_bypass_unknown_results_or_changed_inputs(plan):
+    from manimind.execution_control import controlled_role
+    from manimind.models import PipelineStage
+    from manimind.prompt_system import explorer_recipe
+
+    @controlled_role
+    def call(**kwargs):
+        return request(kwargs['send'], {'model': 'test', 'prompt': kwargs['payload']['operation_key']})
+
+    args = dict(plan=plan, role_id='explorer', stage=PipelineStage.SUMMARIZE,
+                task_id='explore.references', recipe=explorer_recipe())
+    def run(key, send, session='first'):
+        return call(**args, session_id=session, payload={'operation_key': key}, send=send)
+    def interrupted():
+        raise OSError('connection lost after send')
+    def forbidden():
+        pytest.fail('an unresolved request cannot be sent again')
+
+    with pytest.raises(OSError):
+        run('chunk-a', interrupted)
+    assert run('chunk-b', lambda: {'value': 'independent'})['value'] == 'independent'
+    with pytest.raises(RequestBlocked, match='unknown_or_in_flight'):
+        run('chunk-a', forbidden, 'reopened')
+    Path(plan.source_bundle.paper_path).write_text('修改后的原文。', encoding='utf-8')
+    with pytest.raises(RequestBlocked, match='unknown_in_prior_scope'):
+        run('chunk-b', forbidden, 'changed-inputs')
+
+
+def test_repacked_visual_review_cannot_overlap_an_unknown_unit(plan):
+    from manimind.execution_control import controlled_role
+    from manimind.models import PipelineStage
+    from manimind.review_evidence import unit_review_recipe
+
+    @controlled_role
+    def call(**kwargs):
+        return request(kwargs['send'], {'model': 'test', 'prompt': kwargs['payload']['operation_key']})
+
+    args = dict(plan=plan, session_id='review', role_id='reviewer', stage=PipelineStage.REVIEW,
+                task_id='review.outputs', recipe=unit_review_recipe())
+    def run(key, units, send):
+        return call(**args, payload={'operation_key': key,
+                    'units': [{'unit_id': unit} for unit in units]}, send=send)
+    def interrupted():
+        raise OSError('connection lost after send')
+
+    with pytest.raises(OSError):
+        run('old-packet', ['shot-a', 'shot-b'], interrupted)
+    assert run('disjoint', ['shot-c'], lambda: {'value': 'ok'})['value'] == 'ok'
+    with pytest.raises(RequestBlocked, match='unknown_in_prior_scope'):
+        run('repacked', ['shot-b', 'shot-d'], lambda: pytest.fail('overlapping review must stay blocked'))
+
+
+def test_legacy_unknown_role_scope_stays_blocked_and_reports_request_failure(plan):
+    from manimind.execution_control import controlled_role
+    from manimind.failure import failure_summary
+    from manimind.models import PipelineStage
+    from manimind.prompt_system import explorer_recipe
+
+    with request_task(plan, 'legacy', task_id='explore.references', stage='summarize',
+                      profile='research', dependencies='legacy', recipe='explorer-findings:initial'):
+        with pytest.raises(OSError):
+            request(lambda: (_ for _ in ()).throw(OSError('connection lost after send')))
+
+    @controlled_role
+    def call(**kwargs):
+        return request(lambda: pytest.fail('an unpartitioned old request must stay blocked'))
+
+    with pytest.raises(RequestBlocked, match='unknown_in_prior_scope') as blocked:
+        call(plan=plan, session_id='reopened', role_id='explorer', stage=PipelineStage.SUMMARIZE,
+             task_id='explore.references', recipe=explorer_recipe(), payload={'operation_key': 'chunk-b'})
+    summary = failure_summary(blocked.value)
+    assert summary['category'] == 'request_unknown'
+    assert summary['retry_mode'] == 'reconcile_request'
+
+
+@pytest.mark.parametrize('reason,retry_mode',[
+    ('request_result_unknown', 'reconcile_request'),
+    ('request_result_unknown_or_in_flight', 'reconcile_request'),
+    ('request_result_unknown_in_prior_scope', 'reconcile_request'),
+    ('tool_result_unknown:render_candidate', 'inspect_tool_result'),
+])
+def test_unknown_results_keep_distinct_request_and_tool_recovery_guidance(reason, retry_mode):
+    from manimind.failure import failure_summary
+    from manimind.models import FailureCategory
+
+    result = failure_summary(RuntimeError(reason))
+    assert result['category'] == FailureCategory.REQUEST_UNKNOWN.value
+    assert result['retry_mode'] == retry_mode
+    assert '未确认' in result['message']

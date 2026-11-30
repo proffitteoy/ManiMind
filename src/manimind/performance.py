@@ -141,20 +141,23 @@ class RenderScheduler:
             ticket = (float(priority), self.sequence, task)
             self.waiting.append(ticket)
             progress_event('task', task, '等待渲染资源', state='queued', detail=kind)
-            while True:
-                if self.stop_path and Path(self.stop_path).exists():
-                    self.waiting.remove(ticket)
-                    self.condition.notify_all()
-                    raise RequestBlocked('execution_stop_requested')
-                resources = available_resources()
-                expected = self.allocation.get('memory_per_worker_bytes') or 0
-                free = resources.get('memory_available_bytes')
-                head = max(self.waiting, key=lambda item: (item[0], -item[1]))
-                if (head == ticket and len(self.active) < self.allocation['workers']
-                        and sum(row['threads'] for row in self.active.values()) < self.allocation['cpu_count']
-                        and (not free or not expected or free >= expected)):
-                    break
-                self.condition.wait(.5)
+            try:
+                while True:
+                    if self.stop_path and Path(self.stop_path).exists():
+                        raise RequestBlocked('execution_stop_requested')
+                    resources = available_resources()
+                    expected = self.allocation.get('memory_per_worker_bytes') or 0
+                    free = resources.get('memory_available_bytes')
+                    head = max(self.waiting, key=lambda item: (item[0], -item[1]))
+                    if (head == ticket and len(self.active) < self.allocation['workers']
+                            and sum(row['threads'] for row in self.active.values()) < self.allocation['cpu_count']
+                            and (not free or not expected or free >= expected)):
+                        break
+                    self.condition.wait(.5)
+            except BaseException:
+                self.waiting.remove(ticket)
+                self.condition.notify_all()
+                raise
             self.waiting.remove(ticket)
             threads = max(1, min(self.allocation['cpu_count']//self.allocation['workers'],
                 self.allocation['cpu_count']-sum(row['threads'] for row in self.active.values()),

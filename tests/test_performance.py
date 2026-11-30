@@ -141,3 +141,30 @@ def test_preparation_reuses_only_matching_hardware_model_and_torch(host,tmp_path
     host['cpu_count']=4
     perf.prepare_performance(model,output)
     assert len(calls)==2
+
+
+@pytest.mark.parametrize('error',[RuntimeError('tool failed'),KeyboardInterrupt()])
+def test_render_resources_are_returned_when_a_tool_fails_or_is_interrupted(host,error):
+    scheduler=perf.RenderScheduler(2)
+    with pytest.raises(type(error)):
+        with scheduler.slot('html','failed-tool'):
+            assert len(scheduler.active)==1
+            raise error
+    assert not scheduler.active and not scheduler.waiting
+    with scheduler.slot('manim','next-tool') as threads:
+        assert threads>0 and len(scheduler.active)==1
+    assert not scheduler.active
+
+
+def test_resource_discovery_failure_does_not_leave_a_ticket_blocking_the_queue(host,monkeypatch):
+    scheduler=perf.RenderScheduler(2)
+    available=perf.available_resources
+    def fail():raise RuntimeError('resource probe failed')
+    monkeypatch.setattr(perf,'available_resources',fail)
+    with pytest.raises(RuntimeError,match='resource probe failed'):
+        with scheduler.slot('html','failed-admission'):
+            pytest.fail('resource admission must fail before running the tool')
+    assert not scheduler.waiting and not scheduler.active
+    monkeypatch.setattr(perf,'available_resources',available)
+    with scheduler.slot('html','next-tool'):
+        assert len(scheduler.active)==1

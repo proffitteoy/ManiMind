@@ -352,9 +352,16 @@ def controlled_role(function):
         profile=profile_for(role,stage,recipe.name)
         if recipe.name=='visual-unit-review' and payload.get('requires_math_review'):
             profile='audit'
+        partition = None
+        if payload.get('operation_key') is not None and (stage=='summarize' or recipe.name=='visual-unit-review'):
+            keys = ([payload['operation_key']] if stage=='summarize' else
+                    [unit['unit_id'] for unit in payload.get('units',[])])
+            if keys:
+                partition = {'context':digest({key:value for key,value in deps.items() if key!='operation_key'}),
+                             'keys':keys}
         with request_task(plan, session, task_id=kwargs.get('task_id', 'role-exec'), stage=stage,
                           profile=profile, dependencies=deps,
-                          recipe=recipe.name + ':' + phase):
+                          recipe=recipe.name + ':' + phase, partition=partition):
             return function(*args, **kwargs)
     return call
 
@@ -369,7 +376,8 @@ def profile_for(role: str, stage: str = '', recipe: str = '') -> str:
 
 @contextmanager
 def request_task(plan, session_id: str, *, task_id: str, stage: str,
-                 profile: str, dependencies: Any, target: str = '', recipe: str = ''):
+                 profile: str, dependencies: Any, target: str = '', recipe: str = '',
+                 partition: dict | None = None):
     root = Path(plan.runtime_layout.project_context_dir)
     if (root/'stop-requested').exists():
         raise RequestBlocked('execution_stop_requested')
@@ -427,7 +435,7 @@ def request_task(plan, session_id: str, *, task_id: str, stage: str,
     token = _task.set({'root': root, 'session_id': session_id, 'identity': identity,
                        'profile': resources, 'policy': policy, 'plan': plan,
                        'explicit_limits':policy.get('profiles',{}).get(profile,{}),
-                       'work':work, 'allowance':matched})
+                       'work':work, 'allowance':matched, 'partition':partition})
     try:
         yield
     finally:
@@ -696,6 +704,13 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             if prior.get('stage') != current['stage']:
                 continue
             same = prior.get('task_id') == current['task_id']
+            previous_partition, partition = prior.get('partition'), scope.get('partition')
+            if (same and previous_partition and partition
+                    and prior.get('recipe')==current['recipe']
+                    and prior.get('prompt_version')==current['prompt_version']
+                    and previous_partition['context']==partition['context']
+                    and set(previous_partition['keys']).isdisjoint(partition['keys'])):
+                same = False
             if prior.get('recipe')==current.get('recipe')=='speech':
                 same=True  # Legacy paragraph sends overlap the new full take.
             if current['stage'] == 'dispatch':
@@ -712,7 +727,8 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             if same:
                 raise RequestBlocked('request_result_unknown_in_prior_scope')
         db.execute('INSERT OR IGNORE INTO operations(id,identity) VALUES (?,?)',
-                   (operation, json.dumps(scope['identity'], ensure_ascii=False)))
+                   (operation, json.dumps({**scope['identity'], **({'partition':scope['partition']}
+                       if scope.get('partition') else {})}, ensure_ascii=False)))
         count = db.execute('SELECT sends FROM operations WHERE id=?', (operation,)).fetchone()['sends']
         send_limit=policy.get('max_sends_per_operation')
         if send_limit is not None and count>=send_limit:
