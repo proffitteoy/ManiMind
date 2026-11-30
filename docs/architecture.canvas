@@ -100,7 +100,7 @@
       "y": 160,
       "width": 300,
       "height": 180,
-      "text": "# backend API\n\nGET /projects/{id}/production\nPOST /projects/{id}/production/commands\ncheckpoint + 目标版本 / 过期409\n手动任务推进409",
+      "text": "# backend API\n\nGET /projects/{id}/production\nPOST /projects/{id}/production/commands\ncheckpoint + 目标版本 / 过期409\n手动任务推进409\ninputs.py：元数据+资料一次multipart创建\n独占project目录claim → 输入/清单 → 原子config提交\n冲突保留旧资料；正常异常只回滚自身路径；崩溃partial阻断",
       "color": "4"
     },
     {
@@ -110,7 +110,7 @@
       "y": 390,
       "width": 300,
       "height": 200,
-      "text": "# frontend/manimind-console\n\n全部live页共用live-api / live-transform\nAPI地址、项目/session、导航与阶段标签\n消费project_events/session_events及event\n缺public地址使用Next同源rewrite\n冻结编辑时checkpoint/版本\n轮询/409保留输入，核对差异后重提\n对账attempt与音频试听绑定实际版本",
+      "text": "# frontend/manimind-console\n\n全部live页共用live-api / live-transform\nAPI地址、项目/session、导航与阶段标签\n消费project_events/session_events及event\n缺public地址使用Next同源rewrite\n冻结编辑时checkpoint/版本\n轮询/409保留输入，核对差异后重提\n对账attempt与音频试听绑定实际版本\n创建单请求；取消绕过推进busy并保留草稿\n过期推进响应不覆盖取消；输入503显示错误，不冒充空资料",
       "color": "4"
     },
     {
@@ -159,7 +159,7 @@
       "y": 720,
       "width": 340,
       "height": 300,
-      "text": "# task_board.py + review_workflow.py\n\ncomplete_task：核对输出并保存任务结果\ncomplete_skipped_task：规划跳过路线的无媒体投影\n保留依赖、角色与 Graph 命令检查\n任务结果为 Graph 的兼容视图\n人工批准绑定明确版本与范围\n手工状态不能越过 Graph\n保留技术完整性及用户决定，禁止模型画面否决",
+      "text": "# task_board.py + review_workflow.py\n\ncomplete_task：核对输出并保存任务结果\ncomplete_skipped_task：规划跳过路线的无媒体投影\n保留依赖、角色与 Graph 命令检查\n任务结果为 Graph 的兼容视图\n人工批准绑定明确版本与范围\n手工状态不能越过 Graph\n保留技术完整性及用户决定，禁止模型画面否决\n公开人工决定 → Graph.command；final → _record_final_approval\n旧角色reset/快照仅tests，不构成制作写入路径",
       "color": "3"
     },
     {
@@ -169,7 +169,7 @@
       "y": 1080,
       "width": 340,
       "height": 500,
-      "text": "# runtime_store / artifact_store / trace_store\n\nartifact_store：角色所有权 / 项目产物 / 原子JSON\n共享研究与规划视图：实测时长 / 独立镜头完整性\nreview_evidence读取研究不再导入executor\nruntime_store：会话事件、进度日志、长短期上下文\n角色执行：role_executor共用装配/发送/成功trace\n文本trace：LLMTrace.for_text_role构造原字段\n生产与独立角色保留各自ID、校验和失败策略\n并发上下文包/trace独立文件；指针/事件/汇总写锁\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results\n新派发绑定dispatch与两个共享owner，旧绑定保留\n新final绑定review阶段与review_evidence\n八类角色work绑定role_executor/contract_store/trace_store\nGraph与实际stage冻结；delivery绑定package/post/store\n逐镜缓存owner字节不变，原缓存继续校验复用\n原清单仍匹配的旧槽位可解析；新预检另建槽位\n媒体命中后仍核对SHA与QA，未知发送仍阻断",
+      "text": "# runtime_store / artifact_store / trace_store\n\nartifact_store：角色所有权 / 项目产物 / 原子JSON\n共享研究与规划视图：实测时长 / 独立镜头完整性\nreview_evidence读取研究不再导入executor\nruntime_store：会话事件、进度日志、长短期上下文\n角色执行：role_executor共用装配/发送/成功trace\n文本trace：LLMTrace.for_text_role构造原字段\n生产与独立角色保留各自ID、校验和失败策略\n并发上下文包/trace独立文件；指针/事件/汇总写锁\n旧_write_json仅为同一写入函数的导入别名\n旧 state/tasks/plan JSON 为兼容投影\n恢复只消费 Graph 的 task_results\n新派发绑定dispatch与两个共享owner，旧绑定保留\n新final绑定review阶段与review_evidence\n八类角色work绑定role_executor/contract_store/trace_store\nGraph与实际stage冻结；delivery绑定package/post/store\n逐镜缓存owner字节不变，原缓存继续校验复用\n原清单仍匹配的旧槽位可解析；新预检另建槽位\n媒体命中后仍核对SHA与QA，未知发送仍阻断\n任务快照UUID独立保存同秒历史\n候选外层recorded_at_ns记录实际写入，旧记录mtime回退",
       "color": "1"
     },
     {
@@ -207,7 +207,7 @@
       "y": 20,
       "width": 360,
       "height": 150,
-      "text": "# Outputs\n\noutputs/<project_id>/\n\n- approved artifacts / CE-GL media\n- remote audio + immutable receipts\n- measured segment subtitle timing\n- asset manifest (success required)",
+      "text": "# Outputs\n\noutputs/<project_id>/\n\n- approved artifacts / CE-GL media\n- remote audio + immutable receipts\n- measured segment subtitle timing\n- asset manifest (success required)\n交付视频使用producer既有visual_quality.video_sha256\nmtime不参与身份；旧唯一MP4兼容，歧义明确阻断",
       "color": "4"
     },
     {
@@ -238,7 +238,7 @@
       "width": 800,
       "height": 240,
       "color": "3",
-      "text": "# production_quality / audio_timeline / review_evidence\n\n完整录音先保存，ASR与声学疑点为提示\nSoundFile解码/librosa重采样 → Whisper数组接口\n分镜使用段落实测范围或核验后的ASR词时间，段落缺口独立保留\n会话ASR报告经SHA/WAV/时间范围校验 → 分镜逐词采样输入\n口播替换 + ASR内容 / 已确认句级时间 → 分镜前及每镜对应门禁\n无对应证据的剩余正文不能挂到尾部；整体试听不替代对齐\n完整正文/WAV覆盖；各媒介节拍≤45秒；旧方案与缓存预览重验\n可信范围继续预览，完整且确认的段落/句级字幕后交付\n真实关键帧与独立图片审核不可跳过\ncaption_track: 原稿+确认句级时间 → Manim透明条 → 合成审核帧\n字幕轨/源码/帧SHA绑定，状态查询只读\n字幕分行保留西文/数值/显式公式；原稿与实测时间不变\n叙事审核：主线/抽象层次/认知衔接\n失败须给正文位置、原因和修法\n断句记录/tts_text SHA与完整WAV绑定；旧整稿不强制重录\nHTML先快速浏览器/关键时刻预检，再完整帧导出和最终审核\n静态采样证据不冒充完整视频；PNG直接管道交FFmpeg\ncaption_timeline：人工句级时间或WAV绑定ASR唯一词边界\n只读字幕映射共用于轨道/审核/SRT/交付，不回写confirmed\n图片审核整批回执先保存，独立退回进入定向用户指定返修"
+      "text": "# production_quality / audio_timeline / review_evidence\n\n完整录音先保存，ASR与声学疑点为提示\nSoundFile解码/librosa重采样 → Whisper数组接口\n分镜使用段落实测范围或核验后的ASR词时间，段落缺口独立保留\n会话ASR报告经SHA/WAV/时间范围校验 → 分镜逐词采样输入\n口播替换 + ASR内容 / 已确认句级时间 → 分镜前及每镜对应门禁\n无对应证据的剩余正文不能挂到尾部；整体试听不替代对齐\n完整正文/WAV覆盖；各媒介节拍≤45秒；旧方案与缓存预览重验\n可信范围继续预览，完整且确认的段落/句级字幕后交付\n真实视频及技术完整性必须校验；画面由用户决定\ncaption_track: 原稿+确认句级时间 → Manim透明条 → 合成审核帧\n字幕轨/源码/帧SHA绑定，状态查询只读\n字幕分行保留西文/数值/显式公式；原稿与实测时间不变\n叙事审核：主线/抽象层次/认知衔接\n失败须给正文位置、原因和修法\n断句记录/tts_text SHA与完整WAV绑定；旧整稿不强制重录\nHTML先快速浏览器/关键时刻预检，再完整帧导出和最终审核\n静态采样证据不冒充完整视频；PNG直接管道交FFmpeg\ncaption_timeline：人工句级时间或WAV绑定ASR唯一词边界\n只读字幕映射共用于轨道/审核/SRT/交付，不回写confirmed\n仅用户明确反馈可发起定向画面返修"
     },
     {
       "id": "node-shared-design",
@@ -278,7 +278,7 @@
       "width": 800,
       "height": 240,
       "color": "1",
-      "text": "# execution_control.py + llm_client.py\n\nrequest_task准入 / ControlledChatModel → 原 HTTP 请求账本\n两协议保留推理续接；工具结果齐全后发送图片\n未知结果阻断；人工对账认领响应或明确处置\n执行决定不可变，账单可独立追加，原费用保留\n回执绑定 AI 轮次、参数与实际图片观察\nLangChain 1.5.2 / core 1.8.5 / Graph 1.2.24 / SQLite 3.1.3\nperformance.py：环境画像/工具级资源准入/独立Agent与渲染名额\nCPU预算+实测子进程树内存；图形和编码共享资源\nperformance-profile.json为可重建提示，performance.jsonl为会话测量\n只调整后续准入，不抢占活跃任务；主线制作与账本状态不变\n响应头立即记录request ID；断连保留阶段/字节\n不可变发送计时；按工作聚合用量，缓存本轮new_sends=0"
+      "text": "# execution_control.py + llm_client.py\n\nrequest_task准入 / ControlledChatModel → 原 HTTP 请求账本\n两协议保留推理续接；工具结果齐全后发送图片\n未知结果阻断；人工对账认领响应或明确处置\n执行决定不可变，账单可独立追加，原费用保留\n回执绑定 AI 轮次、参数与实际图片观察\nLangChain 1.5.2 / core 1.8.5 / Graph 1.2.24 / SQLite 3.1.3\nperformance.py：环境画像/工具级资源准入/独立Agent与渲染名额\nCPU预算+实测子进程树内存；图形和编码共享资源\nperformance-profile.json为可重建提示，performance.jsonl为会话测量\n只调整后续准入，不抢占活跃任务；主线制作与账本状态不变\n响应头立即记录request ID；断连保留阶段/字节\n不可变发送计时；按工作聚合用量，缓存本轮new_sends=0\n公共进程runner消费stop/cwd/stdin\nWindows暂停启动→Job Object→恢复；POSIX独立session\n退出回收本次子孙、队列采集线程；不杀其他任务\n模型HTTP拒绝3xx自动重定向，unknown禁止自动重发"
     },
     {
       "id": "node-streaming-audio",
@@ -288,7 +288,7 @@
       "width": 450,
       "height": 360,
       "color": "4",
-      "text": "# streaming_audio.py（可选）\n\nMANIMIND_STREAM_AUDIO=1；一次整稿generate\n实例decoder hook → 有界队列 → 不可变PCM/有限WAV\n单实例窗口ASR → 完整段落实测边界稳定 → 既有planner/worker\nTTS/ASR/实际渲染共享CPU与内存准入；模型等待不占渲染名额\naudio节点协调，退出停止新增候选并回收线程/进程\n候选context在session/audio-stream/take/candidates\n无第二个Graph；请求共用父项目账本/预算/停止信号\n完整WAV保存及整体试听后，storyboard节点核验并采纳\nPCM/正文/来源/ASR/规则/媒体SHA匹配；只补剩余画面\n窗口时间只服务对应候选；完整ASR、字幕保留独立来源\n录音回执恢复take引用；无效候选回原流程，不自动重配音\n交付技术检查、人工观看和正式交付门禁照常执行"
+      "text": "# streaming_audio.py（可选）\n\nMANIMIND_STREAM_AUDIO=1；一次整稿generate\n实例decoder hook → 有界队列 → 不可变PCM/有限WAV\n单实例窗口ASR → 完整段落实测边界稳定 → 既有planner/worker\nTTS/ASR/实际渲染共享CPU与内存准入；模型等待不占渲染名额\naudio节点协调，退出停止新增候选并回收线程/进程\n候选context在session/audio-stream/take/candidates\n无第二个Graph；请求共用父项目账本/预算/停止信号\n完整WAV保存及整体试听后，storyboard节点核验并采纳\nPCM/正文/来源/ASR/规则/媒体SHA匹配；只补剩余画面\n窗口时间只服务对应候选；完整ASR、字幕保留独立来源\n录音回执恢复take引用；无效候选回原流程，不自动重配音\n交付技术检查、人工观看和正式交付门禁照常执行\nstream_records仅单次同步验证共享；模型等待后重新核验\n9→3次ready_candidates扫描，不宣称全片加速"
     },
     {
       "id": "user-visual-authority-20261130",

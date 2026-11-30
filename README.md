@@ -78,7 +78,7 @@ flowchart LR
 ```
 
 Human approval gates separate production milestones. Independent AI review
-checks content and media; it does not replace your mathematical judgment,
+checks mathematical and script content; it does not replace your mathematical judgment,
 listening or viewing.
 
 ## Quick start: inspect an example
