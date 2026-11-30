@@ -287,7 +287,7 @@ def review_page(plan, current, *, audio_review_error=None):
                     if check.get('status')=='block':
                         body.append('<p>'+esc(check.get('evidence',''))+'</p>')
                 body.append('<p>回到终端输入“继续”会按这些意见定向修复，再交独立审核；通过前不会开始配音或批准旧结果。</p>')
-            body.append('<details><summary>数学与英文口播转换稿（API）</summary><p>'+esc(reading.get('candidate',{}).get('full_spoken_text',''))+'</p></details>')
+            body.append('<details><summary>数学口播转换稿（API）</summary><p>'+esc(reading.get('candidate',{}).get('full_spoken_text',''))+'</p></details>')
     video = current.get('preview', {}).get('video')
     if video:
         body.append(f'<video controls style="max-width:100%" src="{esc(Path(video).resolve().as_uri())}"></video>')

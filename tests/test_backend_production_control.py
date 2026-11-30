@@ -205,7 +205,22 @@ def test_new_project_creation_persists_the_human_goal_and_cannot_overwrite_an_ex
     manifest = tmp_path / result['manifest_path']
     original = manifest.read_bytes()
     assert json.loads(original)['source_bundle']['creative_brief'] == brief
+    assert json.loads(original)['speech_policy'] == {'math_language': 'zh-CN'}
+    assert build_project_plan_from_manifest(result['manifest']).speech_policy == {'math_language': 'zh-CN'}
     assert load_control(build_project_plan_from_manifest(result['manifest']))['narrative_first_required'] is True
     with pytest.raises(HTTPException) as error:
         asyncio.run(inputs.create_project({**body, 'title': '不能覆盖旧项目'}))
     assert error.value.status_code == 409 and manifest.read_bytes() == original
+
+
+@pytest.mark.parametrize('policy', [None, {'math_language': 'unknown'}])
+def test_new_project_rejects_invalid_speech_policy_without_saving_manifest(tmp_path, monkeypatch, policy):
+    import asyncio
+    from backend.api import inputs
+    monkeypatch.setattr(inputs, 'repo_root', lambda: tmp_path)
+    body = {'project_id': 'invalid-speech', 'title': '新视频', 'speech_policy': policy,
+            'creative_brief': {'central_question': '为什么观察多个尺度？', 'communication_goal': '理解环的持续性'}}
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(inputs.create_project(body))
+    assert error.value.status_code == 400 and 'invalid_speech_policy' in error.value.detail
+    assert not (tmp_path/'configs/invalid-speech.json').exists()

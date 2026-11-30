@@ -72,6 +72,7 @@ def plan(tmp_path, monkeypatch):
     result = build_project_plan('control-test','control',SourceBundle(paper_path=str(source)),[
         SegmentSpec(id='s1',title='one',goal='explain',narration='可信事实。',modality=SegmentModality.HTML),
         SegmentSpec(id='s2',title='two',goal='explain',narration='继续解释。',modality=SegmentModality.MANIM)])
+    result.speech_policy={'math_language':'en-US'}  # This fixture represents a historical project.
     result.runtime_layout = build_runtime_layout('control-test',root=tmp_path)
     # Existing-flow fixtures represent a project created before Narrative-First
     # became mandatory. New-project tests remove this actual legacy record.

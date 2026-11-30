@@ -320,16 +320,25 @@ class ProjectPlan:
     execution_tasks: list[ExecutionTask]
     runtime_layout: RuntimeLayout
     current_stage: PipelineStage = PipelineStage.PRESTART
+    speech_policy: dict[str, str] = field(default_factory=lambda: {"math_language": "zh-CN"})
     # Explicit, ephemeral bridge for a running graph node. The coordinator
     # installs it; legacy adapters/ledger consume it; it is cleared on exit
     # and is deliberately absent from to_dict()/project checkpoints.
     production_context: dict[str, Any] | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.speech_policy, dict) or set(self.speech_policy) != {"math_language"}
+                or not isinstance(self.speech_policy["math_language"], str)
+                or self.speech_policy["math_language"] not in {"zh-CN", "en-US"}):
+            raise ValueError("invalid_speech_policy:math_language must be zh-CN or en-US")
+        self.speech_policy = dict(self.speech_policy)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "project_id": self.project_id,
             "title": self.title,
             "source_bundle": self.source_bundle.to_dict(),
+            "speech_policy": dict(self.speech_policy),
             "stages": [stage.value for stage in self.stages],
             "segments": [segment.to_dict() for segment in self.segments],
             "tasks": [task.to_dict() for task in self.tasks],

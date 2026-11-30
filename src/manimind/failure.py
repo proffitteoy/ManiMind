@@ -176,7 +176,7 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
     if 'tts_formula_reading_required' in text:
         message='公式尚缺明确口播，已在配音前停止；请核对诊断中的公式读法，不让通用数字规范化猜测。'
     if 'spoken_reading_' in text:
-        message='数学与英文口播转换未通过校验或独立审核，已停在配音前，原稿保留。'
+        message='数学口播转换未通过当前语言策略的校验或独立审核，已停在配音前，原稿保留。'
     if 'complete_audio_actual_transcript_required' in text:
         message='尚未配置完整音轨的实际转写命令，已停止；TTS返回的文字时间戳不能替代对声音的转写检查。'
     if 'local_speech_setup_required' in text:

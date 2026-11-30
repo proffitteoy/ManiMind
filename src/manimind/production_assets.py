@@ -333,6 +333,11 @@ def checkpoint_identity(plan, checkpoint, state, targets=None):
             # Listening approves this exact text/recording/reading version;
             # reissuing a mathematical audit is not a new waveform.
             identity={'text':text}
+        from .prompt_system import spoken_reading_input
+        current=spoken_reading_input(plan,script.get('script_outline',[]))
+        identity['speech_policy']=current['speech_policy']
+        identity['reading_policy_version']=current['reading_policy_version']
+        identity['math_context_sha256']=digest(current['math_context'])
         audio = state.get('versions', {}).get('audio')
         identity['audio'] = read_version(audio) if audio else None
         root=Path(plan.runtime_layout.project_context_dir)

@@ -136,6 +136,26 @@ def manifest_payload():
     }
 
 
+def test_new_projects_default_to_chinese_and_legacy_manifests_keep_english(manifest_payload):
+    from manimind.models import SourceBundle
+    from manimind.workflow import build_project_plan, build_project_plan_from_manifest
+    assert build_project_plan('new', 'new', SourceBundle(paper_path='paper.md'), []).speech_policy == {'math_language':'zh-CN'}
+    assert build_project_plan_from_manifest(manifest_payload).speech_policy == {'math_language':'en-US'}
+    manifest_payload['speech_policy'] = {'math_language':'zh-CN'}
+    current = build_project_plan_from_manifest(manifest_payload)
+    assert build_project_plan_from_manifest(current.to_dict()).speech_policy == {'math_language':'zh-CN'}
+    assert 'speech_policy' not in current.source_bundle.to_dict()
+
+
+@pytest.mark.parametrize('policy', [None, {}, 'zh-CN', {'math_language':'unknown'}, {'math_language':[]},
+                                  {'math_language':'zh-CN','extra':True}])
+def test_invalid_speech_policy_is_rejected(manifest_payload, policy):
+    from manimind.workflow import build_project_plan_from_manifest
+    manifest_payload['speech_policy'] = policy
+    with pytest.raises(ValueError, match='invalid_speech_policy'):
+        build_project_plan_from_manifest(manifest_payload)
+
+
 @pytest.mark.parametrize("modality,workers", [
     ("html", {WorkerKind.HTML}),
     ("manim", {WorkerKind.MANIM}),

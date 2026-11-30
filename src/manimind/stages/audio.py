@@ -18,32 +18,21 @@ from ..runtime_store import log_progress
 
 
 def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=None) -> list[dict]:
-    """Preserve bilingual prose, convert notation to English speech, then audit it."""
+    """Preserve approved prose and independently audit policy-specific math speech."""
     from ..execution_control import request_task, digest
     from ..runtime_store import _write_json
     import unicodedata
-    source = ''.join(row['narration'] for row in outline)
-    source_sha = hashlib.sha256(source.encode()).hexdigest()
     from ..production_control import active_feedback
     reading_feedback=[f['reason'] for f in active_feedback(plan) if f['checkpoint']=='audio'
                       and re.search(r'读|音译|符号|公式|英文|发音|念',f['reason'])]
-    from ..prompt_system import spoken_reading_instructions
+    from ..prompt_system import spoken_reading_instructions, spoken_reading_input
     instruction, review_instruction = spoken_reading_instructions()
-    boundaries=[];source_spans=[];offset=0
-    span_pattern=r"[A-Za-z0-9\\$^_%⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉\u0370-\u03ff\u2100-\u22ff\U0001d400-\U0001d7ff()\[\]{},.=+*/<>×÷√−–—′″' \t-]+"
-    for index,row in enumerate(outline):
-        for match in re.finditer(span_pattern,row['narration']):
-            written=match.group().strip()
-            normalized=unicodedata.normalize('NFKC',written)
-            if (not re.search(r'[A-Za-z0-9\\$^_%\u0370-\u03ff]',normalized)
-                    and not any(unicodedata.category(c)=='Sm' for c in normalized)):
-                continue
-            start=offset+match.start()+len(match.group())-len(match.group().lstrip())
-            source_spans.append({'start_char':start,'end_char':start+len(written),'written':written})
-        offset+=len(row['narration'])
-        if index+1<len(outline):boundaries.append(offset)
+    payload={**spoken_reading_input(plan,outline),'pronunciation_feedback':reading_feedback}
+    source,source_sha=payload['full_narration'],payload['source_sha256']
+    boundaries,source_spans=payload['paragraph_boundaries'],payload['source_spans']
+    chinese=payload['speech_policy']['math_language']=='zh-CN'
     span_keys={(s['start_char'],s['end_char'],s['written']) for s in source_spans}
-    policy_sha = digest([4,instruction,review_instruction,reading_feedback,boundaries,source_spans])
+    policy_sha = digest([5,instruction,review_instruction,payload])
     path = Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
     from ..production_assets import spoken_record
     cached=spoken_record(plan,include_pending=True)
@@ -71,17 +60,23 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
                     or (start,end,item.get('written')) not in span_keys
                     or re.search(r'[\u3400-\u9fff]',source[start:end])
                     or any(start<boundary<end for boundary in boundaries)
-                    or not isinstance(item.get('spoken'),str) or not item['spoken'].strip()
-                    or not re.search(r'[A-Za-z0-9\\$^_⁰¹²³⁴⁵⁶⁷⁸⁹\u0370-\u03ff=+*/<>≥≤×÷∈∑∫√−-]',unicodedata.normalize('NFKC',item['written']))):
+                    or not isinstance(item.get('spoken'),str) or not item['spoken'].strip()):
                 raise ValueError('spoken_reading_invalid_source_span:'+json.dumps({
                     'replacement_index':replacement_index,'received':item,
                     'expected_source_spans':source_spans},ensure_ascii=False))
-            if item['written'] in terms and terms[item['written']]!=item['spoken']:
+            # Identical notation may denote different objects in different
+            # paragraphs. The contextual audit owns consistency for Chinese math.
+            if not chinese and item['written'] in terms and terms[item['written']]!=item['spoken']:
                 raise ValueError('spoken_reading_inconsistent_term:'+json.dumps({
                     'written':item['written'],'expected_spoken':terms[item['written']],
                     'received_spoken':item['spoken']},ensure_ascii=False))
             terms[item['written']]=item['spoken']
-            if (re.search(r'[\u3400-\u9fff]',item['spoken'])
+            if chinese and item['kind']!='english':
+                identity=unicodedata.normalize('NFKC',item['written'])
+                if (not re.search(r'[\u3400-\u9fff]',item['spoken'])
+                        and not (re.fullmatch(r'[A-Za-z]',identity) and item['spoken']==identity)):
+                    raise ValueError('spoken_reading_chinese_required:'+item['written'])
+            elif (re.search(r'[\u3400-\u9fff]',item['spoken'])
                     or not re.search(r'[A-Za-z]',unicodedata.normalize('NFKC',item['spoken']))):
                 raise ValueError('spoken_reading_english_required:'+item['written'])
             parts.extend([source[cursor:start],item['spoken']]);cursor=end
@@ -91,11 +86,16 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
             raise ValueError('spoken_reading_reconstruction_mismatch:'+json.dumps({
                 'expected_full_spoken_text':spoken,'received_full_spoken_text':value.get('full_spoken_text')},ensure_ascii=False))
         normalized=unicodedata.normalize('NFKC',spoken)
-        # English prose and ordinary digits are valid TTS input. Check original
+        # Prose and ordinary digits are valid TTS input. Check original
         # glyphs too: NFKC would hide unconverted mathematical letters/subscripts.
-        if (re.search(r'[\\$^_%*/\u0370-\u03ff]',normalized)
-                or re.search(r'[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉\U0001d400-\U0001d7ff]',spoken)
-                or any(unicodedata.category(c)=='Sm' for c in normalized)):
+        if (re.search(r'[\\$^_%*/|‖−′″\u0370-\u03ff]',normalized)
+                or re.search(r'[⁰¹²³⁴⁵⁶⁷⁸⁹\u2070-\u209f\u1d2c-\u1d6a\u1d9b-\u1dbf\U0001d400-\U0001d7ff]',spoken)
+                or any(unicodedata.category(c)=='Sm' for c in normalized)
+                or re.search(r'(?<![A-Za-z0-9])(?:[A-Za-z]|\d+|[)\]])\s*!',normalized)
+                or re.search(r"(?<![A-Za-z])[A-Za-z]'+(?![A-Za-z])",normalized)
+                or re.search(r'(?<![A-Za-z0-9])(?:[A-Za-z]|\d+)\s*[-‐‑‒–—]\s*(?:[A-Za-z]|\d+)(?![A-Za-z0-9])',normalized)
+                or re.search(r'(?<![A-Za-z])[A-Za-z]\s*\(',normalized)
+                or re.search(r'[\[(]\s*(?:[A-Za-z]|[+-]?\d+)\s*,\s*(?:[A-Za-z]|[+-]?\d+)\s*[)\]]',normalized)):
             raise ValueError('spoken_reading_unconverted_notation:'+json.dumps({
                 'remaining_characters':sorted({c for c in spoken if c in '\\$^_%*/⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉'
                     or '\u0370'<=c<='\u03ff' or '\U0001d400'<=c<='\U0001d7ff'
@@ -122,8 +122,6 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
     previous_requests=cached.get('requests',[]) if candidate is not None else []
     if candidate is None or audit['status']=='block':
         cfg=cfg or load_llm_runtime_config()
-        payload={'source_sha256':source_sha,'full_narration':source,'pronunciation_feedback':reading_feedback,
-                 'paragraph_boundaries':boundaries,'source_spans':source_spans}
         from ..execution_control import repair_limit
         # Feed every current rejection to the writer and independently re-audit.
         for _ in range(repair_limit(plan)+(1 if candidate is None else 0)):
@@ -135,7 +133,7 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
                 dependencies['repair_from']=digest([candidate,audit,previous_requests])
                 recipe+=':repair'
             log_progress(session_id,'spoken-reading','口播审核退回：按具体意见定向修复并重新独立审核'
-                          if candidate is not None else '口播转换 part：保留中英文，数学书面式转英文读法')
+                          if candidate is not None else '口播转换 part：保留正文，数学使用'+payload['speech_policy']['math_language']+'读法')
             with request_task(plan,session_id,task_id='audio.spoken-reading',stage='plan',profile='script',target='audio',
                     recipe=recipe,dependencies=dependencies):
                 candidate,meta=generate_json_for_role(cfg=cfg,role_id='coordinator',instructions=instruction,
@@ -151,15 +149,20 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
             previous_requests=[meta,audit_meta]
             record={'source_sha256':source_sha,'policy_sha256':policy_sha,
                 'instruction_sha256':digest([instruction,review_instruction]),
+                'speech_policy':payload['speech_policy'],'reading_policy_version':payload['reading_policy_version'],
+                'context_sha256':digest(payload['math_context']),
                 'candidate':candidate,'candidate_sha256':candidate_sha,
                 'audit':audit,'status':audit['status'],'requests':previous_requests,
                 'writer':'API spoken-reading part and independent reviewer','consumers':['tts','audio reviewer'],
                 'lifecycle':'this exact approved written manuscript and reading policy',
-                'invalidation':'written manuscript, conversion rules, candidate or audit changes'}
+                'invalidation':'written manuscript, language policy, definitions, instructions, candidate or audit changes'}
             candidate_path=Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'spoken-reading'/(digest(record)+'.json')
             _write_json(candidate_path,record)
             pending_path=Path(plan.runtime_layout.project_context_dir)/'spoken-reading-pending.json'
             if audit['status']=='pass':
+                if path.is_file():
+                    from ..production_assets import version
+                    version(plan,'spoken',json.loads(path.read_text(encoding='utf-8')))
                 _write_json(path,record)
                 pending_path.unlink(missing_ok=True)
             else:
@@ -329,7 +332,15 @@ def synthesize_and_build_timing(
     control = load_control(plan)
     # A return changes the next full take. A visual/segment identifier must not
     # turn the audio job back into independent sentence or paragraph synthesis.
-    revision = digest({key:value for key,value in control.get('revisions', {}).items() if key.startswith('audio:')})
+    spoken_path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
+    reading_sha=hashlib.sha256(spoken_path.read_bytes()).hexdigest()
+    revision = digest([reading_sha,{key:value for key,value in control.get('revisions', {}).items() if key.startswith('audio:')}])
+    # Preserve the old take/index even when the new policy passes but TTS fails.
+    from ..production_assets import version
+    for filename,kind in [('timing_manifest.json','audio'),('audio-timeline.json','alignment')]:
+        previous=Path(plan.runtime_layout.project_context_dir)/filename
+        if previous.is_file():
+            version(plan,kind,json.loads(previous.read_text(encoding='utf-8')))
     output = Path(plan.runtime_layout.output_dir)/'audio/complete'/f'{digest([text,provider,revision])}.wav'
     output.parent.mkdir(parents=True, exist_ok=True)
     job = TTSJob(project_id=plan.project_id, script_text=text, output_path=str(output),
@@ -341,7 +352,7 @@ def synthesize_and_build_timing(
     try:
         with request_task(plan, session_id, task_id='audio.complete_narration', stage='plan',
                 profile='tts', target='audio', dependencies={'text':text,'provider':provider,
-                'synthesis_scope':'complete_narration','revision':revision}):
+                'synthesis_scope':'complete_narration','revision':revision,'reading':reading_sha}):
             from ..streaming_audio import enabled, run_streamed_take
             if provider=='vibevoice' and enabled() and (plan.production_context or {}).get('active_work',{}).get('stream_candidates'):
                 result, stream_reference = run_streamed_take(plan,session_id,job,build_tts_adapter(provider),rows)
@@ -359,6 +370,7 @@ def synthesize_and_build_timing(
         **({'stream_recording':stream_reference} if stream_reference else {}),
         'complete_audio_sha256':hashlib.sha256(result.read_bytes()).hexdigest(),
         'spoken_narration_sha256':hashlib.sha256(spoken_path.read_bytes()).hexdigest(),
+        'speech_policy':dict(plan.speech_policy),
         'prosody_sha256':hashlib.sha256((Path(plan.runtime_layout.project_context_dir)/'narration-prosody.json').read_bytes()).hexdigest(),
         'tts_text_sha256':hashlib.sha256(text.encode()).hexdigest(),
         'segments':{},'audio_quality':{},'alignment_status':'pending',
@@ -449,7 +461,8 @@ def run_audio_action(plan, state):
         reuse=True
     if reuse:
         timing=json.loads(timing_path.read_text(encoding='utf-8'))
-        if not timing.get('audio_quality'):
+        from ..audio_quality import COMPLETE_TAKE_POLICY
+        if timing.get('audio_quality',{}).get('complete_take_review',{}).get('policy')!=COMPLETE_TAKE_POLICY:
             timing=analyze_complete_audio(plan,session_id,timing=timing)
     else:
         timing=synthesize_and_build_timing(plan=plan,session_id=session_id,

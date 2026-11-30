@@ -154,6 +154,7 @@ async def create_project(body: dict[str, Any]) -> dict[str, Any]:
     manifest = {
         "project_id": safe_id,
         "title": title,
+        "speech_policy": body.get("speech_policy", {"math_language": "zh-CN"}),
         "source_bundle": {
             "paper_path": paper_path,
             "note_paths": [],
@@ -165,6 +166,11 @@ async def create_project(body: dict[str, Any]) -> dict[str, Any]:
         "segments": segments,
     }
 
+    from manimind.workflow import build_project_plan_from_manifest
+    try:
+        build_project_plan_from_manifest(manifest)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     write_json(manifest_file, manifest)
     project_dir.mkdir(parents=True, exist_ok=True)
 
