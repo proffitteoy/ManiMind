@@ -179,6 +179,7 @@ def _execute_role(
                 from .runtime_store import _write_json
                 _write_json(candidate_dir / f'{sanitize_identifier(trace_id)}.json',
                             {'recipe': recipe.name, 'role_id': role_id, 'writing_version': 3,
+                             'recorded_at_ns': time.time_ns(),
                              'response': output, 'request': meta.get('request', {})})
             route_label = str(meta.get('route') or 'unknown')
             progress_event('task',task_id,label,state='completed',job_done=True,step=recipe.name,

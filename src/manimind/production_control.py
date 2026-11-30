@@ -1287,11 +1287,16 @@ def pending_script(plan, current):
     from .production_quality import fingerprint, script_content, preserve_formula_math
     folder = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(current.get('session_id','manual-session'))/'script-preparation'
     records = []
-    for path in sorted(folder.glob('*.json'), key=lambda p:p.stat().st_mtime, reverse=True):
+    for path in folder.glob('*.json'):
         try:
-            records.append(json.loads(path.read_text(encoding='utf-8')))
+            record = json.loads(path.read_text(encoding='utf-8'))
+            recorded_at = record.get('recorded_at_ns')
+            if type(recorded_at) is not int or recorded_at < 0:
+                recorded_at = path.stat().st_mtime_ns
+            records.append((recorded_at, record))
         except (ValueError,OSError):
             continue
+    records = [record for _, record in sorted(records, key=lambda row:row[0], reverse=True)]
     if current.get('script_import'):
         try:
             draft=_load_script_import(plan,current['script_import'])['script']
