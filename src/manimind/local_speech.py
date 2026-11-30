@@ -6,16 +6,46 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import time
 from pathlib import Path
 from urllib.parse import quote
 
 from .runtime_store import _write_json
+from .execution_control import progress_event
+from .performance import speech_threads as cpu_threads, text_attention
 
 TTS_REPO = 'vibevoice/VibeVoice-1.5B-hf'
 TTS_REVISION = 'd4cd82eb4371bf3e3d088e1ea7fa4eefb60449bf'
 ASR_REPO = 'dropbox-dash/faster-whisper-large-v3-turbo'
 ASR_REVISION = '0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf'
 PACKAGES = ('torch', 'transformers', 'diffusers', 'accelerate', 'soundfile', 'librosa', 'faster-whisper')
+
+
+class _GenerationProgress:
+    """Count actual generation steps without treating the context limit as a total."""
+
+    def __init__(self):
+        self.prompt = True
+        self.tokens = 0
+        self.started = self.last = time.monotonic()
+
+    def put(self, value):
+        if self.prompt:
+            self.prompt = False
+            return
+        self.tokens += value.numel()
+        if time.monotonic() - self.last >= 5:
+            self.report()
+
+    def report(self):
+        self.last = time.monotonic()
+        elapsed = self.last - self.started
+        progress_event('task', 'audio.synthesis', '整稿配音',
+            detail=f'已生成 {self.tokens} 令牌 · {self.tokens / max(elapsed, .001):.1f} 令牌/秒',
+            tokens=self.tokens, elapsed_seconds=elapsed)
+
+    def end(self):
+        self.report()
 
 
 def model_identity(folder: Path) -> dict:
@@ -109,21 +139,29 @@ def check(tts: Path, asr: Path) -> dict:
     import diffusers  # noqa: F401 -- dependency probe
     return {'tts':model_identity(tts), 'asr':model_identity(asr),
             'packages':{name:importlib.metadata.version(name) for name in PACKAGES},
-            'inference_executed':False, 'device':'cpu', 'synthesis_scope':'complete_narration'}
+            'inference_executed':False, 'device':'cpu', 'synthesis_scope':'complete_narration',
+            'tts_threads':cpu_threads('TTS'), 'asr_threads':cpu_threads('ASR'),
+            'text_attention':text_attention()}
 
 
 def synthesize(model_dir: Path, reference: Path, text_path: Path, output: Path, seed: int) -> None:
     import torch
     import soundfile as sf
     from transformers import AutoProcessor, AutoModelForTextToWaveform, set_seed
-    torch.set_num_threads(min(8, os.cpu_count() or 1))
+    threads = cpu_threads('TTS')
+    attention = text_attention()
+    torch.set_num_threads(threads)
+    torch.set_num_interop_threads(1)
     set_seed(seed)
     text = text_path.read_text(encoding='utf-8')
     if not text.strip():
         raise ValueError('local_speech_text_empty')
+    progress_event('task', 'audio.synthesis', '整稿配音', state='started',
+                   detail=f'加载本地模型 · CPU {threads} 线程 · 文本注意力 {attention}')
     processor = AutoProcessor.from_pretrained(str(model_dir), local_files_only=True, trust_remote_code=False)
     model = AutoModelForTextToWaveform.from_pretrained(str(model_dir), local_files_only=True,
-        trust_remote_code=False, use_safetensors=True, dtype=torch.float32, attn_implementation='eager').eval()
+        trust_remote_code=False, use_safetensors=True, dtype=torch.float32,
+        attn_implementation={'': 'eager', 'text_config': attention}).eval()
     conversation = [{'role':'0','content':[{'type':'text','text':text},
                                            {'type':'audio','url':str(reference.resolve())}]}]
     inputs = processor.apply_chat_template(conversation, return_dict=True, tokenize=True,
@@ -131,10 +169,10 @@ def synthesize(model_dir: Path, reference: Path, text_path: Path, output: Path, 
     limit = model.config.text_config.max_position_embeddings-inputs['input_ids'].shape[-1]
     if limit<=0:
         raise ValueError('local_speech_context_limit_exceeded')
-    print('Generating one complete take on CPU; no sentence splitting or local retries.', flush=True)
+    progress_event('task', 'audio.synthesis', '整稿配音', detail='整稿连续生成；结束时间取决于实际输出长度')
     with torch.inference_mode():
         result = model.generate(**inputs, max_new_tokens=limit, return_dict_in_generate=True,
-                                monitor_progress=True)
+                                monitor_progress=False, streamer=_GenerationProgress())
     if len(result.audio) != 1 or result.audio[0] is None:
         raise ValueError('local_speech_complete_audio_missing')
     signal = result.audio[0].detach().cpu().float().numpy().squeeze()
@@ -145,6 +183,8 @@ def synthesize(model_dir: Path, reference: Path, text_path: Path, output: Path, 
     eos = model.generation_config.eos_token_id
     if result.sequences[0,-1].item() not in (eos if isinstance(eos,list) else [eos]):
         raise RuntimeError('local_speech_generation_truncated:complete_candidate_saved:'+str(output))
+    progress_event('task', 'audio.synthesis', '整稿配音', state='completed',
+                   detail=f'录音 {len(signal) / processor.feature_extractor.sampling_rate:.1f} 秒')
 
 
 def transcribe(model_dir: Path, audio: Path, output: Path) -> None:
@@ -158,15 +198,25 @@ def transcribe(model_dir: Path, audio: Path, output: Path) -> None:
     if rate != 16000:
         signal = librosa.resample(signal, orig_sr=rate, target_sr=16000)
     # This process starts after the TTS worker exits and releases its RAM.
+    threads = cpu_threads('ASR')
+    duration = len(signal) / 16000
+    progress_event('task', 'audio.asr', '语音转写', state='started',
+                   detail=f'CPU {threads} 线程 · 独立识别实际录音', completed=0, total=duration, unit='秒')
     model = WhisperModel(str(model_dir), device='cpu', compute_type='int8',
-                         cpu_threads=min(8,os.cpu_count() or 1), local_files_only=True)
+                         cpu_threads=threads, local_files_only=True)
     segments, info = model.transcribe(signal, language=None, multilingual=True, word_timestamps=True,
         beam_size=5, condition_on_previous_text=False, vad_filter=False)
-    words = [{'text':word.word, 'start_seconds':word.start, 'end_seconds':word.end}
-             for segment in segments for word in (segment.words or [])]
+    words = []
+    for segment in segments:
+        words.extend({'text':word.word, 'start_seconds':word.start, 'end_seconds':word.end}
+                     for word in (segment.words or []))
+        progress_event('task', 'audio.asr', '语音转写',
+                       completed=min(duration, words[-1]['end_seconds'] if words else 0), total=duration, unit='秒')
     _write_json(output, {'source':'asr', 'wav_sha256':hashlib.sha256(audio.read_bytes()).hexdigest(),
         'words':words, 'language':info.language, 'model':model_identity(model_dir),
         'note':'Independent waveform recognition; no manuscript prompt or TTS timestamps.'})
+    progress_event('task', 'audio.asr', '语音转写', state='completed',
+                   completed=duration, total=duration, unit='秒')
 
 
 def main() -> None:
@@ -179,12 +229,23 @@ def main() -> None:
     for name in ('model','reference','text','output'):
         tts.add_argument('--'+name, type=Path, required=True)
     tts.add_argument('--seed', type=int, required=True)
+    prepare = sub.add_parser('prepare')
+    prepare.add_argument('--model', type=Path, required=True)
+    prepare.add_argument('--output', type=Path, required=True)
+    prepare.add_argument('--refresh', action='store_true')
     asr = sub.add_parser('asr')
     for name in ('model','audio','output'):
         asr.add_argument('--'+name, type=Path, required=True)
     args = parser.parse_args()
     if args.command == 'install':
         install(args.cache.resolve()); return
+    if args.command == 'prepare':
+        from .performance import prepare_performance, render_allocation
+        profile = prepare_performance(args.model, args.output, refresh=args.refresh)
+        allocation=render_allocation(profile['hardware']['cpu_count'])
+        progress_event('message','environment.performance','环境性能准备完成',
+            detail=f"配音 {profile['tts_threads']} 线程 · ASR {profile['asr_threads']} 线程 · 文本注意力 {profile['text_attention']} · 渲染初始上限 {allocation['workers']}，按实测更新")
+        return
     os.environ.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_HUB_DISABLE_IMPLICIT_TOKEN='1')
     if args.command == 'check':
         result = check(args.tts.resolve(),args.asr.resolve())

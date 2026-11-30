@@ -132,6 +132,8 @@ def test_remote_speech_cache_version_regenerates_without_overwriting(
 
 @pytest.fixture
 def elevenlabs_response(monkeypatch: pytest.MonkeyPatch):
+    from production_fixtures import install_prosody
+    install_prosody(monkeypatch)
     monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["offline-fixture", "{audio}", "{output}"]')
     monkeypatch.setattr('manimind.stages.audio.prepare_spoken_narration',lambda p,s,rows,cfg=None:[{**r,'spoken_text':r['narration']} for r in rows])
     state = {"requests": [], "data": b"\0\0" * 240, "content_type": "audio/pcm"}

@@ -142,6 +142,13 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
             label += ': ' + data['tool']
         if data.get('status'):
             label += ' (' + data['status'] + ')'
+        from .execution_control import progress_event
+        tools = {'read_source':'读取源码','write_source':'写入候选源码','patch_source':'定向修改源码',
+                 'check_source':'源码检查','render_candidate':'渲染候选','inspect_candidate':'检查候选',
+                 'read_evidence':'核对检查证据','submit_candidate':'提交候选'}
+        progress_event('task',scope['identity']['task_id'],tools.get(data.get('tool'),'镜头工具工作'),
+            state='retrying' if data.get('status')=='error' else 'progress',detail=label,
+            step=data.get('tool') or kind)
         persist_agent_message(scope['plan'], scope['session_id'], EventType.WORKER_PROGRESS,
                               role_id, scope['identity']['stage'],
                               {'progress_label': label, 'agent_work_id': work_id, 'kind': kind,
@@ -152,6 +159,12 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
             raise RequestBlocked('execution_stop_requested')
 
     def note_tool_error(message, feedback, parent_id):
+        try:
+            parsed=json.loads(feedback.get('message',''))
+            if isinstance(parsed,dict) and 'error_type' in parsed and 'message' in parsed:
+                feedback=parsed
+        except (ValueError,TypeError):
+            pass
         # A provider may reuse call IDs in later replies. Only replay of the same
         # checkpointed AI turn is the same failure, not a new failed model turn.
         key = digest([parent_id, message.tool_call_id, message.name, message.content])
@@ -163,7 +176,12 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
             _write_json(state_path, state)
         if state['failures'] - initial_failures > limit:
             raise CandidateRejected('agent_content_repair_limit:' + feedback['message'],
-                                    metadata={'correction_rounds': limit, 'agent_work_dir': str(folder)})
+                                    metadata={'correction_rounds': limit, 'agent_work_dir': str(folder),
+                                              'failure_feedback':feedback})
+        from .execution_control import progress_event
+        progress_event('task',scope['identity']['task_id'],'修正当前候选',state='retrying',
+            step='repair',attempt=state['failures']-initial_failures+1,attempt_limit=limit+1,
+            detail=feedback['message'][:500])
 
     def source(expected):
         if not candidate.is_file() or _sha(candidate) != expected:

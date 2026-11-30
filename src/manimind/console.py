@@ -14,7 +14,8 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Button, Checkbox, Footer, Header, Input, Select, Static, TextArea
 
 from .workflow import load_project_plan
-from .production_control import status, load_control, rework_preview, command as submit_command
+from .production_control import status, load_control, rework_preview, command as submit_command, automatic_checkpoint
+from .execution_control import PART_LABELS
 
 
 class ProductionConsole(App):
@@ -117,10 +118,10 @@ class ProductionConsole(App):
                 self.query_one('#listen-whole_recording',Checkbox).value=False
                 self.listening_binding=current['binding']
             self.query_one('#summary',Static).update(
-                f"阶段：{current.get('checkpoint',current['action'])}  状态：{current['status']}  "
+                f"阶段：{PART_LABELS.get(current.get('checkpoint') or current['action'],'制作中')}  状态：{current['status']}  "
                 f"新账本发送：{current['costs']['sends']}  未知费用尝试：{current['costs']['unknown_cost_attempts']}  "
                 f"历史未计量追踪：{current['costs'].get('legacy_unmetered_traces',0)}\n"
-                '事实与方向 → 通稿 → 音频 → 分镜/样片 → 分批粗剪 → 最终成片；项目预算可选')
+                '资料研究 → 叙事路线 → 讲稿 → 读法/断句 → 整稿配音 → 镜头与字幕并行制作 → 独立审核 → 成片')
             self.query_one('#work',TextArea).load_text(json.dumps(
                 {'work_list':current['work_list'],'costs':current['costs']},ensure_ascii=False,indent=2))
             from .production_control import _read
@@ -246,6 +247,9 @@ class ProductionConsole(App):
                     shot_id=self.query_one('#shot',Input).value.strip() or None)
                 self.execute_child('run-to-review')
             elif button=='continue':
+                if current['status']=='waiting_for_human' and automatic_checkpoint(current.get('checkpoint')):
+                    self.execute_child('run-to-review')
+                    return
                 if current['status']=='waiting_for_human' and current.get('checkpoint')=='storyboard' and not current.get('samples_verified'):
                     self.execute_child('samples')
                     return

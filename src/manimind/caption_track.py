@@ -202,7 +202,7 @@ def current_caption_track(plan, *, required=False) -> dict | None:
     return receipt
 
 
-def render_caption_track(plan, session_id: str, *, prepare_review_frames: bool = True) -> dict:
+def render_caption_track(plan, session_id: str, *, prepare_review_frames: bool = True, scheduler=None) -> dict:
     """Render a silent alpha strip; the complete locked WAV is never rewritten."""
     data, identity = _inputs(plan)
     try:
@@ -228,7 +228,14 @@ def render_caption_track(plan, session_id: str, *, prepare_review_frames: bool =
                '-o', 'captions']
     from .bootstrap import sanitize_identifier
     log = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'captions'/identity/'render.log'
-    result = run_logged_process(command, log_path=log, env=env, timeout=7200)
+    from contextlib import nullcontext
+    from .performance import render_environment, render_allocation
+    slot = scheduler.slot('captions','captions.render') if scheduler else nullcontext(render_allocation(1)['threads_per_worker'])
+    with slot as threads:
+        env.update(render_environment(threads))
+        result = run_logged_process(command, log_path=log, env=env, timeout=7200,
+            progress_label='字幕渲染', progress_task='captions.render')
+        if scheduler:scheduler.observe(result,kind='captions',frames=round(data['fps']*data['duration_seconds']))
     if result.returncode:
         raise RuntimeError('caption_render_failed:'+str(log))
     candidates = list((output/'media').rglob('captions.mov'))

@@ -18,7 +18,7 @@ from ..artifact_store import (
 )
 from ..bootstrap import sanitize_identifier
 from ..context_assembly import PromptSectionCache
-from ..execution_control import worker_limit
+from ..execution_control import worker_limit, bounded_map, progress_event
 from ..llm_client import load_llm_runtime_config
 from ..models import EventType, ExecutionTask, PipelineStage, ProjectPlan
 from ..ownership import ensure_role_can_write_key
@@ -79,6 +79,7 @@ def run_dispatch_stage(
     segment_id: str | None = None,
     shot_id: str | None = None,
     segment_ids: list[str] | None = None,
+    performance=None,
 ) -> dict[str, Any]:
     from ..production_quality import require_preproduction,require_audio_timing
     script_payload = require_output_payload(plan, session_id, f"{plan.project_id}.narration.script")
@@ -220,68 +221,72 @@ def run_dispatch_stage(
         runnable_entries.append({"task": task, "worker_role": worker_role, "segment": segment})
 
     if runnable_entries:
-        dispatch_workers = min(len(runnable_entries), worker_limit('MANIMIND_DISPATCH_MAX_WORKERS', default=3))
+        from ..performance import RenderScheduler
+        scheduler = performance or RenderScheduler(len(runnable_entries),
+            log_path=Path(plan.runtime_layout.session_context_root)/session_id/'performance.jsonl',
+            stop_path=Path(plan.runtime_layout.project_context_dir)/'stop-requested')
+        shared_context['render_scheduler'] = scheduler
+        dispatch_workers = min(len(runnable_entries), scheduler.agent_workers)
+        error_by_task_id = {}
+        action = (plan.production_context or {}).get('action','batch')
+        order = {segment.id:index+1 for index,segment in enumerate(plan.segments)}
         for entry in runnable_entries:
-            task = entry["task"]
-            worker_role = entry["worker_role"]
-            persist_agent_message(
-                plan=plan,
-                session_id=session_id,
-                event_type=EventType.WORKER_PROGRESS,
-                role_id=worker_role,
-                stage=PipelineStage.DISPATCH,
-                task_id=task.id,
-                payload={"progress_label": "start_render"},
-            )
+            segment=entry['segment']
+            entry['progress_context']={'part':action,'shot_id':segment.id,'shot_title':segment.title,
+                'shot_index':order[segment.id],'shot_total':len(plan.segments),'worker':entry['worker_role'],
+                'task_id':entry['task'].id}
+            progress_event('task',entry['task'].id,'等待镜头制作',state='queued',**entry['progress_context'])
+            persist_agent_message(plan=plan,session_id=session_id,event_type=EventType.WORKER_PROGRESS,
+                role_id=entry['worker_role'],stage=PipelineStage.DISPATCH,task_id=entry['task'].id,
+                payload={'progress_label':'已排队；生成与本地渲染分别准入'})
         success_by_task_id: dict[str, Any] = {}
-        with ThreadPoolExecutor(max_workers=dispatch_workers) as pool:
-            future_to_entry = {
-                pool.submit(
-                    render_with_worker,
+        from threading import Event
+        stop_dispatch = Event()
+        blocking_error = None
+        def run_entry(entry):
+            nonlocal blocking_error
+            task, worker_role = entry['task'], entry['worker_role']
+            if stop_dispatch.is_set():
+                failure_by_task_id[task.id] = 'dispatch_stopped_after_blocked_request'
+                progress_event('task',task.id,'暂停派发',state='paused',
+                    detail='前序请求已阻断；当前分镜尚未执行',**entry['progress_context'])
+                return
+            progress_event('task', task.id, '镜头生成与工具检查', state='started',**entry['progress_context'])
+            try:
+                success_by_task_id[task.id] = render_with_worker(
                     plan=plan,
                     segment=entry["segment"],
                     task=entry["task"],
                     session_id=session_id,
                     shared_context=shared_context,
                     prompt_cache=PromptSectionCache(),
-                ): entry
-                for entry in runnable_entries
-            }
-            for future in as_completed(future_to_entry):
-                entry = future_to_entry[future]
-                task = entry["task"]
-                worker_role = entry["worker_role"]
-                try:
-                    render_result = future.result()
-                    success_by_task_id[task.id] = render_result
-                except WorkerExecutionError as exc:
-                    failure_by_task_id[task.id] = str(exc)
-                    persist_agent_message(
-                        plan=plan,
-                        session_id=session_id,
-                        event_type=EventType.WORKER_BLOCKER,
-                        role_id=worker_role,
-                        stage=PipelineStage.DISPATCH,
-                        task_id=task.id,
-                        payload={"blocked_reason": str(exc)},
-                    )
-                except Exception as exc:  # pragma: no cover
-                    reason = f"unexpected_render_error:{type(exc).__name__}:{exc}"
-                    failure_by_task_id[task.id] = reason
-                    persist_agent_message(
-                        plan=plan,
-                        session_id=session_id,
-                        event_type=EventType.WORKER_BLOCKER,
-                        role_id=worker_role,
-                        stage=PipelineStage.DISPATCH,
-                        task_id=task.id,
-                        payload={"blocked_reason": reason},
-                    )
+                )
+            except Exception as exc:
+                from ..execution_control import RequestBlocked
+                exc.failure_context=entry['progress_context']
+                error_by_task_id[task.id]=exc
+                if isinstance(exc, RequestBlocked):
+                    progress_event('task',task.id,'镜头制作',state='failed',detail=str(exc))
+                    blocking_error = blocking_error or exc
+                    stop_dispatch.set()
+                reason = str(exc) if isinstance(exc,WorkerExecutionError) else f'unexpected_render_error:{type(exc).__name__}:{exc}'
+                failure_by_task_id[task.id] = reason
+                progress_event('task',task.id,'镜头制作失败',state='failed',detail=reason[:600],
+                    **entry['progress_context'])
+            else:
+                progress_event('task',task.id,'镜头已提交',state='completed',job_done=True,**entry['progress_context'])
+        # Long independent render paths start early; returned evidence remains
+        # in the original storyboard order, including partial repair targets.
+        ordered = sorted(runnable_entries, key=lambda row: row['segment'].estimated_seconds, reverse=True)
+        bounded_map(run_entry, ordered, max_workers=dispatch_workers, progress_label='镜头制作队列')
         for entry in runnable_entries:
             task = entry["task"]
             worker_role = entry["worker_role"]
             segment = entry["segment"]
             if task.id in failure_by_task_id:
+                persist_agent_message(plan=plan,session_id=session_id,event_type=EventType.WORKER_BLOCKER,
+                    role_id=worker_role,stage=PipelineStage.DISPATCH,task_id=task.id,
+                    payload={'blocked_reason':failure_by_task_id[task.id]})
                 render_evidence.append(
                     {
                         "task_id": task.id,
@@ -362,8 +367,10 @@ def run_dispatch_stage(
             "storyboard_outline": storyboard_outline,
         },
     )
+    if runnable_entries and blocking_error is not None:
+        raise blocking_error
     for task_id, reason in failure_by_task_id.items():
-        raise RuntimeError(f"render_failed:{task_id}:{reason}")
+        raise RuntimeError(f"render_failed:{task_id}:{reason}") from error_by_task_id.get(task_id)
     return {
         "render_evidence": render_evidence,
         "rendered_tasks": [task.id for task in render_tasks],
@@ -384,11 +391,15 @@ def run_dispatch_batch(*, plan, session_id, action, pending, shot_id, call_role)
             log_progress(session_id,'captions','提前渲染暂缓，最终字幕门禁仍需通过：'+str(exc))
         else:
             caption_ready = True
+    from ..performance import RenderScheduler
+    scheduler = RenderScheduler(len(pending)+int(caption_ready),
+        log_path=Path(plan.runtime_layout.session_context_root)/session_id/'performance.jsonl',
+        stop_path=Path(plan.runtime_layout.project_context_dir)/'stop-requested')
     with ThreadPoolExecutor(max_workers=1) as pool:
-        captions = (pool.submit(render_caption_track,plan,session_id,prepare_review_frames=False)
+        captions = (pool.submit(render_caption_track,plan,session_id,prepare_review_frames=False,scheduler=scheduler)
                     if caption_ready else None)
         run_dispatch_stage(plan=plan,session_id=session_id,call_role=call_role,segment_ids=pending,
                               segment_id=pending[0] if shot_id else None,
-                              shot_id=shot_id if action=='repair' else None)
+                              shot_id=shot_id if action=='repair' else None,performance=scheduler)
         if captions is not None:
             captions.result()

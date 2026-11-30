@@ -38,6 +38,48 @@ class TTSAdapter(Protocol):
         """执行 TTS 并返回产物路径。"""
 
 
+def build_prosody_text(source: str, groups: list[dict], protected_spans: list[dict]) -> str:
+    """Apply breath boundaries without changing words, numbers or formula readings."""
+    if (not isinstance(groups, list) or not groups
+            or any(not isinstance(row, dict) or not isinstance(row.get('text'), str)
+                   or not row['text'] or row.get('pause_after') not in {'none', 'short', 'sentence', 'paragraph'}
+                   for row in groups)
+            or ''.join(row['text'] for row in groups) != source):
+        raise ValueError('prosody_exact_text_coverage_required')
+    spans = [(row['start_char'], row['end_char']) for row in protected_spans]
+    spans += [match.span() for match in re.finditer(r'[+-]?\d+(?:[.,]\d+)*|[A-Za-z]+(?:[.\x27’\-][A-Za-z]+)*', source)]
+    result, cursor = [], 0
+    chinese = bool(re.search(r'[\u3400-\u9fff]', source))
+    for row in groups:
+        text, pause = row['text'], row['pause_after']
+        cursor += len(text)
+        if pause == 'none':
+            result.append(text)
+            continue
+        if any(a < cursor < b for a, b in spans):
+            raise ValueError('prosody_boundary_inside_protected_reading')
+        following = source[cursor:].lstrip()
+        if following and following[0] in ',，;；:：.。!?！？':
+            raise ValueError('prosody_boundary_before_punctuation')
+        # The only replaceable characters are trailing soft punctuation/space.
+        # A mathematical replacement's own punctuation is protected as well.
+        tail = re.search(r'[,，;；:：\s]*$', text).group()
+        stem = text[:-len(tail)] if tail else text
+        if not stem:
+            raise ValueError('prosody_empty_breath_group')
+        if pause in {'sentence', 'paragraph'} and not re.search(r'[。.!?！？…][”\x27\x22’）)]*$', stem):
+            start = cursor - len(tail)
+            if any(a < cursor and b > start for a, b in spans):
+                raise ValueError('prosody_punctuation_inside_protected_reading')
+            text = stem + ('。' if chinese else '. ')
+        elif pause == 'short' and not tail.strip() and not re.search(r'[。.!?！？…][”\x27\x22’）)]*$', stem):
+            text = stem + ('，' if chinese else ', ')
+        if pause == 'paragraph':
+            text = text.rstrip() + '\n\n'
+        result.append(text)
+    return ''.join(result)
+
+
 def split_remote_text(text: str) -> list[str]:
     pieces = []
     text = text.strip()
@@ -237,7 +279,7 @@ class VibeVoiceTTSAdapter:
     """One local long-form generation; no independent sentence candidates."""
 
     def synthesize(self, job: TTSJob) -> str:
-        from .local_speech import model_identity
+        from .local_speech import model_identity, cpu_threads, text_attention
         from .execution_control import current_task, digest, run_logged_process
         from .runtime_store import _write_json
         started = time.perf_counter()
@@ -255,6 +297,8 @@ class VibeVoiceTTSAdapter:
             'reference_sha256':hashlib.sha256(reference.read_bytes()).hexdigest(),
             'versions':json.loads(versions.stdout),'generation_revision':job.generation_revision,
             'device':'cpu','dtype':'float32','generation_limit':'model_context',
+            'cpu_threads':cpu_threads('TTS'), 'interop_threads':1,
+            'text_attention':text_attention(),
             'adapter_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             'worker_sha256':hashlib.sha256(Path(__file__).with_name('local_speech.py').read_bytes()).hexdigest()}
         request_sha = digest(inputs)

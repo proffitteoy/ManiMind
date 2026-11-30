@@ -11,8 +11,10 @@ English | [简体中文](README.zh-CN.md)
 ManiMind is a local video-production workflow for mathematical explanations.
 It helps research source material, write a continuous script, record narration,
 build HTML / Manim / SVG shots, and assemble captions and a review video.
-You review the script, listen to the recording, check sample shots and batches,
-and approve the final video before delivery.
+By default, you choose the narrative route, review the script, listen to the full
+recording, and approve the final video. Technical storyboard and rendering checks
+advance automatically; independent review remains mandatory. Set
+`MANIMIND_HUMAN_REVIEW=stepwise` for intermediate sample and batch reviews.
 
 **Early-stage software.** Narration supports Chinese, English and mixed text,
 with mathematical notation read in English. Production currently targets local
@@ -26,10 +28,18 @@ Writers and editors receive only the approved content and necessary conditions; 
 reviewers retain the research context. Existing project checkpoints keep their current flow.
 See the [example manifest](configs/pipeline.example.json) and [workflow details](docs/制作质量流程.md#narrative-first2026-11-29).
 
+Narration includes an independently reviewed sentence and pause plan before one
+continuous take. Environment calibration selects speech settings; rendering and
+model work have separate resource limits, and captions share the rendering pool.
+A Rich live terminal keeps one fixed screen with part numbers, shot IDs and titles,
+model waits, repair attempts and measured frame progress. Failures show their
+location, observed limits, recovery instructions and diagnostic paths.
+See the [configuration and measured scope](docs/运行性能优化-2026-11-29.md).
+
 ## What it gives you
 
 - **A reviewable production process.** Inspect the script, full narration,
-  storyboard, sample shots, batches and captioned review video before advancing.
+  and captioned review video. Intermediate sample and batch reviews are optional.
 - **Different media for different explanations.** Use Manim for mathematical
   objects, HTML for explanatory cards and SVG for diagrams.
 - **Progress you can resume.** A persistent LangGraph workflow records production
@@ -45,8 +55,8 @@ flowchart LR
     Research --> Narrative[Choose and approve a narrative route]
     Narrative --> Script[Script and independent review]
     Script --> Audio[Full narration]
-    Audio --> Shots[Storyboard and sample shots]
-    Shots --> Batches[Render batches]
+    Audio --> Shots[Storyboard and render queue]
+    Shots --> Batches[Resource-aware rendering]
     Batches --> Review[Captions and final review]
     Review --> Delivery[Delivery]
 ```

@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory=$true)][string]$SessionId,
     [string]$ReferenceAudio = '',
     [switch]$CheckOnly,
-    [switch]$PlanOnly
+    [switch]$PlanOnly,
+    [switch]$RefreshPerformance
 )
 $ErrorActionPreference = 'Stop'
 if ($SessionId -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$') { throw 'Invalid session ID.' }
@@ -37,6 +38,7 @@ $cache = Join-Path $repo 'runtime/cache/local-speech'
 Set-DefaultEnv 'MANIMIND_LOCAL_SPEECH_PYTHON' (Join-Path $cache 'venv/Scripts/python.exe')
 Set-DefaultEnv 'MANIMIND_LOCAL_TTS_MODEL_DIR' (Join-Path $cache 'tts')
 Set-DefaultEnv 'MANIMIND_LOCAL_ASR_MODEL_DIR' (Join-Path $cache 'asr')
+Set-DefaultEnv 'MANIMIND_PERFORMANCE_PROFILE' (Join-Path $repo 'runtime/performance-profile.json')
 if ($ReferenceAudio) { $env:MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO = [IO.Path]::GetFullPath($ReferenceAudio) }
 if (-not $env:MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO -or
     -not (Test-Path -LiteralPath $env:MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO -PathType Leaf)) {
@@ -69,6 +71,13 @@ $env:PYTHONPATH = @((Join-Path $repo 'src'),(Join-Path $repo 'runtime/cache/cons
 $env:PYTHONUTF8='1'; $env:PYTHONIOENCODING='utf-8'
 Push-Location $repo
 try {
+    if (-not $CheckOnly -and -not $PlanOnly) {
+        $prepareArguments = @('-m','manimind.local_speech','prepare','--model',
+            $env:MANIMIND_LOCAL_TTS_MODEL_DIR,'--output',$env:MANIMIND_PERFORMANCE_PROFILE)
+        if ($RefreshPerformance) { $prepareArguments += '--refresh' }
+        & $env:MANIMIND_LOCAL_SPEECH_PYTHON @prepareArguments
+        if ($LASTEXITCODE -ne 0) { throw 'Performance preparation failed; production was not started.' }
+    }
     & $env:MANIMIND_PYTHON_PATH -c 'from manimind.tts import validate_local_speech; validate_local_speech()'
     if ($LASTEXITCODE -ne 0) { throw 'Run scripts/setup-local-speech.ps1 first; production was not started.' }
     Write-Output 'Local complete-take speech and ASR offline checks passed; no model inference.'

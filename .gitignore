@@ -30,6 +30,10 @@ runtime/sessions/*
 !runtime/sessions/.gitkeep
 runtime/bootstrap-report.json
 runtime/doctor-report.json
+runtime/performance-profile.json
+runtime/engineering/
+runtime/pytest*/
+runtime/renderer-smoke/
 runtime/thirdparty-sync-report.json
 outputs/*
 !outputs/.gitkeep
@@ -47,6 +51,7 @@ logs/*
 # Editor
 .vscode/
 .idea/
+.worktrees/
 *.swp
 *.swo
 *.tmp

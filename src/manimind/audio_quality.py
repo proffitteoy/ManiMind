@@ -449,7 +449,7 @@ def check_complete_take(path: Path, spoken: str, *, transcript: dict | None = No
             first=index+1
     blocks=bounded_map(lambda span:{'start_seconds':span[0],'end_seconds':span[1],
                                    **measure_loudness(path,*span)}, ranges,
-                       max_workers=worker_limit('MANIMIND_AUDIO_ANALYSIS_MAX_WORKERS', 2))
+                       max_workers=worker_limit('MANIMIND_AUDIO_ANALYSIS_MAX_WORKERS', 2), progress_label='局部响度分析队列')
     for a,b in zip(blocks,blocks[1:]):
         if a['integrated_lufs']>-70 and b['integrated_lufs']>-70:
             delta=abs(a['integrated_lufs']-b['integrated_lufs'])

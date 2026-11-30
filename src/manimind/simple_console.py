@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import html
+import math
+import time
+from collections import deque
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import unicodedata
 
@@ -16,9 +20,8 @@ from .artifact_store import write_json as _write_json
 from .production_control import (_read, decide, load_control,
                                  project_lock, rework_preview, save_timeline, status)
 
-PARTS = {'facts': '资料理解与方向', 'narrative': '内容取舍与叙事路线', 'script': '完整讲稿', 'spoken-reading':'数学与英文口播转换', 'audio': '完整配音',
-         'storyboard': '分镜与代表样片', 'batch': '本批画面', 'final': '最终成片',
-         'samples': '代表样片', 'repair': '局部修改', 'captions': '原稿字幕与 Manim 渐显', 'delivery': '正式交付'}
+from .execution_control import PART_LABELS
+PARTS = {**PART_LABELS, 'script':'完整讲稿', 'audio':'完整配音', 'final':'最终成片'}
 CONTINUE = {'继续', 'c', 'continue'}
 EXIT = {'退出', 'q', 'quit', 'exit'}
 
@@ -363,24 +366,359 @@ def _time_feedback(plan, sid, feedback):
     return True
 
 
+class ProgressDisplay:
+    """One child's Rich live screen; all view state expires when it closes."""
+
+    def __init__(self, label, *, stream=None, part=None, shots=(), parts=None, project='', console=None):
+        from rich.console import Console
+        from rich.progress import BarColumn, Progress, TextColumn
+        from rich.table import Column
+        from threading import RLock
+        self.stream = stream or (console.file if console is not None else sys.stdout)
+        self.console = console or Console(file=self.stream)
+        self.tty = self.console.is_terminal and not self.console.is_dumb_terminal
+        self.parts = tuple(parts or ('facts','narrative','script','audio','storyboard','batch','captions','final','delivery'))
+        self.part = part or next((key for key,value in PARTS.items() if value==label), 'audio')
+        self.label, self.state, self.project = label, 'started', self.clean(project)
+        self.tasks, self.groups, self.resources = {}, {}, {}
+        self.catalog = {str(shot['shot_id']):dict(shot) for shot in shots}
+        self.notices, self.raw_tail = deque(maxlen=2), deque(maxlen=24)
+        self.started = self.part_started = self.last_note = time.monotonic()
+        self.completed_parts, self.live, self._closed = set(), None, False
+        self.lock = RLock()
+        self.progress = Progress(
+            TextColumn('{task.fields[part]}', style='cyan', markup=False,table_column=Column('PART',no_wrap=True)),
+            TextColumn('{task.fields[shot]}', markup=False,
+                       table_column=Column('分镜 / 目标',min_width=16,max_width=46,overflow='ellipsis',no_wrap=True)),
+            TextColumn('{task.description}', markup=False,
+                       table_column=Column('当前子步骤',min_width=8,max_width=18,overflow='ellipsis',no_wrap=True)),
+            TextColumn('{task.fields[status]}',table_column=Column('状态',no_wrap=True)),
+            BarColumn(bar_width=None,style='grey23 on grey23',complete_style='cyan on cyan',
+                finished_style='green on green',pulse_style='yellow on dark_goldenrod',
+                table_column=Column('进度',ratio=1,min_width=10)),
+            TextColumn('{task.fields[counts]}',markup=False,table_column=Column('实测计数',no_wrap=True)),
+            TextColumn('{task.fields[timing]}',style='dim',markup=False,table_column=Column('用时 / 剩余',no_wrap=True)),
+            console=self.console,auto_refresh=False,expand=True)
+        self.wide_columns = self.progress.columns
+        self.compact_columns = (self.wide_columns[1],*self.wide_columns[2:6])
+        self.narrow_columns = (
+            TextColumn('{task.fields[compact_shot]}',markup=False,
+                table_column=Column('分镜 / 目标',min_width=13,max_width=26,overflow='ellipsis',no_wrap=True)),
+            TextColumn('{task.description}\n{task.fields[compact_status]}',markup=False,
+                table_column=Column('步骤 / 状态',min_width=8,max_width=18,overflow='ellipsis',no_wrap=True)),
+            *self.wide_columns[4:6])
+
+    @staticmethod
+    def clock(seconds):
+        seconds = max(0,int(seconds))
+        return f'{seconds//3600:02d}:{seconds//60%60:02d}:{seconds%60:02d}'
+
+    @staticmethod
+    def clean(value):
+        from .execution_control import redact_log
+        value = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]','',redact_log(str(value)))
+        return ' '.join(''.join(char if unicodedata.category(char)!='Cc' else ' ' for char in value).split())
+
+    @staticmethod
+    def known(row):
+        return (type(row.get('total')) in (float,int) and type(row.get('completed')) in (float,int)
+                and math.isfinite(row['total']) and math.isfinite(row['completed']) and row['total']>0)
+
+    def part_number(self, part=None):
+        key = {'samples':'batch','repair':'batch'}.get(part or self.part,part or self.part)
+        return self.parts.index(key)+1 if key in self.parts else 0
+
+    def location(self, row):
+        shot = row.get('shot_id')
+        if not shot:return '整稿 / 全片'
+        index,total = row.get('shot_index'),row.get('shot_total')
+        number = f'分镜 {index:02d}/{total:02d}' if type(index) is int and type(total) is int else '分镜 '+shot
+        title = row.get('shot_title') or shot
+        return number+' · '+(shot+' · ' if title!=shot else '')+title
+
+    def start(self):
+        if self.tty and self.live is None:
+            from rich.live import Live
+            self.live = Live(console=self.console,screen=True,get_renderable=self.renderable,
+                refresh_per_second=8,vertical_overflow='crop',redirect_stdout=False,redirect_stderr=False)
+            self.live.start(refresh=True)
+
+    def _task(self, event):
+        key = event['task']
+        if key.startswith('render.') and not event.get('shot_id'):
+            shot_id = key[len('render.'):].rsplit('.',1)[0]
+            event = {**self.catalog.get(shot_id,{'shot_id':shot_id}),**event}
+        for name in ('shot_id','shot_title'):
+            if name in event:event[name]=self.clean(event[name])
+        previous = self.tasks.get(key)
+        row = dict(previous or {'part':self.part,'started':time.monotonic()})
+        step = event.get('step') or event['label']
+        changed = previous is None or row.get('step')!=step or event.get('attempt',row.get('attempt'))!=row.get('attempt')
+        if changed:
+            row.pop('completed',None);row.pop('total',None)
+        row.update(event,step=step)
+        row.setdefault('part',self.part)
+        if event.get('job_done'):row['job_done']=True
+        elif event['state'] not in {'completed','failed'}:row['job_done']=False
+        if event.get('job_done') or event['state'] in {'failed','paused'}:row['finished_at']=time.monotonic()
+        else:row.pop('finished_at',None)
+        if event.get('state')=='completed' and not event.get('job_done'):
+            row['state']='checking'
+        if previous is None:
+            row['progress_id'] = self.progress.add_task(row['label'],total=None,
+                part='',shot='',status='',counts='',timing='')
+        total = row['total'] if self.known(row) else None
+        done = min(total,max(0,row['completed'])) if total is not None else 0
+        if changed:
+            self.progress.reset(row['progress_id'],total=total,completed=done)
+        else:
+            self.progress.update(row['progress_id'],total=total,completed=done)
+        self.tasks[key]=row
+        return row
+
+    def update(self, line):
+        now = time.monotonic()
+        if line is None:
+            if not self.tty and now-self.last_note>=30:
+                self.stream.write(f'Part {self.part_number()}/{len(self.parts)} · {self.label} · '
+                    f'已用 {self.clock(now-self.part_started)}；详细输出持续保存到日志\n')
+                self.stream.flush();self.last_note=now
+            return True
+        prefix = '[manimind-progress] '
+        if not line.startswith(prefix):
+            safe = self.clean(line)
+            if safe:self.raw_tail.append(safe)
+            return True
+        try:
+            event = json.loads(line[len(prefix):])
+            if not isinstance(event,dict) or not isinstance(event.get('label'),str) or not isinstance(event.get('task'),str):return True
+        except ValueError:return True
+        for name in ('label','task','detail','shot_id','shot_title','part','step'):
+            if name in event:event[name]=self.clean(event[name])
+        for name in ('shot_index','shot_total','attempt','attempt_limit','tokens'):
+            if name in event and (type(event[name]) is not int or event[name]<0):event.pop(name)
+        if 'job_done' in event and type(event['job_done']) is not bool:event.pop('job_done')
+        event.setdefault('state','progress')
+        if not isinstance(event['state'],str):event['state']='progress'
+        kind,state = event.get('kind'),event['state']
+        with self.lock:
+            if kind=='phase':
+                part = event.get('action') or event.get('part') or self.part
+                if not isinstance(part,str) or part not in {*self.parts,'samples','repair'}:return True
+                if state=='started' and part!=self.part:
+                    for old in self.tasks.values():self.progress.remove_task(old['progress_id'])
+                    self.tasks.clear();self.groups.clear();self.resources={}
+                    self.part_started=now
+                self.part,self.label,self.state = part,event['label'],state
+                if state=='completed':
+                    self.completed_parts.add({'samples':'batch','repair':'batch'}.get(part,part))
+                    for row in self.tasks.values():
+                        if row.get('state')!='failed':
+                            row['job_done']=True;row.setdefault('finished_at',now)
+            elif kind=='task':event=self._task(event)
+            elif kind=='resources':self.resources=event
+            elif kind=='group':self.groups[event['task']]=event
+            else:self.notices.append(event['label']+(' · '+event['detail'] if event.get('detail') else ''))
+            if not self.tty:
+                last = event.get('_logged_at',0)
+                transition=state in {'started','completed','failed','queued','waiting_model','retrying'}
+                if transition or now-last>=5:
+                    verb={'started':'开始','completed':'完成','failed':'失败','queued':'排队','waiting_model':'等待模型',
+                          'retrying':'自动返修','checking':'检查'}.get(state,'进度')
+                    counts=f"{event['completed']:g}/{event['total']:g}{event.get('unit','项')}" if self.known(event) else event.get('detail','')
+                    self.stream.write(f'Part {self.part_number(event.get("part"))}/{len(self.parts)} · '
+                        f'{self.location(event)} · {verb} · {event["label"]}'+(' · '+str(counts) if counts else '')+'\n')
+                    self.stream.flush();event['_logged_at']=now
+                self.last_note=now
+        return True
+
+    def lines(self):
+        """Readable snapshot, also used by diagnostics and layout checks."""
+        with self.lock:
+            lines=[f'Part {self.part_number()}/{len(self.parts)} · {self.label} · 已用 {self.clock(time.monotonic()-self.part_started)}']
+            for row in self.tasks.values():
+                detail=f"{row['completed']:g}/{row['total']:g}{row.get('unit','项')}" if self.known(row) else row.get('detail','')
+                state={'waiting_model':'等待模型','queued':'排队','failed':'失败','retrying':'自动返修',
+                       'paused':'已暂停','checking':'步骤完成'}.get(row.get('state'),'已提交' if row.get('job_done') else '执行中')
+                lines.append(self.location(row)+' · '+row['label']+' · '+state+' · '+str(detail))
+            if self.resources:
+                lines.append(f'本地渲染：运行 {self.resources.get("active",0)}/{self.resources.get("workers",0)} · 排队 {self.resources.get("queued",0)}')
+            lines.extend(self.notices)
+            return lines
+
+    def renderable(self):
+        from rich.console import Group
+        from rich.panel import Panel
+        from rich.text import Text
+        now=time.monotonic()
+        with self.lock:
+            width=self.console.width
+            self.progress.columns = (self.wide_columns if width>=140 else
+                self.compact_columns if width>=90 else self.narrow_columns)
+            header=Text.assemble(('ManiMind  ', 'bold cyan'),(self.project,'bold'),
+                f'\nPART {self.part_number():02d} / {len(self.parts):02d}  ',(self.label,'bold white'),
+                f'    已用 {self.clock(now-self.part_started)}')
+            trail=Text('  ›  '.join(('✓ ' if name in self.completed_parts else '● ' if self.part_number(name)==self.part_number() else '')+
+                PARTS.get(name,name) for name in self.parts) if self.console.width>=110 else
+                f'已完成 {len(self.completed_parts)}/{len(self.parts)} 个 part · 当前 {self.label}',style='dim',overflow='fold')
+            rows=list(self.tasks.values())
+            rows.sort(key=lambda row: (0 if row.get('state')=='failed' else 4 if row.get('job_done') else
+                3 if row.get('state') in {'queued','paused'} else 2 if row.get('state')=='waiting_model' else 1,
+                -row.get('finished_at',0) if row.get('job_done') else row.get('shot_index',0),row['started']))
+            limit=max(2,self.console.height-15 if self.console.width>=110 else (self.console.height-12)//2)
+            visible={row['progress_id'] for row in rows[:limit]}
+            for row in rows:
+                task=next(task for task in self.progress.tasks if task.id==row['progress_id'])
+                state=row.get('state','progress')
+                text,colour = {'queued':('排队','dim'),'waiting_model':('等待模型','yellow'),
+                    'failed':('失败','bold red'),'retrying':('自动返修','yellow'),
+                    'checking':('步骤完成','cyan'),'paused':('已暂停','dim')}.get(state,('已提交','green') if row.get('job_done') else ('执行中','cyan'))
+                if type(row.get('attempt')) is int:text+=f' {row["attempt"]}/{row.get("attempt_limit","—")}'
+                counts = (f'{row["completed"]:g}/{row["total"]:g}{row.get("unit","项")} '
+                          f'{min(100,max(0,row["completed"]/row["total"]*100)):.0f}%' if self.known(row)
+                          else f'{row["tokens"]} 令牌' if row.get('tokens') is not None else '无固定总量')
+                if row.get('job_done'):
+                    self.progress.update(task.id,total=1,completed=1)
+                    counts='已完成'
+                elif state in {'failed','paused','queued'} and not self.known(row):
+                    self.progress.update(task.id,total=1,completed=0)
+                    counts='尚未执行' if state!='failed' else '已停止'
+                elif not self.known(row) and task.total is not None:
+                    self.progress.reset(task.id,total=None,completed=0)
+                remaining=task.time_remaining if self.known(row) and state not in {'failed','queued','waiting_model'} else None
+                timing=self.clock(row.get('finished_at',now)-row['started'])+(' 余'+self.clock(remaining) if remaining is not None else '')
+                index,total=row.get('shot_index'),row.get('shot_total')
+                compact_shot=(f'{index:02d}/{total:02d} '+row['shot_id']
+                    if row.get('shot_id') and type(index) is int and type(total) is int else row.get('shot_id','整稿 / 全片'))
+                if row.get('shot_title'):compact_shot+='\n'+row['shot_title']
+                self.progress.update(task.id,description=row['label'],visible=task.id in visible,
+                    part=f'P{self.part_number(row.get("part")):02d}',shot=self.location(row),
+                    compact_shot=compact_shot,compact_status=text,
+                    status=f'[{colour}]{text}[/{colour}]',counts=counts,timing=timing)
+            shots=[row for row in rows if row.get('shot_id')]
+            stats=Text(f'本轮分镜任务：已提交 {sum(bool(row.get("job_done")) for row in shots)}/{len(shots)}'
+                f'  ·  失败 {sum(row.get("state")=="failed" for row in shots)}',style='bold') if shots else Text('按实际任务推进；模型等待与整稿生成显示活动条',style='dim')
+            if shots:stats.append(f'  ·  全片 {max(row.get("shot_total",0) for row in shots)} 镜')
+            stats.append(f'  ·  等模型 {sum(row.get("state")=="waiting_model" for row in rows)}'
+                         f'  ·  排队 {sum(row.get("state")=="queued" for row in rows)}')
+            if self.resources:
+                stats.append(f'    渲染 {self.resources.get("active",0)}/{self.resources.get("workers",0)}'
+                             f' · 等资源 {self.resources.get("queued",0)}')
+            table=self.progress.make_tasks_table(self.progress.tasks)
+            table.show_header=True
+            table.header_style='bold dim'
+            body=[header,trail,Text(''),stats,table]
+            if len(rows)>limit:body.append(Text(f'另有 {len(rows)-limit} 项；当前显示失败项、活动项及最近完成项，完整过程保存在日志。',style='dim'))
+            active=next((row for row in rows if not row.get('job_done') and row.get('state')!='failed' and row.get('detail')),None)
+            if active:body.append(Text(self.location(active)+'：'+active['detail'],style='dim',overflow='ellipsis',no_wrap=True))
+            body.extend(Text(notice,style='yellow') for notice in self.notices)
+            body.append(Text('画面固定刷新 · 完整日志持续保存 · Ctrl+C 请求停止本轮执行',style='dim'))
+            return Panel(Group(*body),border_style='red' if self.state=='failed' else 'cyan',padding=(1,1))
+
+    def close(self):
+        if self._closed:return
+        self._closed=True
+        if self.live is not None:
+            self.live.stop();self.live=None
+        if self.tty:
+            self.console.print(f'Part {self.part_number()}/{len(self.parts)} · {self.label} · '
+                +('已停止，详见下方错误' if self.state=='failed' else
+                  '已请求停止，检查点保留' if self.state=='cancelled' else '本轮执行结束'),markup=False)
+
+
+
+def failure_panel(summary, *, title, diagnostics=(), tail=()):
+    """Render measured failures and recovery instructions without reading report paths."""
+    from rich.console import Group
+    from rich.panel import Panel
+    from rich.table import Table
+    from rich.text import Text
+    from .execution_control import redact_log
+    def text(value, style=''):
+        return Text(redact_log(str(value)),style=style)
+    context=summary.get('context') or {}
+    body=[]
+    if context.get('shot_id'):
+        index,total=context.get('shot_index'),context.get('shot_total')
+        number=f'分镜 {index:02d}/{total:02d}' if type(index) is int and type(total) is int else '分镜'
+        body.append(text(number+' · '+str(context['shot_id'])+' · '+str(context.get('shot_title','')),'bold'))
+    body.append(text(summary.get('message','当前步骤失败'),'bold red'))
+    body.append(text('异常类型：'+str(summary.get('error_type','未知'))+'    分类：'+str(summary.get('category','unknown')),'dim'))
+    if summary.get('reason'):body.append(text('具体原因：'+str(summary['reason'])))
+    checks=summary.get('checks') or []
+    if checks:
+        table=Table('失败位置','检测项','实测值','要求',expand=True,header_style='bold',show_lines=True)
+        labels={'text_units':'画面文字量','paper_fraction':'暖纸背景占比','off_palette_fraction':'偏离色板占比',
+                'small_word_count':'过小标签数'}
+        for issue in checks[:6]:
+            position=f"{issue['time_seconds']:g} 秒" if type(issue.get('time_seconds')) in (float,int) else '当前候选'
+            for metric in issue.get('metrics') or ([issue] if 'metric' in issue else []):
+                key=metric.get('metric','检测失败')
+                table.add_row(text(position),text(labels.get(key,key)),text(metric.get('actual','—'),'red'),
+                    text(str(metric.get('comparison',''))+' '+str(metric.get('threshold','—'))))
+        body.append(table)
+        for issue in checks[:3]:
+            lines=issue.get('ocr_lines') or []
+            if lines:
+                body.append(text('该帧文字：'+'；'.join(str(row.get('text','')) for row in lines[:3])[:360]))
+    elif tail:
+        body.append(text('最近工具输出：\n'+'\n'.join(tail[-8:])[-1800:],'dim'))
+    paths=list(dict.fromkeys([*(summary.get('reports') or []),*diagnostics]))
+    for path in paths:
+        if path:body.append(text('诊断文件：'+str(path),'cyan'))
+    body.append(text('下一步：'+str(summary.get('next_step','修复上述原因后输入继续。')),'bold yellow'))
+    return Panel(Group(*body),title=text(title,'bold red'),border_style='red',padding=(1,1))
+
+
 def _run_part(plan, manifest, session_id, command):
     folder = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)
     folder.mkdir(parents=True, exist_ok=True)
     log = folder/'console-execution.log'
-    print('正在处理这一部分，完成后会停下。')
+    current = status(plan)
+    print('开始处理；自动检查通过后继续，遇到需要你决定的停点或失败时停止。')
+    print('本次完整日志：'+str(log))
+    master=_read(plan,'storyboard.master') or {}
+    shots=master.get('shots') or [{'shot_id':segment.id,'title':segment.title} for segment in plan.segments]
+    catalog=[{'shot_id':shot['shot_id'],'shot_title':shot.get('title',shot['shot_id']),
+        'shot_index':index+1,'shot_total':len(shots)} for index,shot in enumerate(shots)]
+    parts=['facts','narrative','script','audio','storyboard','batch','captions','final','delivery']
+    if not (plan.source_bundle.creative_brief or current.get('narrative_first_required')):parts.remove('narrative')
+    display = ProgressDisplay(PARTS.get(current.get('action'),'制作中'),part=current.get('action'),
+        project=plan.title,shots=catalog,parts=parts)
+    environment = os.environ.copy()
+    environment.update(MANIMIND_PROGRESS_EVENTS='1',PYTHONUNBUFFERED='1')
     from .execution_control import run_logged_process
     stop = Path(plan.runtime_layout.project_context_dir)/'stop-requested'
     try:
+        display.start()
         result = run_logged_process([sys.executable,'-u','-m','manimind.main',command,str(manifest),
-            '--session-id',session_id],log_path=log,stop_path=stop).returncode
+            '--session-id',session_id],log_path=log,stop_path=stop,env=environment,on_output=display.update).returncode
+        current=status(plan)
+        failed=bool(result) or current['status']=='blocked'
+        if failed:display.state='failed'
     except KeyboardInterrupt:
+        display.state='cancelled'
+        display.close()
         print('已请求停止；合格片段和检查点已保留，可稍后恢复。')
         raise
+    except Exception as exc:
+        from .failure import failure_summary
+        display.state='failed'
+        display.close()
+        display.console.print(failure_panel(failure_summary(exc),
+            title=f'Part {display.part_number()}/{len(parts)} · {display.label}',
+            diagnostics=[str(log)],tail=list(display.raw_tail)))
+        raise
+    finally:
+        display.close()
 
-    if result:
-        current=status(plan)
-        print(current.get('failure',{}).get('message','当前步骤未完成，结果已保留。'))
-        print(f'这一部分没有完成，已停下。诊断记录：{log}')
+    if failed:
+        from .failure import failure_summary
+        summary=dict(current.get('failure') or failure_summary(RuntimeError(
+            current.get('error_message') or (display.raw_tail[-1] if display.raw_tail else f'执行进程退出码 {result}'))))
+        summary.setdefault('reason',current.get('error_message',''))
+        display.console.print(failure_panel(summary,title=f'Part {display.part_number()}/{len(parts)} · {display.label}',
+            diagnostics=[current.get('error_ref'),str(log)],tail=list(display.raw_tail)))
 
 
 def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, run_part=None):
@@ -390,7 +728,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
     run_part = run_part or _run_part
     manifest = manifest.resolve()
     plan = load_project_plan(manifest)
-    print('ManiMind：做完一部分就停下。输入“继续”往下做，直接打字提出修改，输入“退出”稍后再来。')
+    print('ManiMind：自动推进技术步骤，在关键创作与试听处停下。输入“继续”、修改意见或“退出”。')
     shown = None
     try:
         if status(plan).get('narrative_first_required') and not plan.source_bundle.creative_brief:
@@ -514,6 +852,9 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                         print('旧音频不能批准或继续制作。请提交音频修改意见，或输入“退出”。')
                         continue
                     command = 'run-to-review'
+                    if waiting and current.get('human_review_mode')=='essential' and current['checkpoint'] in {'storyboard','batch'}:
+                        run_part(plan,manifest,session_id,'run-to-review')
+                        continue
                     if waiting and current['checkpoint'] == 'storyboard' and not current.get('samples_verified'):
                         command = 'samples'
                     elif waiting:

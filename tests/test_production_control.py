@@ -19,6 +19,40 @@ def write(plan,key,payload):
     _write_json(output_path_for_key(plan,'one',f'{plan.project_id}.{key}'),payload)
 
 
+def test_essential_review_runs_all_visuals_without_faking_human_approvals(plan,monkeypatch):
+    from test_executor_review_flow import _install_executor_stubs
+    from production_fixtures import install_media_tools
+    monkeypatch.delenv('MANIMIND_HUMAN_REVIEW',raising=False)
+    _install_executor_stubs(monkeypatch)
+    install_media_tools(monkeypatch)
+    monkeypatch.setattr('manimind.post_produce.export_batch_preview',
+        lambda *args:pytest.fail('essential policy must not encode unused intermediate previews'))
+    monkeypatch.setattr('manimind.post_produce.export_review_video',lambda *args:{'video':'fixture-final.mp4'})
+    current=advance(plan,'one','demo.json')
+    assert current['checkpoint']=='script'
+    decide(plan,'one',decision='approve')
+    current=advance(plan,'one','demo.json')
+    assert current['checkpoint']=='audio'
+    script=json.loads(output_path_for_key(plan,'one',f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
+    timeline=json.loads(timeline_path(plan).read_text(encoding='utf-8'))
+    for row in script['script_outline']:
+        sid=row['segment_id']
+        save_timeline(plan,sid,[{'text':row['narration'],'start_seconds':0,
+            'end_seconds':timeline['segments'][sid]['duration_seconds'],'source':'human'}],[],True)
+    decide(plan,'one',decision='approve',listening_checks={'whole_recording':True})
+    current=advance(plan,'one','demo.json')
+    assert current['status']=='waiting_for_human' and current['checkpoint']=='final'
+    automated=[row for row in current['approvals'] if row.get('authority')=='automated_checks']
+    assert {row['checkpoint'] for row in automated}=={'storyboard','batch'}
+    assert all('approved_at' not in row and row.get('validated_at') for row in automated)
+    assert {sid for row in automated if row['checkpoint']=='batch' for sid in row['targets']}=={'s1','s2'}
+    with pytest.raises(RuntimeError,match='checkpoints_required'):
+        require_delivery_approval(plan)
+    decide(plan,'one',decision='approve')
+    advance(plan,'one','demo.json')
+    require_delivery_approval(plan)
+
+
 def test_public_executor_stops_after_script_and_waits_without_loading_models(plan,monkeypatch):
     from manimind.executor import run_to_review
     for key in ('research.summary','glossary','formula.catalog','style.guide'):
