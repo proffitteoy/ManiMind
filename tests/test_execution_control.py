@@ -114,6 +114,50 @@ def test_logged_process_timeout_reaps_descendants(tmp_path, parent_exits):
                 pass
 
 
+@pytest.mark.parametrize('close_output', [False, True])
+def test_logged_process_owns_descendants_when_parent_exits_immediately(tmp_path, close_output):
+    import sys
+    import psutil
+    from manimind.execution_control import run_logged_process
+
+    stop, completed, pid_file = tmp_path/'stop', tmp_path/'completed', tmp_path/'descendant.pid'
+    grandchild = ('import os,sys,time; from pathlib import Path; '
+                  'Path(sys.argv[1]).write_text(str(os.getpid())); '
+                  + ('os.close(1); os.close(2); ' if close_output else '')
+                  + 'time.sleep(1.6); Path(sys.argv[2]).touch()')
+    parent = ('import os,subprocess,sys; '
+              'subprocess.Popen([sys.executable,"-u","-c",sys.argv[1],sys.argv[2],sys.argv[3]]); os._exit(0)')
+    timer = threading.Timer(.3, stop.touch)
+    timer.start()
+    try:
+        command = [sys.executable, '-u', '-c', parent, grandchild, str(pid_file), str(completed)]
+        if close_output:
+            try:
+                result = run_logged_process(command, stop_path=stop, timeout=3)
+            except RequestBlocked as exc:
+                assert str(exc) == 'execution_stop_requested'
+            else:
+                assert result.returncode == 0
+        else:
+            with pytest.raises(RequestBlocked, match='execution_stop_requested'):
+                run_logged_process(command, stop_path=stop, timeout=3)
+        assert not completed.exists()
+        if pid_file.exists():
+            try:
+                process = psutil.Process(int(pid_file.read_text()))
+            except psutil.NoSuchProcess:
+                pass
+            else:
+                assert not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
+    finally:
+        timer.join()
+        if pid_file.exists():
+            try:
+                psutil.Process(int(pid_file.read_text())).kill()
+            except psutil.NoSuchProcess:
+                pass
+
+
 @pytest.mark.parametrize('workers', [1, 2, 3])
 def test_bounded_map_overlaps_work_but_keeps_order_and_limit(workers):
     import time
