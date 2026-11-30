@@ -1,6 +1,9 @@
 """Managed input routes keep each project's files and manifest inside its directory."""
 
 from urllib.parse import quote
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 
@@ -62,3 +65,90 @@ def test_ordinary_chinese_filename_can_be_uploaded_replaced_and_deleted(client, 
     assert client.delete('/api/projects/example/inputs/' + quote('数学笔记.txt')).status_code == 200
     assert not (tmp_path / 'runtime/inputs/example/数学笔记.txt').exists()
     assert client.get('/api/projects/example/inputs').json()['documents'] == []
+
+
+def create_with_input(client, content=b'original source'):
+    return client.post('/api/projects/create-with-inputs',
+        data={'project': json.dumps({'project_id': 'example', 'title': 'Example',
+            'creative_brief': {'central_question': 'What is continuity?',
+                               'communication_goal': 'Understand continuity'},
+            'documents': [{'role': 'raw_material', 'title': 'Source'}]})},
+        files=[('files', ('notes.txt', content, 'text/plain'))])
+
+
+def test_multipart_create_rejects_duplicate_id_without_overwriting_existing_sources(client, tmp_path):
+    first = create_with_input(client)
+    assert first.status_code == 200, first.text
+    manifest_path = tmp_path / first.json()['manifest_path']
+    manifest = manifest_path.read_bytes()
+    assert first.json()['manifest']['source_bundle']['documents'][0]['title'] == 'Source'
+
+    second = create_with_input(client, b'mistaken replacement')
+    assert second.status_code == 409
+    assert manifest_path.read_bytes() == manifest
+    assert (tmp_path / 'runtime/inputs/example/notes.txt').read_bytes() == b'original source'
+
+
+def test_multipart_create_keeps_preexisting_input_draft(client, tmp_path):
+    draft = tmp_path / 'runtime/inputs/example/notes.txt'
+    draft.parent.mkdir(parents=True)
+    draft.write_bytes(b'unpublished user draft')
+    response = create_with_input(client)
+    assert response.status_code == 409
+    assert 'inputs_already_exist' in response.text
+    assert draft.read_bytes() == b'unpublished user draft'
+    assert not (tmp_path / 'runtime/projects/example').exists()
+    assert not (tmp_path / 'configs/example.json').exists()
+
+
+def test_multipart_failure_rolls_back_only_owned_paths_and_can_retry(client, tmp_path, monkeypatch):
+    from backend.api import inputs
+    original = inputs.write_json
+    def fail_config(path, payload):
+        if path.parent.name == 'configs':
+            raise OSError('fixture disk failure before config publication')
+        return original(path, payload)
+    monkeypatch.setattr(inputs, 'write_json', fail_config)
+    with pytest.raises(OSError, match='fixture disk failure'):
+        create_with_input(client)
+    assert not (tmp_path / 'runtime/inputs/example').exists()
+    assert not (tmp_path / 'runtime/projects/example').exists()
+    assert not (tmp_path / 'configs/example.json').exists()
+    monkeypatch.setattr(inputs, 'write_json', original)
+    assert create_with_input(client).status_code == 200
+
+
+def test_concurrent_creates_have_one_winner_and_publish_its_sources(client, tmp_path, monkeypatch):
+    from backend.api import inputs
+    writing, finish = Event(), Event()
+    original = inputs.write_json
+    def pause_config(path, payload):
+        if path.parent.name == 'configs':
+            writing.set()
+            assert finish.wait(10)
+        return original(path, payload)
+    monkeypatch.setattr(inputs, 'write_json', pause_config)
+    def first_request():
+        with TestClient(client.app) as separate:
+            return create_with_input(separate, b'winning source')
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(first_request)
+        try:
+            assert writing.wait(10)
+            second = create_with_input(client, b'losing source')
+            assert second.status_code == 409
+            assert not (tmp_path / 'configs/example.json').exists()
+        finally:
+            finish.set()
+        assert first.result(timeout=10).status_code == 200
+    assert (tmp_path / 'runtime/inputs/example/notes.txt').read_bytes() == b'winning source'
+
+
+def test_json_create_still_consumes_existing_uploaded_documents(client):
+    upload = client.post('/api/projects/example/inputs/upload',
+                         files={'file': ('notes.txt', b'legacy source', 'text/plain')})
+    assert upload.status_code == 200
+    result = client.post('/api/projects/create', json={'project_id': 'example',
+        'creative_brief': {'central_question': 'Why?', 'communication_goal': 'Understand'}})
+    assert result.status_code == 200
+    assert len(result.json()['manifest']['source_bundle']['documents']) == 1
