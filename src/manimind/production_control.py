@@ -16,8 +16,18 @@ from .production_assets import source_bindings as _sources, visual_bindings as _
 from .runtime_store import _write_json, load_execution_task_snapshot, persist_plan_snapshot
 
 CHECKPOINTS = ('facts', 'narrative', 'script', 'audio', 'storyboard', 'batch', 'final')
-HUMAN_CHECKPOINTS = CHECKPOINTS[1:]
+HUMAN_CHECKPOINTS = ('narrative','script','audio','final')
 LISTENING_CHECKS = ('pronunciation','sentence_flow','voice_consistency','prosody')
+
+
+def review_mode():
+    mode = os.environ.get('MANIMIND_HUMAN_REVIEW', 'essential')
+    if mode not in {'essential', 'stepwise'}:
+        raise ValueError('invalid_human_review_mode:' + mode)
+    return mode
+
+def automatic_checkpoint(checkpoint):
+    return checkpoint in {'storyboard', 'batch'} and review_mode() == 'essential'
 
 
 def state_path(plan) -> Path:
@@ -136,10 +146,12 @@ def _work_bindings(plan,action: str) -> dict:
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.narration.script'))
     if action == 'audio':
         paths += [root/'src/manimind/executor.py',root/'src/manimind/tts.py',root/'src/manimind/audio_timeline.py',
-                  root/'src/manimind/audio_quality.py',root/'configs/speech-pronunciation.json']
+                  root/'src/manimind/audio_quality.py',root/'src/manimind/performance.py',root/'configs/speech-pronunciation.json']
         paths += [root/'src/manimind/stages/audio.py',root/'src/manimind/artifact_store.py',
                   root/'src/manimind/runtime_store.py',root/'src/manimind/task_board.py']
         if os.environ.get('MANIMIND_TTS_PROVIDER')=='vibevoice':
+            from .performance import profile_path
+            paths.append(profile_path())
             paths.append(root/'src/manimind/local_speech.py')
             for name in ('MANIMIND_LOCAL_TTS_MODEL_DIR','MANIMIND_LOCAL_ASR_MODEL_DIR'):
                 if os.environ.get(name): paths.append(Path(os.environ[name])/'manimind-model.json')
@@ -309,6 +321,8 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
         if provider not in {'pocket_tts','f5_tts'}:
             add('plan','audio.spoken-reading','script',1+corrections,'audio',recipes=['spoken-reading'])
             add('plan','audio.spoken-reading-audit','text_audit',1+corrections,'audio',recipes=['spoken-reading-audit'])
+            add('plan','audio.prosody','script',1+corrections,'audio',recipes=['prosody'])
+            add('plan','audio.prosody-audit','text_audit',1+corrections,'audio',recipes=['prosody-audit'])
         add('plan', 'audio.complete_narration', 'tts',1,'audio')
         rows[-1]['synthesis_scope']='complete_narration'
         if provider not in {'remote_speech','elevenlabs'}:
@@ -547,6 +561,8 @@ def status(plan) -> dict:
                ['continue', 'return'] if state['status'] != 'complete' else ['continue', 'return'])
     if state.get('checkpoint')=='storyboard' and not state.get('samples_verified'):
         actions = ['continue','return']
+    elif state['status']=='waiting_for_human' and automatic_checkpoint(state.get('checkpoint')):
+        actions = ['continue','return']
     if state.get('audio_master'):
         actions += ['realign', 'update_timing']
     busy = state['status'] == 'running' and writer_active(plan)
@@ -578,7 +594,8 @@ def status(plan) -> dict:
         if isinstance(value,str) and Path(value).is_file() and Path(value).resolve().is_relative_to(output):
             from urllib.parse import quote
             links[key]='/outputs/'+quote(plan.project_id)+'/'+quote(Path(value).resolve().relative_to(output).as_posix())
-    return {**state, 'project_id': plan.project_id, 'session_id': state.get('session_id'),
+    return {**state, 'human_review_mode':review_mode(),
+            'human_checkpoints':list(HUMAN_CHECKPOINTS if review_mode()=='essential' else CHECKPOINTS[1:]), 'project_id': plan.project_id, 'session_id': state.get('session_id'),
             'task_results': [task.to_dict() for task in view.execution_tasks],
             'current_stage': derive_current_stage(view).value, 'rendered_tasks': rendered_tasks,
             'review_status': review_status, 'review_evidence': str(evidence) if evidence.is_file() else None,
@@ -656,6 +673,8 @@ def ensure_control(plan) -> None:
 
 def require_prior_approvals(plan, state: dict) -> None:
     for approval in state['approvals']:
+        if approval.get('authority')=='automated_checks' and approval['checkpoint'] not in {'storyboard','batch'}:
+            raise RuntimeError('invalid_automatic_checkpoint')
         if approval['checkpoint']=='facts':
             continue  # Historical fact approvals are not new human approvals.
         if approval['checkpoint']=='audio' and any(approval.get('listening_checks',{}).get(key) is not True for key in LISTENING_CHECKS):
@@ -671,7 +690,7 @@ def require_prior_approvals(plan, state: dict) -> None:
 
 def require_delivery_approval(plan) -> None:
     state = load_control(plan)
-    required = set(HUMAN_CHECKPOINTS) - {'batch'}
+    required = set(CHECKPOINTS) - {'facts','batch'}
     if not (plan.source_bundle.creative_brief or state.get('narrative_first_required')):
         required.discard('narrative')
     if state.get('action')!='delivery' or not required.issubset({a['checkpoint'] for a in state['approvals']}):
@@ -724,6 +743,9 @@ def wait_for_review(plan, state: dict, checkpoint: str, next_action: str, target
     from .production_assets import capture_versions
     capture_versions(plan,state)
     state['binding'] = checkpoint_binding(plan, checkpoint, targets, state)
+    if automatic_checkpoint(checkpoint):
+        state['task_results'] = [task.to_dict() for task in plan.execution_tasks]
+        _apply_decision(plan, state, state['session_id'], decision='approve', _automatic=True)
     return state
 
 
@@ -759,7 +781,8 @@ def prepare_dispatch(plan, state):
     """Freeze the current batch before any worker or caption thread starts."""
     action = state['action']
     state['batch_size'] = worker_limit('MANIMIND_BATCH_SIZE')
-    targets = state.get('targets') or _pending_segments(plan)[:state['batch_size']]
+    targets = state.get('targets') or (_pending_segments(plan) if review_mode()=='essential'
+                                      else _pending_segments(plan)[:state['batch_size']])
     # Keep the original exact targets frozen before starting either producer.
     state['active_work'] = work_list(plan,action,targets)
     plan.production_context.update(state)
@@ -851,6 +874,8 @@ def validate_decision(plan,state,answer):
     """Pure admission checks happen before supplying a LangGraph resume value."""
     checkpoint=answer.get('checkpoint') or state.get('checkpoint')
     decision=answer.get('decision')
+    if answer.get('_automatic') and not automatic_checkpoint(checkpoint):
+        raise ValueError('automatic_checkpoint_not_allowed')
     if checkpoint not in CHECKPOINTS:raise ValueError('checkpoint_required')
     if decision in {'approve','approved'}:
         if checkpoint=='facts':raise ValueError('facts_is_internal_not_human_checkpoint')
@@ -872,7 +897,7 @@ def validate_decision(plan,state,answer):
         if checkpoint=='script':
             from .production_quality import require_preproduction
             require_preproduction(_read(plan,'narration.script'),plan)
-        if checkpoint=='storyboard' and not state.get('samples_verified'):
+        if checkpoint=='storyboard' and not state.get('samples_verified') and not answer.get('_automatic'):
             raise ValueError('representative_samples_required')
         if checkpoint=='final':
             from .review_workflow import require_current_review_draft
@@ -890,11 +915,13 @@ def validate_decision(plan,state,answer):
 def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkpoint: str | None = None,
            reason: str = '', segment_id: str | None = None, shot_id: str | None = None,
            binding: str | None = None, timing_only: bool = False, listening_checks: dict | None = None,
-           route_id: str | None = None, route: dict | None = None, content_selection: list | None = None) -> dict:
+           route_id: str | None = None, route: dict | None = None, content_selection: list | None = None, _automatic: bool = False) -> dict:
     current = state.get('checkpoint')
     checkpoint = checkpoint or current
     if checkpoint not in CHECKPOINTS:
         raise ValueError('checkpoint_required')
+    if _automatic and not automatic_checkpoint(checkpoint):
+        raise ValueError('automatic_checkpoint_not_allowed')
     if decision in {'approve','approved'}:
         if checkpoint=='facts':
             raise ValueError('facts_is_internal_not_human_checkpoint')
@@ -920,7 +947,7 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
         if checkpoint=='script':
             from .production_quality import require_preproduction
             require_preproduction(_read(plan,'narration.script'),plan)
-        if checkpoint=='storyboard' and not state.get('samples_verified'):
+        if checkpoint=='storyboard' and not state.get('samples_verified') and not _automatic:
             raise ValueError('representative_samples_required')
         if checkpoint == 'facts':
             load_execution_task_snapshot(plan)
@@ -928,7 +955,9 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
                 if next(t for t in plan.execution_tasks if t.id==task_id).status!=TaskStatus.COMPLETED:
                     complete_task(plan,session_id,task_id,owner)
         state['approvals'].append({'checkpoint':checkpoint,'binding':actual,'targets':state.get('targets',[]),
-                                  'session_id':session_id,'approved_at':now(),
+                                  'session_id':session_id,
+            'authority':'automated_checks' if _automatic else 'human',
+            **({'validated_at':now()} if _automatic else {'approved_at':now()}),
             'version_refs':{key:ref for key,ref in state.get('versions',{}).items()
                 if key in ({'narrative'} if checkpoint=='narrative' else {'script'} if checkpoint=='script' else {'script','spoken','audio'} if checkpoint=='audio'
                            else {'script','spoken','audio','storyboard','preview'})}})
@@ -951,7 +980,8 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
             load_execution_task_snapshot(plan)
             sync_routes(plan)
             state['batch_size'] = worker_limit('MANIMIND_BATCH_SIZE')
-            targets = _pending_segments(plan)[:state['batch_size']]
+            pending = _pending_segments(plan)
+            targets = pending if review_mode()=='essential' else pending[:state['batch_size']]
             state['targets'] = targets
             state['action'] = 'batch' if targets else 'captions'
         if checkpoint == 'final':
@@ -1073,6 +1103,8 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
             source_manifest='production-command', **payload):
     """Check one command protocol; cancellation signals an active writer first."""
     from . import production_graph as graph
+    if '_automatic' in payload:
+        raise ValueError('automatic_decision_is_internal')
     if action == 'reconcile_request':
         from .execution_control import reconcile_request
         required = {'attempt_id', 'operation_id', 'request_hash', 'resolution', 'evidence'}
@@ -1120,6 +1152,8 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
                 state.update(status='ready',action='storyboard' if replan else 'samples',
                              targets=[] if replan else _sample_targets(plan),samples_verified=False)
                 graph.update(plan,state)
+            elif state['status']=='waiting_for_human' and automatic_checkpoint(state.get('checkpoint')):
+                graph.decide(plan, {'session_id':session_id, 'decision':'approve', '_automatic':True})
             (Path(plan.runtime_layout.project_context_dir)/'stop-requested').unlink(missing_ok=True)
             graph.advance(plan,session_id,source_manifest)
         elif action in {'approve','return'}:

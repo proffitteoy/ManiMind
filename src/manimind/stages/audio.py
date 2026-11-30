@@ -11,6 +11,7 @@ from typing import Any
 
 from ..artifact_store import read_output_payload
 from ..bootstrap import sanitize_identifier
+from ..execution_control import progress_event
 from ..llm_client import LLMRuntimeConfig, generate_json_for_role, load_llm_runtime_config
 from ..models import ProjectPlan
 from ..runtime_store import log_progress
@@ -186,6 +187,111 @@ def _spoken_outline(outline,source,candidate):
     return result
 
 
+def prepare_narration_prosody(plan, session_id, outline, cfg=None):
+    """A separately cached, independently audited part; never edits the manuscript."""
+    from ..execution_control import digest, request_task, repair_limit, progress_event
+    from ..runtime_store import _write_json
+    from ..prompt_system import narration_prosody_instructions
+    from ..tts import build_prosody_text
+    from ..production_assets import spoken_record
+    from ..production_control import active_feedback
+    source = ''.join(row['spoken_text'] for row in outline)
+    reading = spoken_record(plan)['candidate']
+    if reading['full_spoken_text'] != source:
+        raise ValueError('prosody_spoken_source_mismatch')
+    protected, delta = [], 0
+    for row in reading.get('replacements', []):
+        start = row['start_char'] + delta
+        protected.append({'start_char': start, 'end_char': start + len(row['spoken']), 'text': row['spoken']})
+        delta += len(row['spoken']) - (row['end_char'] - row['start_char'])
+    boundaries, offset = [], 0
+    for row in outline[:-1]:
+        offset += len(row['spoken_text'])
+        boundaries.append(offset)
+    instructions = narration_prosody_instructions()
+    feedback = [row['reason'] for row in active_feedback(plan) if row['checkpoint'] == 'audio']
+    source_sha, policy_sha = digest(source), digest([instructions, protected, boundaries, feedback])
+    payload = {'source_sha256': source_sha, 'full_spoken_text': source, 'protected_spans': protected,
+               'paragraph_boundaries': boundaries, 'pronunciation_feedback': feedback}
+    root = Path(plan.runtime_layout.project_context_dir)
+    path = root/'narration-prosody.json'
+    pending = root/'prosody-pending.json'
+    cached = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+    if pending.is_file():
+        pointer = json.loads(pending.read_text(encoding='utf-8'))
+        candidate_path = Path(pointer['path'])
+        sessions = Path(plan.runtime_layout.session_context_root).resolve()
+        if (not candidate_path.resolve().is_relative_to(sessions) or not candidate_path.is_file()
+                or hashlib.sha256(candidate_path.read_bytes()).hexdigest() != pointer['sha256']):
+            raise ValueError('prosody_pending_evidence_changed')
+        cached = json.loads(candidate_path.read_text(encoding='utf-8'))
+    def validate_candidate(value):
+        if not isinstance(value, dict) or value.get('source_sha256') != source_sha:
+            raise ValueError('prosody_source_mismatch')
+        build_prosody_text(source, value.get('groups'), protected)
+        return value
+    candidate, audit = None, None
+    def validate_audit(value):
+        checks = value.get('checks', []) if isinstance(value, dict) else []
+        if (not isinstance(value, dict) or value.get('candidate_sha256') != digest(candidate)
+                or value.get('status') not in {'pass', 'block'} or not isinstance(checks, list) or len(checks) != 4
+                or any(not isinstance(row, dict) or row.get('status') not in {'pass', 'block'}
+                       or not isinstance(row.get('evidence'), str) or not row['evidence'].strip() for row in checks)
+                or {row.get('name') for row in checks} != {'coverage', 'semantic_boundaries', 'protected_readings', 'pacing'}
+                or value['status'] == 'pass' and any(row['status'] != 'pass' for row in checks)):
+            raise ValueError('prosody_audit_invalid')
+        return value
+    if cached.get('source_sha256') == source_sha and cached.get('policy_sha256') == policy_sha:
+        candidate = validate_candidate(cached.get('candidate'))
+        audit = validate_audit(cached.get('audit'))
+        text = build_prosody_text(source, candidate['groups'], protected)
+        if (cached.get('candidate_sha256') != digest(candidate) or cached.get('tts_text') != text
+                or cached.get('status') != audit['status']):
+            raise ValueError('prosody_cache_changed')
+        if audit['status'] == 'pass':
+            progress_event('task', 'audio.prosody', '配音断句与停顿', state='completed', detail='复用当前稿件已通过的断句')
+            return cached
+    cfg = cfg or load_llm_runtime_config()
+    progress_event('task', 'audio.prosody', '配音断句与停顿', state='started')
+    schema = {'type': 'object', 'required': ['source_sha256', 'groups'],
+              'properties': {'source_sha256': {'type': 'string'}, 'groups': {'type': 'array'}}}
+    for _ in range(repair_limit(plan) + (1 if candidate is None else 0)):
+        current = {**payload}
+        if candidate is not None:
+            current.update(previous_candidate=candidate, audit_feedback=audit)
+        with request_task(plan, session_id, task_id='audio.prosody', stage='plan', profile='script', target='audio',
+                recipe='prosody', dependencies={'source': source_sha, 'policy': policy_sha, 'repair': digest([candidate, audit])}):
+            candidate, meta = generate_json_for_role(cfg=cfg, role_id='coordinator', instructions=instructions[0],
+                prompt=json.dumps(current, ensure_ascii=False), contract=schema, validate=validate_candidate)
+        candidate = validate_candidate(candidate)
+        text = build_prosody_text(source, candidate['groups'], protected)
+        progress_event('task', 'audio.prosody-audit', '断句独立审核', state='started')
+        with request_task(plan, session_id, task_id='audio.prosody-audit', stage='plan', profile='text_audit', target='audio',
+                recipe='prosody-audit', dependencies={'candidate': digest(candidate), 'policy': policy_sha}):
+            audit, audit_meta = generate_json_for_role(cfg=cfg, role_id='reviewer', instructions=instructions[1],
+                prompt=json.dumps({**payload, 'candidate': candidate, 'candidate_sha256': digest(candidate),
+                                   'tts_text': text}, ensure_ascii=False), validate=validate_audit)
+        audit = validate_audit(audit)
+        record = {'source_sha256': source_sha, 'policy_sha256': policy_sha, 'candidate': candidate,
+                  'candidate_sha256': digest(candidate), 'protected_spans': protected, 'tts_text': text,
+                  'tts_text_sha256': hashlib.sha256(text.encode()).hexdigest(), 'audit': audit,
+                  'status': audit['status'], 'requests': [meta, audit_meta],
+                  'writer': 'prosody planner and independent reviewer', 'consumers': ['tts', 'audio integrity gate'],
+                  'lifecycle': 'this exact approved spoken manuscript and prosody policy',
+                  'invalidation': 'spoken text, protected readings, instructions, feedback or candidate changes'}
+        candidate_path = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'prosody'/(digest(record)+'.json')
+        _write_json(candidate_path, record)
+        progress_event('task', 'audio.prosody-audit', '断句独立审核',
+                       state='completed' if audit['status'] == 'pass' else 'failed')
+        if audit['status'] == 'pass':
+            _write_json(path, record)
+            pending.unlink(missing_ok=True)
+            progress_event('task', 'audio.prosody', '配音断句与停顿', state='completed', detail=f'{len(candidate["groups"])} 个呼吸组')
+            return record
+        _write_json(pending, {'path': str(candidate_path), 'sha256': hashlib.sha256(candidate_path.read_bytes()).hexdigest()})
+    raise ValueError('prosody_audit_blocked:' + str(candidate_path))
+
+
 def synthesize_and_build_timing(
     *, plan: ProjectPlan, session_id: str, storyboard_outline: list[dict[str, Any]],
     handoff_notes: dict[str, Any], cfg: LLMRuntimeConfig | None,
@@ -216,7 +322,8 @@ def synthesize_and_build_timing(
     if not os.environ.get('MANIMIND_AUDIO_TRANSCRIPT_COMMAND'):
         raise RuntimeError('complete_audio_actual_transcript_required:请配置完整音轨的实际ASR命令；不以TTS时间戳冒充转写')
     rows = prepare_spoken_narration(plan,session_id,rows,cfg)
-    text = ''.join(row['spoken_text'] for row in rows)
+    prosody = prepare_narration_prosody(plan, session_id, rows, cfg)
+    text = prosody['tts_text']
     if not text.strip():
         raise ValueError('tts_complete_narration_empty')
     control = load_control(plan)
@@ -246,6 +353,8 @@ def synthesize_and_build_timing(
         'synthesis_scope':'complete_narration','complete_audio_path':str(result),
         'complete_audio_sha256':hashlib.sha256(result.read_bytes()).hexdigest(),
         'spoken_narration_sha256':hashlib.sha256(spoken_path.read_bytes()).hexdigest(),
+        'prosody_sha256':hashlib.sha256((Path(plan.runtime_layout.project_context_dir)/'narration-prosody.json').read_bytes()).hexdigest(),
+        'tts_text_sha256':hashlib.sha256(text.encode()).hexdigest(),
         'segments':{},'audio_quality':{},'alignment_status':'pending',
         'narration_sha256':narration_identity({'script_outline':rows})}
     # Persist the valid take before any ASR or alignment. A failure after this

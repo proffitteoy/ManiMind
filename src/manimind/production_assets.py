@@ -254,6 +254,7 @@ def capture_versions(plan, state):
             state['versions']['audio'] = version(plan, 'audio', {
                 'path': str(master), 'wav_sha256': sha, 'sample_rate': rate, 'sample_count': samples,
                 'spoken_narration_sha256': data.get('spoken_narration_sha256'),
+                **{key:data[key] for key in ('prosody_sha256', 'tts_text_sha256') if key in data},
                 'narration_sha256': data.get('narration_sha256')})
             state['audio_master']=str(master)
             if data.get('alignment_status'):
@@ -333,6 +334,7 @@ def checkpoint_identity(plan, checkpoint, state, targets=None):
         timing=json.loads(timing_path.read_text(encoding='utf-8')) if timing_path.is_file() else {}
         identity['recording']={key:timing.get(key) for key in ('synthesis_scope','complete_audio_path',
             'complete_audio_sha256','narration_sha256','spoken_narration_sha256')}
+        identity['recording'].update({key:timing[key] for key in ('prosody_sha256', 'tts_text_sha256') if key in timing})
         reading=root/'spoken-narration.json'
         identity['spoken_narration_sha256']=hashlib.sha256(reading.read_bytes()).hexdigest() if reading.is_file() else None
         if timing.get('complete_audio_path'):

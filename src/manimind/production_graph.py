@@ -61,6 +61,8 @@ def execute_stage(plan, state):
         action = 'narrative' if plan.source_bundle.creative_brief else 'script'
         state['action'] = action
         plan.production_context.update(state)
+        from .execution_control import progress_event, PART_LABELS
+        progress_event('phase','phase',PART_LABELS[action],state='started',action=action)
     if action == 'narrative':
         planning.run_narrative_stage(plan=plan, session_id=session_id, cfg=config(), prompt_cache=PromptSectionCache())
         return control.wait_for_review(plan, state, 'narrative', 'script')
@@ -101,7 +103,8 @@ def execute_stage(plan, state):
             shot_id=state.get('shot_id'),call_role=role_executor.call_json_role)
         from .post_produce import export_batch_preview
         preview_targets = control.batch_preview_targets(plan,action,targets)
-        state['preview'] = export_batch_preview(plan,session_id,preview_targets)
+        state['preview'] = ({'segments':preview_targets} if control.review_mode()=='essential'
+                            else export_batch_preview(plan,session_id,preview_targets))
         if action=='samples': state['samples_verified'] = True
         return control.wait_for_review(plan,state,'storyboard' if action=='samples' else 'batch','batch',targets)
     if action == 'captions':
@@ -162,14 +165,20 @@ def graph_for(plan, *, readonly=False, errors=None):
     def execute(value):
         state = deepcopy(value['control'])
         plan.production_context = state
+        from .execution_control import progress_event, PART_LABELS
+        action = state['action']
+        progress_event('phase','phase',PART_LABELS[action],state='started',action=action)
         try:
             control.sync_routes(plan)
             restore_tasks(plan, state)
             execute_stage(plan, state)
+            completed_action = state.get('checkpoint') or action
+            progress_event('phase','phase',PART_LABELS.get(completed_action,PART_LABELS[action]),state='completed',action=action)
             if state['status']=='complete':
                 from .production_assets import capture_versions
                 capture_versions(plan,state)
         except Exception as exc:
+            progress_event('phase','phase',PART_LABELS[action],state='failed',action=action,detail=type(exc).__name__)
             # interrupt() is confined to the separate human node, never caught here.
             if errors is not None:errors.append(exc)
             control._record_failure(plan, state, exc)

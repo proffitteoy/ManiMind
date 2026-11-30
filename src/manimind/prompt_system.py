@@ -59,6 +59,12 @@ def spoken_reading_instructions() -> tuple[str, str]:
                  for name in ('spoken-reading.md', 'spoken-reading-audit.md'))
 
 
+def narration_prosody_instructions() -> tuple[str, str]:
+    rules = (SHARED_PROMPT_DIR/'narration-prosody.md').read_text(encoding='utf-8')
+    return ('你负责断句规划，只输出规划契约，不自行审核。\n\n' + rules,
+            '你是独立断句审核者，只输出审核契约，不重新规划。\n\n' + rules)
+
+
 def load_role_prompt(role_id: str) -> str:
     path = ROLE_PROMPT_DIR / f"{role_id}.md"
     if not path.exists():

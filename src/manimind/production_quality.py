@@ -417,6 +417,21 @@ def require_audio_timing(plan, script: dict, *, allow_historical_spoken: bool = 
             or reading.get('audit',{}).get('status')!='pass'
             or reading.get('audit',{}).get('candidate_sha256')!=reading.get('candidate_sha256')):
         raise ValueError('spoken_narration_audit_binding_changed')
+    if timing.get('prosody_sha256'):
+        from .tts import build_prosody_text
+        prosody_path = Path(plan.runtime_layout.project_context_dir)/'narration-prosody.json'
+        if not prosody_path.is_file() or hashlib.sha256(prosody_path.read_bytes()).hexdigest() != timing['prosody_sha256']:
+            raise ValueError('prosody_evidence_changed:recheck_audio')
+        prosody = json.loads(prosody_path.read_text(encoding='utf-8'))
+        if (prosody.get('status') != 'pass' or prosody.get('source_sha256') != digest(candidate['full_spoken_text'])
+                or prosody.get('candidate_sha256') != digest(prosody.get('candidate'))
+                or prosody.get('audit', {}).get('status') != 'pass'
+                or prosody['audit'].get('candidate_sha256') != prosody['candidate_sha256']):
+            raise ValueError('prosody_audit_binding_changed')
+        tts_text = build_prosody_text(candidate['full_spoken_text'], prosody['candidate']['groups'], prosody['protected_spans'])
+        if (prosody.get('tts_text') != tts_text or hashlib.sha256(tts_text.encode()).hexdigest() != timing.get('tts_text_sha256')
+                or prosody.get('tts_text_sha256') != timing.get('tts_text_sha256')):
+            raise ValueError('prosody_tts_text_changed')
     # Acoustic/ASR suspects are advisory. Human listening approves the whole
     # recording. Alignment has its own version and delivery gate.
     return timing

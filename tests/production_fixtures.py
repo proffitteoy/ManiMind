@@ -214,7 +214,23 @@ def write_voice(path, text, pitch=220, duration=None):
     return str(path)
 
 
+def install_prosody(monkeypatch):
+    def prepare(plan,session_id,outline,cfg=None):
+        from manimind.execution_control import digest
+        from manimind.runtime_store import _write_json
+        text=''.join(row['spoken_text'] for row in outline)
+        candidate={'source_sha256':digest(text),'groups':[{'text':text,'pause_after':'none'}]}
+        record={'status':'pass','source_sha256':digest(text),'candidate':candidate,
+            'candidate_sha256':digest(candidate),'protected_spans':[],'tts_text':text,
+            'tts_text_sha256':hashlib.sha256(text.encode()).hexdigest(),
+            'audit':{'status':'pass','candidate_sha256':digest(candidate)}}
+        _write_json(Path(plan.runtime_layout.project_context_dir)/'narration-prosody.json',record)
+        return record
+    monkeypatch.setattr('manimind.stages.audio.prepare_narration_prosody',prepare)
+
+
 def install_voice(monkeypatch):
+    install_prosody(monkeypatch)
     monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["offline-fixture", "{audio}", "{output}"]')
     def prepare(plan,session_id,outline,cfg=None):
         from manimind.tts import pocket_spoken_text

@@ -204,7 +204,7 @@ def audit_visual_units(plan, session_id: str, cfg, units: list[dict], call) -> l
             results.append(result)
         return results
     for results in bounded_map(audit_batch, batches,
-                               max_workers=worker_limit('MANIMIND_REVIEW_MAX_WORKERS')):
+                               max_workers=worker_limit('MANIMIND_REVIEW_MAX_WORKERS'), progress_label='图片审核队列'):
         for result in results:
             cached[result['unit_id']] = result
     return [cached[u['unit_id']] for u in units]
