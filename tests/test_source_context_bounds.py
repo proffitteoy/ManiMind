@@ -73,7 +73,7 @@ def test_facts_preflight_does_not_import_the_total_executor(plan, monkeypatch):
     assert rows['summarize.research']['planned_operations'] == research_merge_count(count)
 
 
-@pytest.mark.parametrize('text', ['', '可信材料😀。' * 10000])
+@pytest.mark.parametrize('text', ['', '可信材料😀。' * 10000], ids=['empty', 'multibyte'])
 def test_source_chunks_preserve_empty_and_multibyte_materials(plan, text):
     Path(plan.source_bundle.paper_path).write_text(text, encoding='utf-8')
     chunks = source_chunks(plan)
