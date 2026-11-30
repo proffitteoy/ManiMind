@@ -30,6 +30,23 @@ def test_logged_process_keeps_exit_status_and_redacted_output(tmp_path, monkeypa
     assert result.metrics['elapsed_seconds'] > 0
 
 
+def test_logged_process_passes_working_directory_and_input_file(tmp_path):
+    import sys
+    from manimind.execution_control import run_logged_process
+
+    folder = tmp_path/'task'
+    folder.mkdir()
+    source = tmp_path/'prompt.txt'
+    source.write_text('中英文 input\n', encoding='utf-8')
+    result = run_logged_process([sys.executable, '-c',
+        'import json,os,sys; print(json.dumps([os.getcwd(),sys.stdin.buffer.read().decode("utf-8")]))'],
+        cwd=folder, stdin_path=source, timeout=3)
+    working_directory, text = json.loads(result.stdout)
+    assert Path(working_directory).resolve() == folder.resolve()
+    assert text == '中英文 input\n'
+    assert result.returncode == 0
+
+
 def test_logged_process_does_not_start_after_stop(tmp_path):
     import sys
     from manimind.execution_control import run_logged_process
