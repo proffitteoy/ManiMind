@@ -75,6 +75,16 @@ def test_doctor_checks_selected_manimgl_backend(monkeypatch) -> None:
     assert "hyperframes" not in tools
 
 
+def test_doctor_finds_explicit_codex_executable(monkeypatch, tmp_path) -> None:
+    from manimind.bootstrap import check_tools
+
+    executable = tmp_path / 'codex.exe'
+    executable.write_bytes(b'fixture')
+    monkeypatch.setattr('manimind.bootstrap.which', lambda name: None)
+    monkeypatch.setenv('MANIMIND_CODEX_PATH', str(executable))
+    assert check_tools()['codex'] is True
+
+
 def test_doctor_skips_inaccessible_candidate_and_checks_the_next(monkeypatch, tmp_path) -> None:
     from pathlib import Path
     from manimind.bootstrap import check_tools

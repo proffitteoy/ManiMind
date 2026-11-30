@@ -206,8 +206,8 @@
       "x": 770,
       "y": 20,
       "width": 360,
-      "height": 150,
-      "text": "# Outputs\n\noutputs/<project_id>/\n\n- approved artifacts / CE-GL media\n- remote audio + immutable receipts\n- measured segment subtitle timing\n- asset manifest (success required)\n交付视频使用producer既有visual_quality.video_sha256\nmtime不参与身份；旧唯一MP4兼容，歧义明确阻断",
+      "height": 340,
+      "text": "# Outputs\n\noutputs/<project_id>/\n\n- approved artifacts / CE-GL media\n- remote audio + immutable receipts\n- measured segment subtitle timing\n- asset manifest (success required)\n交付视频使用producer既有visual_quality.video_sha256\nmtime不参与身份；旧唯一MP4兼容，歧义明确阻断\n\n正式封存：outputs/archives/<project_id>/<date>/\n用户归档操作写入；SHA256 绑定，只读查看/追溯\n不写 Graph/批准；原项目与会话路径继续保留",
       "color": "4"
     },
     {
@@ -278,7 +278,7 @@
       "width": 800,
       "height": 240,
       "color": "1",
-      "text": "# execution_control.py + llm_client.py\n\nrequest_task准入 / ControlledChatModel → 原 HTTP 请求账本\n两协议保留推理续接；工具结果齐全后发送图片\n未知结果阻断；人工对账认领响应或明确处置\n执行决定不可变，账单可独立追加，原费用保留\n回执绑定 AI 轮次、参数与实际图片观察\nLangChain 1.5.2 / core 1.8.5 / Graph 1.2.24 / SQLite 3.1.3\nperformance.py：环境画像/工具级资源准入/独立Agent与渲染名额\nCPU预算+实测子进程树内存；图形和编码共享资源\nperformance-profile.json为可重建提示，performance.jsonl为会话测量\n只调整后续准入，不抢占活跃任务；主线制作与账本状态不变\n响应头立即记录request ID；断连保留阶段/字节\n不可变发送计时；按工作聚合用量，缓存本轮new_sends=0\n公共进程runner消费stop/cwd/stdin\nWindows暂停启动→Job Object→恢复；POSIX独立session\n显式终止Job并等ActiveProcesses归零后返回\n退出回收本次子孙、队列采集线程；不杀其他任务\n模型HTTP拒绝3xx自动重定向，unknown禁止自动重发"
+      "text": "# execution_control.py + llm_client.py\n\nrequest_task准入 / ControlledChatModel → 原 HTTP 请求账本\n两协议保留推理续接；工具结果齐全后发送图片\n未知结果阻断；人工对账认领响应或明确处置\n执行决定不可变，账单可独立追加，原费用保留\n回执绑定 AI 轮次、参数与实际图片观察\nLangChain 1.5.2 / core 1.8.5 / Graph 1.2.24 / SQLite 3.1.3\nperformance.py：环境画像/工具级资源准入/独立Agent与渲染名额\nCPU预算+实测子进程树内存；图形和编码共享资源\nperformance-profile.json为可重建提示，performance.jsonl为会话测量\n只调整后续准入，不抢占活跃任务；主线制作与账本状态不变\n响应头立即记录request ID；断连保留阶段/字节\n不可变发送计时；按工作聚合用量，缓存本轮new_sends=0\n公共进程runner消费stop/cwd/stdin\nWindows暂停启动→Job Object→恢复；POSIX独立session\n显式终止Job并等ActiveProcesses归零后返回\n退出回收本次子孙、队列采集线程；不杀其他任务\n模型HTTP拒绝3xx自动重定向，unknown禁止自动重发\n\n模型通道：Responses / Chat Completions / Codex CLI\nprimary/review/worker独立选择；共用 endpoint 与请求账本\nCLI用本地登录/模型；只读、禁原生执行/apps/MCP\n会话codex-requests保存输入/附件/JSONL回执\n显式输出token上限在发送前阻断；unknown不重发"
     },
     {
       "id": "node-streaming-audio",

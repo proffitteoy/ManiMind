@@ -162,6 +162,7 @@ def check_tools() -> dict[str, bool]:
     ) or which("py") is not None
 
     return {
+        "codex": _tool_available("codex", env_var="MANIMIND_CODEX_PATH", extra_candidates=[]),
         "node": _tool_available(
             "node",
             env_var="MANIMIND_NODE_PATH",

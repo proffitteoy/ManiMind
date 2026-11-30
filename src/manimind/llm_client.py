@@ -8,7 +8,11 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import socket
+from shutil import which
+import subprocess
+import tomllib
 from typing import Any
 from urllib import error, request
 
@@ -51,6 +55,14 @@ class LLMRouteConfig:
     timeout_seconds: int
     api_key: str
     supports_images: bool = False
+    codex_command: tuple[str, ...] = ()
+    codex_overrides: tuple[str, ...] = ()
+
+    @property
+    def endpoint(self) -> str:
+        suffix = {'responses': '/responses', 'chat_completions': '/chat/completions',
+                  'codex_cli': '/exec'}[self.wire_api]
+        return self.base_url + suffix
 
 
 @dataclass(slots=True)
@@ -104,7 +116,7 @@ def _canonicalize_model_name(model: str) -> str:
 
 def _normalize_wire_api(value: str | None) -> str:
     normalized = (value or "responses").strip().lower().replace("-", "_")
-    if normalized in {"responses", "chat_completions"}:
+    if normalized in {"responses", "chat_completions", "codex_cli"}:
         return normalized
     raise LLMRequestError(f"unsupported_wire_api:{value}")
 
@@ -161,7 +173,8 @@ def load_llm_runtime_config(*, require_secrets: bool = True) -> LLMRuntimeConfig
     )
     primary_timeout = _read_timeout("MANIMIND_LLM_TIMEOUT_SECONDS", 240)
     primary_api_key = (_require_secret(os.environ.get("OPENAI_API_KEY"), "OPENAI_API_KEY")
-                       if require_secrets else '')
+                       if require_secrets and primary_wire_api != 'codex_cli'
+                       else os.environ.get('OPENAI_API_KEY', '') if require_secrets else '')
 
     review_model = _canonicalize_model_name(
         os.environ.get("MANIMIND_REVIEW_MODEL") or primary_model
@@ -194,7 +207,7 @@ def load_llm_runtime_config(*, require_secrets: bool = True) -> LLMRuntimeConfig
     worker_api_key = _require_secret(
         os.environ.get("MANIMIND_WORKER_API_KEY"),
         "MANIMIND_WORKER_API_KEY",
-    ) if require_secrets else ''
+    ) if require_secrets and worker_wire_api != 'codex_cli' else ''
     worker_effort = os.environ.get("MANIMIND_WORKER_MODEL_REASONING_EFFORT") or "medium"
     worker_supports_summary = _parse_bool(
         os.environ.get("MANIMIND_WORKER_MODEL_SUPPORTS_REASONING_SUMMARIES"),
@@ -202,7 +215,7 @@ def load_llm_runtime_config(*, require_secrets: bool = True) -> LLMRuntimeConfig
     )
     worker_timeout = _read_timeout("MANIMIND_WORKER_LLM_TIMEOUT_SECONDS", primary_timeout)
 
-    return LLMRuntimeConfig(
+    cfg = LLMRuntimeConfig(
         primary=LLMRouteConfig(
             route_name="primary",
             provider_name=primary_provider,
@@ -225,7 +238,8 @@ def load_llm_runtime_config(*, require_secrets: bool = True) -> LLMRuntimeConfig
             supports_reasoning_summaries=review_supports_summary,
             disable_response_storage=disable_storage,
             timeout_seconds=review_timeout,
-            api_key=_require_secret(review_api_key, "MANIMIND_REVIEW_API_KEY") if require_secrets else '',
+            api_key=_require_secret(review_api_key, "MANIMIND_REVIEW_API_KEY")
+                if require_secrets and review_wire_api != 'codex_cli' else '',
             supports_images=_parse_bool(os.environ.get('MANIMIND_REVIEW_SUPPORTS_IMAGES'),
                                          default=review_model.startswith('gpt-')),
         ),
@@ -242,6 +256,40 @@ def load_llm_runtime_config(*, require_secrets: bool = True) -> LLMRuntimeConfig
             api_key=worker_api_key,
         ),
     )
+    if any(route.wire_api == 'codex_cli' for route in (cfg.primary, cfg.review, cfg.worker)):
+        from .bootstrap import repo_root
+        from .execution_control import digest
+
+        executable = os.environ.get('MANIMIND_CODEX_PATH') or which('codex.exe' if os.name == 'nt' else 'codex') or which('codex') or 'codex'
+        command = (executable,)
+        if Path(executable).suffix.lower() in {'.cmd', '.ps1'}:
+            # npm's Windows wrapper is a shell script; launch its JS entry directly.
+            entry = Path(executable).parent / 'node_modules/@openai/codex/bin/codex.js'
+            command = (which('node') or 'node', str(entry))
+        config_paths = [Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'config.toml']
+        config_paths += [parent / '.codex/config.toml' for parent in reversed([repo_root(), *repo_root().parents])]
+        configs = [tomllib.loads(path.read_text(encoding='utf-8')) for path in config_paths if path.is_file()]
+        servers = {name for config in configs for name in config.get('mcp_servers', {})}
+        provider = next((config['model_provider'] for config in reversed(configs) if config.get('model_provider')), 'openai')
+        # CLI -c splits dotted paths literally; quoted key names create different
+        # tables rather than overriding the user's existing server/provider.
+        if any(not re.fullmatch(r'[A-Za-z0-9_-]+', name) for name in [provider, *servers]):
+            raise LLMRequestError('codex_cli_unsupported_config_key', rejected=True)
+        overrides = tuple(f'mcp_servers.{name}.enabled=false' for name in sorted(servers))
+        # Built-in provider definitions cannot be partially overridden: doing so
+        # creates a new, incomplete provider table in some CLI versions.
+        if any(provider in config.get('model_providers', {}) for config in configs):
+            overrides += (f'model_providers.{provider}.request_max_retries=0',
+                          f'model_providers.{provider}.stream_max_retries=0')
+        endpoint = 'codex-cli://local/' + digest({'command': command, 'configs': configs, 'overrides': overrides})
+        for route, prefix in ((cfg.primary, ''), (cfg.review, 'REVIEW_'), (cfg.worker, 'WORKER_')):
+            if route.wire_api != 'codex_cli':
+                continue
+            route.provider_name, route.base_url, route.api_key = 'codex_cli', endpoint, ''
+            route.model = (os.environ.get(f'MANIMIND_{prefix}CODEX_MODEL') or os.environ.get('MANIMIND_CODEX_MODEL') or 'codex-default')
+            route.codex_command, route.codex_overrides = command, overrides
+            route.supports_images = _parse_bool(os.environ.get(f'MANIMIND_{prefix}SUPPORTS_IMAGES'), True)
+    return cfg
 
 
 def _extract_json_from_text(text: str) -> dict[str, Any]:
@@ -445,6 +493,142 @@ def _post_json(
     return result
 
 
+def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
+    """Use Codex exec for one model turn; ManiMind still executes all worker tools."""
+    import base64
+    import copy
+    from .bootstrap import sanitize_identifier
+    from .execution_control import (RequestBlocked, current_task, digest, execute_request,
+                                    redact_log, run_logged_process)
+    from .runtime_store import _write_json
+
+    scope = current_task()
+    if scope is None:
+        raise RequestBlocked('request_task_context_required')
+    if scope['profile']['output_tokens'] is not None:
+        # exec has no supported per-response token cap. Do not silently ignore policy.
+        raise RequestBlocked('codex_cli_output_limit_unsupported')
+    payload, packing = _pack_request(payload, scope['profile']['input_bytes'])
+    payload = {**payload, 'codex_command': route.codex_command,
+               'codex_overrides': route.codex_overrides}
+
+    def send():
+        root = (Path(scope['plan'].runtime_layout.session_context_root)
+                / sanitize_identifier(scope['session_id']) / 'codex-requests' / digest(payload))
+        root.mkdir(parents=True, exist_ok=True)
+        attempt = 1
+        while (folder := root / str(attempt)).exists():
+            attempt += 1
+        folder.mkdir()
+        folder = folder.resolve()
+        prompt_path, output_path = folder / 'prompt.txt', folder / 'response.json'
+        schema_path, log_path = folder / 'schema.json', folder / 'events.jsonl'
+        history = copy.deepcopy(payload['messages'])
+        images = []
+        for message in history:
+            if not isinstance(message.get('content'), list):
+                continue
+            for block in message['content']:
+                if block.get('type') != 'image_url':
+                    continue
+                url = block['image_url']['url']
+                header, separator, encoded = url.partition(',')
+                suffix = {'data:image/png;base64': '.png', 'data:image/jpeg;base64': '.jpg',
+                          'data:image/webp;base64': '.webp', 'data:image/gif;base64': '.gif'}.get(header)
+                if not separator or suffix is None:
+                    raise LLMRequestError('codex_cli_requires_inline_images', rejected=True)
+                path = folder / f'image-{len(images) + 1}{suffix}'
+                try:
+                    path.write_bytes(base64.b64decode(encoded, validate=True))
+                except ValueError as exc:
+                    raise LLMRequestError('codex_cli_invalid_image', rejected=True) from exc
+                images.append(path)
+                block.clear()
+                block.update(type='text', text=f'[Attached image {len(images)}: {path.name}]')
+        schema = {'type': 'object', 'properties': {
+            'content': {'type': 'string'},
+            'tool_calls': {'type': 'array', 'items': {'type': 'object', 'properties': {
+                'id': {'type': 'string'}, 'name': {'type': 'string'}, 'arguments': {'type': 'string'}},
+                'required': ['id', 'name', 'arguments'], 'additionalProperties': False}}},
+            'required': ['content', 'tool_calls'], 'additionalProperties': False}
+        _write_json(schema_path, schema)
+        task = {key: value for key, value in payload.items()
+                if key not in {'messages', 'codex_command', 'codex_overrides'}}
+        task['messages'] = history
+        prompt_path.write_text(
+            'Act as the model transport for ManiMind. Complete exactly ONE assistant turn in the conversation below. '
+            'Respect its system/developer instructions and full message/tool-result history. '
+            'Do not use native Codex tools, read files, run commands, or change production state. '
+            'Return the required JSON envelope: content contains the requested answer verbatim '
+            '(including JSON text when response_format requires JSON); tool_calls contains only requests '
+            'for the listed ManiMind tools, with unique IDs and arguments encoded as JSON strings. '
+            'The host executes those tools and supplies their results in a later invocation. '
+            'Use an empty tool_calls array when answering without tools. '
+            'Attached images occur in the order of the image markers in messages.\n'
+            + json.dumps(task, ensure_ascii=False, allow_nan=False), encoding='utf-8')
+        command = [*(route.codex_command or ('codex',)), 'exec', '--json', '--ephemeral',
+                   '--color', 'never', '--sandbox', 'read-only', '--skip-git-repo-check',
+                   '--cd', str(folder), '--output-schema', str(schema_path),
+                   '--output-last-message', str(output_path)]
+        for override in ('approval_policy="never"', 'features.shell_tool=false',
+                         'features.apps=false', 'features.plugins=false', 'features.multi_agent=false',
+                         'features.unbounded_connection_retries=false', 'web_search="disabled"',
+                         'project_doc_max_bytes=0', 'notify=[]', *route.codex_overrides):
+            command += ['-c', override]
+        if route.model != 'codex-default':
+            command += ['--model', route.model]
+        if scope['profile']['effort']:
+            command += ['-c', 'model_reasoning_effort=' + json.dumps(scope['profile']['effort'])]
+        for path in images:
+            command += ['--image', str(path)]
+        command.append('-')
+        try:
+            result = run_logged_process(command, stdin_path=prompt_path, cwd=folder,
+                                        log_path=log_path, timeout=route.timeout_seconds)
+        except OSError as exc:
+            raise LLMRequestError('codex_cli_start_failed:' + redact_log(str(exc)), rejected=True) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise LLMRequestError('codex_cli_timeout') from exc
+        if result.returncode:
+            startup_rejected = result.stdout.lstrip().startswith(('Error loading config.toml:', 'error: unexpected argument'))
+            raise LLMRequestError(f'codex_cli_exit_{result.returncode}:' + redact_log(result.stdout[-1500:]),
+                                  rejected=startup_rejected)
+        completed, thread_id = None, None
+        for line in log_path.read_text(encoding='utf-8').splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get('type') == 'thread.started':
+                thread_id = event.get('thread_id')
+            if event.get('type') == 'turn.completed':
+                completed = event
+        if completed is None:
+            raise LLMRequestError('codex_cli_completion_unknown')
+        usage = dict(completed.get('usage') or {})
+        usage['input_tokens_details'] = {'cached_tokens': usage.get('cached_input_tokens')}
+        if 'reasoning_output_tokens' in usage:
+            usage['output_tokens_details'] = {'reasoning_tokens': usage['reasoning_output_tokens']}
+        response = {'usage': usage, '_request_id': thread_id,
+                    'codex_evidence': {'events': str(log_path), 'response': str(output_path)}}
+        try:
+            envelope = _extract_json_from_text(output_path.read_text(encoding='utf-8'))
+            if not isinstance(envelope['content'], str) or not isinstance(envelope['tool_calls'], list):
+                raise ValueError('invalid_envelope')
+            calls = [{'id': call['id'], 'type': 'function', 'function': {
+                'name': call['name'], 'arguments': call['arguments']}} for call in envelope['tool_calls']]
+            response['choices'] = [{'message': {'content': envelope['content'], 'tool_calls': calls}}]
+        except (OSError, ValueError, KeyError, TypeError, LLMRequestError):
+            # Return before parsing so the completed turn's actual usage is durable.
+            response['error'] = 'codex_cli_invalid_output'
+        return response
+
+    result = execute_request(payload=payload, route=route.route_name, endpoint=route.endpoint, send=send)
+    if packing:
+        result['_control'] = {**result.get('_control', {}), 'input_packing': packing}
+    return result
+
+
 def _extract_text_from_responses(resp: dict[str, Any]) -> str:
     output_text = resp.get("output_text")
     if isinstance(output_text, str) and output_text.strip():
@@ -568,6 +752,8 @@ def _chat_completions_request(
     if images:
         payload['messages'][1]['content'] = [{'type': 'text', 'text': prompt}] + [
             {'type': 'image_url', 'image_url': {'url': row['data_url']}} for row in images]
+    if route.wire_api == 'codex_cli':
+        return _codex_request(route=route, payload=payload)
     return _post_json(
         url=f"{route.base_url}/chat/completions",
         api_key=route.api_key,
@@ -598,7 +784,7 @@ def _call_role_route(
             images=images,
         )
         text = _extract_text_from_responses(resp)
-    elif route.wire_api == "chat_completions":
+    elif route.wire_api in {"chat_completions", "codex_cli"}:
         resp = _chat_completions_request(
             route=route,
             instructions=instructions,
@@ -848,7 +1034,7 @@ def _agent_tool_calls(calls):
 
 
 class ControlledChatModel(BaseChatModel):
-    """LangChain message adapter over the project's existing controlled HTTP path."""
+    """LangChain message adapter over the controlled API or Codex CLI transport."""
 
     role_id: str
     _cfg: LLMRuntimeConfig = PrivateAttr()
@@ -883,7 +1069,7 @@ class ControlledChatModel(BaseChatModel):
         route = self._cfg.route_for_role(self.role_id)
         resources = scope['profile']
         responses = route.wire_api == 'responses'
-        if route.wire_api not in {'responses','chat_completions'}:
+        if route.wire_api not in {'responses','chat_completions','codex_cli'}:
             raise LLMRequestError('unsupported_wire_api:'+route.wire_api)
         history, frame_images = [], []
 
@@ -987,7 +1173,7 @@ class ControlledChatModel(BaseChatModel):
                 payload['max_tokens'] = resources['output_tokens']
         if request_size(payload)['images'] and not route.supports_images:
             raise LLMRequestError('model_route_does_not_support_images',rejected=True)
-        response = _post_json(url=route.base_url+('/responses' if responses else '/chat/completions'),
+        response = _codex_request(route=route, payload=payload) if route.wire_api == 'codex_cli' else _post_json(url=route.endpoint,
                               api_key=route.api_key,payload=payload,timeout_seconds=route.timeout_seconds,
                               route_name=route.route_name)
         metadata = response.get('_control',{})

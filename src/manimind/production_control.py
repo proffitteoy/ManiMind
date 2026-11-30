@@ -407,7 +407,7 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
         if row['task_id']=='audio.spoken-reading-audit':
             selected=cfg.review
             route,model=selected.route_name,selected.model
-            endpoint=selected.base_url+('/responses' if selected.wire_api=='responses' else '/chat/completions')
+            endpoint=selected.endpoint
         elif profile=='tts':
             provider=os.environ.get('MANIMIND_TTS_PROVIDER','powershell_sapi').strip()
             model=(os.environ.get('ELEVENLABS_MODEL','eleven_multilingual_v2') if provider=='elevenlabs'
@@ -419,7 +419,7 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
             selected=(cfg.review if profile in {'audit','text_audit','visual_audit'}
                       else cfg.primary if row['task_id']=='summarize.research' else cfg.worker)
             route,model=selected.route_name,selected.model
-            endpoint=selected.base_url+('/responses' if selected.wire_api=='responses' else '/chat/completions')
+            endpoint=selected.endpoint
         row['route']={'name':route,'model':model,'endpoint':endpoint} if not row.get('local_compute') else {'name':'local'}
         row['known_cost_upper']={}
         row['unknown_cost_sends']=0

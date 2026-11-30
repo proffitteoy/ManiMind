@@ -24,6 +24,18 @@ Manifest segments are initial planning hints. Their estimated duration is not
 an audio measurement or a production approval. Formal storyboarding happens
 after the full recording and measured timing are available.
 
+For local Windows VibeVoice production, the root launcher delegates to the existing
+speech launcher and requires an explicit manifest. Running `./start.ps1` alone only
+prints usage; it never resumes the previous video. Start with an offline check:
+
+```powershell
+./start.ps1 -Manifest configs/my-video.local.json -ReferenceAudio inputs/my-voice.wav -CheckOnly
+```
+
+Remove `-CheckOnly` to open the production console when the project brief and
+environment are ready. Local `*.local.json` manifests and archived media stay out
+of Git. See the [repository cleanup and archive record](仓库整理与成片归档-2026-11-30.md).
+
 ## 2. Configure model services
 
 The Python CLI does **not** load `.env`. Export variables in the process that
@@ -31,8 +43,8 @@ runs it. [.env.example](../.env.example) lists configurable fields; the optional
 local-speech launcher explicitly reads `.env`.
 
 Configure all three routes: primary text, independent review, and worker.
-Choose model IDs supported by your endpoint; the review model must accept
-images for visual review. For example, in PowerShell:
+Choose model IDs supported by your endpoint. Independent review checks text and
+mathematics; media delivery uses local integrity checks. For example, in PowerShell:
 
 ```powershell
 $env:MANIMIND_MODEL_PROVIDER = 'openai'
@@ -40,7 +52,7 @@ $env:MANIMIND_MODEL_BASE_URL = 'https://api.openai.com/v1'
 $env:MANIMIND_MODEL_WIRE_API = 'responses'
 $env:MANIMIND_MODEL = '<text-model-id>'
 $env:OPENAI_API_KEY = '<your API key>'
-$env:MANIMIND_REVIEW_MODEL = '<image-review-model-id>'
+$env:MANIMIND_REVIEW_MODEL = '<text-review-model-id>'
 $env:MANIMIND_WORKER_MODEL = '<worker-model-id>'
 $env:MANIMIND_WORKER_API_KEY = $env:OPENAI_API_KEY
 ```
@@ -52,6 +64,20 @@ the primary base URL and wire API unless overridden. The review key falls back
 to `OPENAI_API_KEY`; the worker key must be supplied explicitly. Separate routes
 can use `MANIMIND_REVIEW_MODEL_BASE_URL`, `MANIMIND_REVIEW_API_KEY`,
 `MANIMIND_REVIEW_MODEL_WIRE_API` and the corresponding `MANIMIND_WORKER_*` fields.
+
+Alternatively, install Codex CLI and complete `codex login`, then choose
+`codex_cli` independently for the primary, review and worker wire APIs. CLI routes
+reuse the local provider and default model and need no model API key; mixed API
+routes still require their own credentials. `MANIMIND_CODEX_PATH` selects the
+executable, and `MANIMIND_CODEX_MODEL`, `MANIMIND_REVIEW_CODEX_MODEL` and
+`MANIMIND_WORKER_CODEX_MODEL` optionally select CLI models.
+
+The CLI runs one structured assistant turn in a read-only sandbox with native
+execution, apps and MCP disabled; ManiMind retains all production tools and
+approval control. Its requests use the same durable ledger and unknown-result
+protection as API requests. Explicit per-response output-token caps block CLI
+before sending because `exec` cannot enforce them. Details and evidence paths
+are in the [architecture](通用项目架构模板.md#codex-cli-模型通道).
 
 Set these explicitly: the current code's compatibility defaults target a
 third-party endpoint and particular model IDs. A copied `.env` with blank keys
