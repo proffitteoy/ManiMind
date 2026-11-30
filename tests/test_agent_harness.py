@@ -654,3 +654,18 @@ def test_registered_evidence_pages_use_the_frozen_report_and_invalid_reads_do_no
     first, second = [json.loads(model.seen[index][-1].content) for index in (4,5)]
     assert first['sha256'] == second['sha256'] and second['offset'] == 20
     assert second['text'] != 'changed mutable output'
+
+
+def test_design_diagnostics_do_not_reject_or_rerender_a_valid_candidate(worker, monkeypatch):
+    model = install(monkeypatch, happy())
+    def validate(text):
+        worker['validate'](text)
+        quality = worker['checked']['quality']
+        quality.update(status='warn', technical_status='pass',
+                       issues=[{'reason':'too_many_small_labels'}])
+        worker['report'].write_text(json.dumps(quality), encoding='utf-8')
+    text, meta = run(worker, validate=validate)
+    assert text == 'good' and worker['renders'] == ['good']
+    assert model.cursor == 4
+    assert meta['worker_validation']['quality']['status'] == 'warn'
+    assert Path(meta['agent_work_dir'], 'submission.json').is_file()

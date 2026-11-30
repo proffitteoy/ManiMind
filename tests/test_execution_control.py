@@ -876,7 +876,8 @@ def test_work_list_estimates_known_and_unknown_cost_without_credentials(plan,mon
     assert work['pricing']['unknown_cost_sends']==0
     assert work['allowed'][0]['route']['model']=='test'
     work=work_list(plan,'final')
-    assert work['pricing']['unknown_cost_sends']==2  # final text audit has no channel price
+    assert work['pricing']['unknown_cost_sends']==0  # final delivery uses only local checks
+    assert work['totals']['max_sends']==0
     assert 'api_key' not in json.dumps(work)
 
 

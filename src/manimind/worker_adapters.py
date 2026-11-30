@@ -63,8 +63,11 @@ def _render_environment_key(backend, *, quality=None, executable=None):
     else:
         files += [Path(os.environ.get('MANIMIND_MANIMGL_CONFIG', str(root/'manimgl.yml'))), root/'manim.cfg']
         if executable:
-            site = Path(executable).resolve().parent.parent/'Lib/site-packages'
-            files += [*site.glob('manim*.dist-info/METADATA'), *site.glob('manimpango*.dist-info/METADATA')]
+            prefix = Path(executable).resolve().parent.parent
+            sites = [prefix/'Lib/site-packages', *prefix.glob('lib/python*/site-packages'),
+                     *prefix.glob('lib64/python*/site-packages'), *prefix.glob('lib/python*/dist-packages')]
+            for site in sites:
+                files += [*site.glob('manim*.dist-info/METADATA'), *site.glob('manimpango*.dist-info/METADATA')]
     tools = [executable] if executable else [
         os.environ.get('MANIMIND_CHROME_PATH', 'C:/Program Files/Google/Chrome/Application/chrome.exe'),
         _find_tool('node', 'MANIMIND_NODE_PATH')]
@@ -550,9 +553,9 @@ class HtmlWorkerAdapter:
                 else:
                     preflight = video_path.parent/'preflight'/f'attempt-{attempt:03d}-{uuid.uuid4().hex[:8]}'/'scene.mp4'
                     preflight.parent.mkdir(parents=True,exist_ok=True)
-                    render_html_to_video(out_dir,preflight,fps=1,sample_fractions=KEY_FRACTIONS,min_chart_area=.55,**scheduling)
+                    render_html_to_video(out_dir,preflight,fps=1,sample_fractions=KEY_FRACTIONS,min_chart_area=0,**scheduling)
                     preflight_report = json.loads(preflight.with_suffix('.render.json').read_text(encoding='utf-8'))
-                    if preflight_report.get('errors') != [] or preflight_report.get('chart_area_fraction',0) < .55:
+                    if preflight_report.get('errors') != []:
                         error = WorkerExecutionError('browser_preflight_failed')
                         error.quality_diagnostic = {'stage':'preflight' if preflight_report.get('chart_area_fraction',0)<.55 else 'browser_load',
                             'render_report':str(preflight.with_suffix('.render.json')),
@@ -561,10 +564,10 @@ class HtmlWorkerAdapter:
                         raise error
                     inspect_video(preflight,key_times=[float(index) for index in range(len(KEY_FRACTIONS))])
                     checked['render_started'] = True
-                    render_html_to_video(out_dir,video_path,min_chart_area=.55,**scheduling)
+                    render_html_to_video(out_dir,video_path,min_chart_area=0,**scheduling)
                 browser = json.loads(browser_report.read_text(encoding='utf-8'))
-                if browser.get('errors') != [] or browser.get('chart_area_fraction',0) < .55:
-                    raise WorkerExecutionError('swiss_browser_or_chart_area_failed')
+                if browser.get('errors') != []:
+                    raise WorkerExecutionError('swiss_browser_execution_failed')
                 if not reused:
                     from .runtime_store import _write_json
                     render_cache.mkdir(parents=True,exist_ok=True)

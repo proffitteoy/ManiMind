@@ -399,6 +399,9 @@ def test_editor_reader_does_not_hide_real_math_change_behind_an_older_draft(plan
     folder=Path(plan.runtime_layout.session_context_root)/'one/script-preparation'
     _write_json(folder/'01.json',{'recipe':'script-repair','response':baseline})
     _write_json(folder/'02.json',{'recipe':'humanizer-editorial','response':editor})
+    # Explicitly make the baseline older; rapid writes can share a Windows mtime.
+    import os
+    os.utime(folder/'01.json',(1,1))
     candidate,diagnostic=ui._pending_script(plan,{'session_id':'one'})
     assert candidate['script_outline'][0]['formulas']==['x^3']
     assert '本地公式保护' in diagnostic['summary']

@@ -1,5 +1,7 @@
 # ManiMind
 
+Visual content and delivery belong to the user. The media harness checks execution, rendering and artifact integrity; it does not request model image judgements or start automatic content rework. New HTML shots omit the lower-left shot ID and lower-right source footer; source references remain in metadata. Existing videos are unchanged.
+
 **Turn papers and notes into mathematical explainer videos, with review at every production milestone.**
 
 [![CI](https://github.com/proffitteoy/ManiMind/actions/workflows/ci.yml/badge.svg)](https://github.com/proffitteoy/ManiMind/actions/workflows/ci.yml)
@@ -13,10 +15,11 @@ It helps research source material, write a continuous script, record narration,
 build HTML / Manim / SVG shots, and assemble captions and a review video.
 By default, you choose the narrative route, review the script, listen to the full
 recording, and approve the final video. Technical storyboard and rendering checks
-advance automatically; independent review remains mandatory. Set
+advance automatically. Visual content and delivery remain the user’s decision;
+no model image judgement or automatic visual rework blocks delivery. Set
 `MANIMIND_HUMAN_REVIEW=stepwise` for intermediate sample and batch reviews.
 
-Set `MANIMIND_STREAM_AUDIO=1` to overlap local VibeVoice narration with visual production. One continuous generation publishes finite PCM snapshots; measured ASR paragraphs can be planned and rendered while the rest of the take is still running. TTS, ASR and rendering share resource admission. After full-take listening, matching candidates are verified and reused; subtitles and independent final review keep their existing gates. This mode is off by default. See [configuration](.env.example) and [implementation and validation](docs/运行性能优化-2026-11-29.md#整稿配音与画面重叠实施2026-11-30).
+Set `MANIMIND_STREAM_AUDIO=1` to overlap local VibeVoice narration with visual production. One continuous generation publishes finite PCM snapshots; measured ASR paragraphs can be planned and rendered while the rest of the take is still running. TTS, ASR and rendering share resource admission. After full-take listening, matching candidates are verified and reused; subtitles retain their measured timing checks, and final delivery uses local technical integrity checks. This mode is off by default. See [configuration](.env.example) and [implementation and validation](docs/运行性能优化-2026-11-29.md#整稿配音与画面重叠实施2026-11-30).
 
 **Early-stage software.** Narration supports Chinese, English and mixed text,
 with mathematical notation read in English. Production currently targets local
@@ -38,16 +41,16 @@ model waits, repair attempts and measured frame progress. Failures show their
 location, observed limits, recovery instructions and diagnostic paths.
 See the [configuration and measured scope](docs/运行性能优化-2026-11-29.md).
 
-Human-edited Markdown scripts remain authoritative after import. Image-review
-rejections return to the original shot worker for bounded automatic repair and
-independent re-review, while preserving the recording and unaffected media.
+Human-edited Markdown scripts remain authoritative after import. The media harness
+recovers execution failures through local integrity checks. Visual rework follows
+explicit user feedback, while preserving the recording and unaffected media.
 Caption timing can use verified ASR word boundaries without inventing human
 confirmation. See the [incremental fixes and validation scope](docs/完整流程调试与增量修复-2026-11-30.md).
 
 Media workers inline static checks after source edits and return actionable render summaries.
 The successful path can use three tool calls: write, render and submit. Evidence uses IDs and
 bounded cursors; request timing and whole-work usage come from the ledger. Batched QA and
-separate render/QA caches retain independent review. See the [implementation and measured scope](docs/运行性能优化-2026-11-29.md#媒体-worker-工具循环计量与渲染验证2026-11-30).
+separate render/QA caches retain technical integrity checks. See the [implementation and measured scope](docs/运行性能优化-2026-11-29.md#媒体-worker-工具循环计量与渲染验证2026-11-30).
 
 ## What it gives you
 
@@ -120,7 +123,7 @@ they do not produce a finished video.
 ## Make a video
 
 Follow the [setup and production guide](docs/getting-started.md) to configure
-text and image-review models, a narration backend with independent ASR, and the
+text generation and review models, a narration backend with independent ASR, and the
 rendering tools. Production sends source excerpts and review frames to the
 configured model services; speech services receive narration text as applicable.
 Check your provider configuration before starting.

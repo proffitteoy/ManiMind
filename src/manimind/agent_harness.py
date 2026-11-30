@@ -160,7 +160,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                                              'invocation_id': invocation_id, **data})
         label = {'work_started': '开始镜头工具工作', 'work_resumed': '恢复镜头工具工作',
                  'tool_started': '开始工具', 'tool_completed': '工具结束',
-                 'candidate_submitted': '候选已提交，等待独立审核'}[kind]
+                 'candidate_submitted': '候选已提交，技术检查完成'}[kind]
         if data.get('tool'):
             label += ': ' + data['tool']
         if data.get('status'):
@@ -345,7 +345,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
             if _sha(report) != diagnostic['report_sha256'] or _sha(video) != diagnostic['video_sha256']:
                 return
             quality = json.loads(report.read_text(encoding='utf-8'))
-            if quality['video_sha256'] != diagnostic['video_sha256'] or quality['status'] not in {'pass', 'block'}:
+            if quality['video_sha256'] != diagnostic['video_sha256'] or quality['status'] not in {'pass', 'warn', 'block'}:
                 return
             frames = [{key: sample[key] for key in ('path', 'frame_sha256', 'time_seconds')}
                       for sample in quality['samples'] if sample.get('frame_sha256')]
@@ -410,8 +410,9 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
             if not item.is_relative_to(root) or not item.is_file() or _sha(item) != expected:
                 raise CandidateRejected('candidate_media_or_quality_changed:' + name)
         quality = value['checked']['quality']
-        if quality.get('status') != 'pass':
-            raise CandidateRejected('candidate_quality_not_passed')
+        if (not quality.get('samples') or not quality.get('video_sha256')
+                or quality.get('technical_status') not in (None, 'pass')):
+            raise CandidateRejected('candidate_render_evidence_missing')
         return value
 
     def remember_validated_frames(value):
@@ -517,8 +518,10 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                 if key in {'render_key','render_reused','render_started'}})
             raise error from exc
         checked = validation()
-        if checked.get('quality', {}).get('status') != 'pass':
-            raise CandidateRejected('candidate_quality_not_passed')
+        quality = checked.get('quality', {})
+        if (not quality.get('samples') or not quality.get('video_sha256')
+                or quality.get('technical_status') not in (None, 'pass')):
+            raise CandidateRejected('candidate_render_evidence_missing')
         output_root = Path(scope['plan'].runtime_layout.output_dir).resolve()
         paths = [Path(p).resolve() for p in artifacts()]
         if not paths or any(not p.is_relative_to(output_root) or not p.is_file() for p in paths):

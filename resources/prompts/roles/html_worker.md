@@ -38,7 +38,7 @@
 7. visual_references仅含唯一卡片墙短规范、ADAPTATION、来源、字体路径及内容图型清单，不读其他风格库。复用cardHead/cardName/attr/cardTags/ctag/mini/slot/sc等样板组件。卡片承载当前对象与图解，长解释留在旁白。播放器、原片人物/商标、虚构计数和音效不进入录制画面。
 8. `stage`、`cam`、`hud`、`introZ`、`chap`、`src`、`shot-content` 是母版保留 ID，markup 不得定义，CSS 不得选中；自有节点统一用镜头前缀，例如 `s01-stage`、`s01-source`。CSS 不写 `:root`、`html`、`body`、`@` 规则或 `url(...)`。SVG 不写 xmlns 属性，直接嵌入 HTML 的 `<svg>` 即可。
 9. cue_code 不得使用 `window`、`globalThis`、`document`、`performance`、`eval`、`Function`、`fetch`、`setTimeout`、`setInterval`、`requestAnimationFrame`、`tick`、`DUR`、`t0`、`paused`、`cues`、`__timelines`；局部变量也不要取这些名字。延迟变量用 `startMs`，DOM 选择只用 `$`、`$$`。
-10. 实际帧的 70 单位文字预算包含标题、眉标、全部图表标签和程序追加的 `swiss_shot.source` 角注。制作前先扣除角注字数，再分配画面文字；画面层以不超过 30 个中文阅读单位为目标，优先删掉重复标题、眉标和说明句，保留图形与必要短标签，不重复生成来源角注。
+10. 画面不显示左下镜头编号、右下来源角注或制作提示，不要在内容层重建这些提示。swiss_shot.source 只保存在镜头与产物元数据。文字预算仅包含实际标题、眉标和图表标签；优先图形与必要短标签，长解释留在旁白。
 
 ### 时长控制（关键）
 cue 相对本镜零点，注释引用真实口播原句。补间采用 e/f 字段，由固定时钟推进：

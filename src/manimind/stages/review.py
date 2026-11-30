@@ -7,15 +7,13 @@ from typing import Any
 
 from ..artifact_store import (
     load_plan_context,
-    load_summarize_context,
     output_path_for_key,
     require_output_payload,
 )
-from ..contract_store import coerce_str_list, required_fields_for_role
+from ..contract_store import required_fields_for_role
 from ..context_assembly import PromptSectionCache
-from ..llm_client import LLMRequestError, LLMRuntimeConfig
+from ..llm_client import LLMRuntimeConfig
 from ..models import EventType, PipelineStage, ProjectPlan, TaskStatus
-from ..prompt_system import reviewer_recipe
 from ..runtime_store import persist_agent_message, persist_task_update
 from ..task_board import update_execution_task_status
 
@@ -169,119 +167,34 @@ def _render_source_evidence(plan: ProjectPlan, evidence: list[dict[str, Any]]) -
 
 
 def run_review_stage(
-    *,
-    plan: ProjectPlan,
-    session_id: str,
-    cfg: LLMRuntimeConfig,
-    prompt_cache: PromptSectionCache,
-    call_role,
+    *, plan: ProjectPlan, session_id: str, cfg: LLMRuntimeConfig,
+    prompt_cache: PromptSectionCache, call_role=None,
 ) -> dict[str, Any]:
+    """Prepare a bound technical delivery check; visual decisions belong to the user."""
     from ..production_quality import require_current_production
-    require_current_production(plan, session_id)
-    summarize_context = load_summarize_context(plan, session_id)
-    plan_context = load_plan_context(plan, session_id)
-    review_evidence_payload = require_output_payload(
-        plan, session_id, f"{plan.project_id}.review.evidence"
-    )
-    render_evidence = review_evidence_payload.get("render_evidence")
-    if not isinstance(render_evidence, list):
-        render_evidence = []
-    render_evidence = [item for item in render_evidence if isinstance(item, dict)]
     from ..artifact_store import review_input_bindings
-
+    require_current_production(plan, session_id)
+    evidence = require_output_payload(plan, session_id, f"{plan.project_id}.review.evidence")
+    entries = [row for row in evidence.get('render_evidence', []) if isinstance(row, dict)]
     bindings = review_input_bindings(plan, session_id)
-    schema_evidence_checks = _build_schema_evidence_checks(plan_context, render_evidence)
-    script_version = require_output_payload(plan, session_id, f'{plan.project_id}.narration.script')
-    from ..review_evidence import review_units, audit_visual_units, compact_final_payload
-    units = review_units(plan,render_evidence,script_version)
-    unit_audits = audit_visual_units(plan,session_id,cfg,units,call_role)
-    reviewer_payload = compact_final_payload(plan,script_version,render_evidence,unit_audits)
-    reviewer_payload['research_summary'] = summarize_context['research_summary']
-    reviewer_payload['schema_evidence_checks'] = schema_evidence_checks
-    review_error: str | None = None
-    try:
-        review_draft, review_meta = call_role(
-            cfg=cfg,
-            plan=plan,
-            session_id=session_id,
-            role_id="reviewer",
-            stage=PipelineStage.REVIEW,
-            task_id="review.outputs",
-            recipe=reviewer_recipe(),
-            payload=reviewer_payload,
-            prompt_cache=prompt_cache,
-        )
-    except LLMRequestError as exc:
-        if str(exc) not in {'model_output_not_json_object', 'empty_output_text'}:
-            raise
-        review_error = str(exc)
-        # The shared harness has already supplied the actual output and errors
-        # on every correction. Do not start a second, feedback-free retry here.
-        review_draft = {}
-        review_meta = {'endpoint':'fallback','role_id':'reviewer','route':'fallback',
-                       'provider':'local','model':'fallback','request':exc.metadata}
-    if not isinstance(review_draft, dict):
-        review_draft = {}
-    review_draft['swiss_shot_checks'] = [a['swiss_check'] for a in unit_audits if a.get('swiss_check')]
-    from ..swiss_production import require_swiss_review
-    try:
-        require_swiss_review(review_draft.get('swiss_shot_checks'), render_evidence)
-        swiss_status, swiss_reason = 'ok', 'per-shot card-wall evidence present'
-    except ValueError as exc:
-        swiss_status, swiss_reason = 'block', str(exc)
-    schema_evidence_checks.append({'name':'swiss.shot_review', 'status':swiss_status,
-                                   'source':'swiss_shot_checks', 'reason':swiss_reason})
-    evidence_checks = _merge_evidence_checks(
-        schema_checks=schema_evidence_checks,
-        reviewer_checks=review_draft.get("evidence_checks"),
-    )
-    draft_payload = {
-        "summary": str(review_draft.get("summary") or "").strip()
-        or "AI reviewer draft generated. Awaiting human approval.",
-        "decision": "pending_human_confirmation",
-        "risk_notes": coerce_str_list(review_draft.get("risk_notes"), limit=12),
-        "must_check": coerce_str_list(review_draft.get("must_check"), limit=12),
-        "evidence_checks": evidence_checks,
-        "script_quality": review_draft.get("script_quality"),
-        "overall_quality": review_draft.get("overall_quality"),
-        "dimension_checks": review_draft.get("dimension_checks"),
-        "swiss_shot_checks": review_draft.get("swiss_shot_checks"),
-        "return_recommendation_if_needed": review_draft.get("return_recommendation_if_needed"),
-        "checkpoints": [item.to_dict() for item in plan.review_checkpoints],
-        "evidence_path": str(output_path_for_key(plan, session_id, f"{plan.project_id}.review.evidence")),
-        "llm_generation": {"meta": review_meta, "error": review_error},
-        "input_bindings": bindings,
-    }
-    if bindings != review_input_bindings(plan,session_id):
+    checks = _build_schema_evidence_checks(load_plan_context(plan, session_id), entries)
+    checks.append({'name':'media_integrity', 'status':'ok', 'source':'local_technical_checks',
+                   'reason':'Current files, hashes, render evidence and locked audio match.'})
+    if not checks or any(check.get('status') != 'ok' for check in checks):
+        raise ValueError('delivery_technical_checks_failed')
+    draft = {'review_kind':'technical_delivery_check', 'authority':'local_technical_checks',
+        'summary':'技术完整性检查完成，画面内容和是否交付由用户决定。',
+        'decision':'pending_human_confirmation', 'evidence_checks':checks,
+        'risk_notes':[], 'must_check':[], 'input_bindings':bindings,
+        'evidence_path':str(output_path_for_key(plan, session_id, f"{plan.project_id}.review.evidence"))}
+    if bindings != review_input_bindings(plan, session_id):
         raise ValueError('inputs_changed_during_review')
-    persist_agent_message(
-        plan=plan,
-        session_id=session_id,
-        event_type=EventType.REVIEW_DRAFT,
-        role_id="reviewer",
-        stage=PipelineStage.REVIEW,
-        task_id="review.outputs",
-        payload=draft_payload,
-    )
-    review_task = update_execution_task_status(
-        plan=plan,
-        task_id="review.outputs",
-        new_status=TaskStatus.IN_PROGRESS,
-        actor_role="human_reviewer",
-    )
-    persist_task_update(
-        plan=plan,
-        session_id=session_id,
-        mutation={
-            "success": review_task.success,
-            "task_id": review_task.task_id,
-            "from_status": review_task.from_status,
-            "to_status": review_task.to_status,
-            "reason": review_task.reason,
-            "verification_nudge_needed": review_task.verification_nudge_needed,
-        },
-    )
-    return {
-        "review_status": review_task.to_status,
-        "review_evidence": str(output_path_for_key(plan, session_id, f"{plan.project_id}.review.evidence")),
-    }
+    persist_agent_message(plan=plan, session_id=session_id, event_type=EventType.REVIEW_DRAFT,
+        role_id='human_reviewer', stage=PipelineStage.REVIEW, task_id='review.outputs', payload=draft)
+    task = update_execution_task_status(plan=plan, task_id='review.outputs',
+        new_status=TaskStatus.IN_PROGRESS, actor_role='human_reviewer')
+    persist_task_update(plan=plan, session_id=session_id, mutation={
+        'success':task.success, 'task_id':task.task_id, 'from_status':task.from_status,
+        'to_status':task.to_status, 'reason':task.reason,
+        'verification_nudge_needed':task.verification_nudge_needed})
+    return {'review_status':task.to_status, 'review_evidence':draft['evidence_path']}

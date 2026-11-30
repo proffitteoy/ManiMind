@@ -357,7 +357,7 @@ def test_manimgl_worker_preserves_backend_through_render(tmp_path: Path, monkeyp
 
 
 @pytest.mark.parametrize('repair_passes',[True,False])
-def test_html_visual_feedback_is_repaired_and_never_bypassed(tmp_path,monkeypatch,repair_passes):
+def test_html_execution_failure_is_repaired_and_never_bypassed(tmp_path,monkeypatch,repair_passes):
     from production_fixtures import visual_report
     from manimind.worker_adapters import WorkerExecutionError
     _install_text_stub(monkeypatch)
@@ -366,7 +366,7 @@ def test_html_visual_feedback_is_repaired_and_never_bypassed(tmp_path,monkeypatc
     def inspect(path, **kwargs):
         inspected.append(path)
         if len(inspected)==1 or not repair_passes:
-            raise RuntimeError('too_much_screen_text')
+            raise RuntimeError('frame_extraction_failed')
         return visual_report(path, **kwargs)
 
     monkeypatch.setattr('manimind.worker_adapters.inspect_video',inspect)
@@ -518,6 +518,25 @@ def test_render_environment_ignores_qa_rules_but_tracks_fonts_and_fps(tmp_path, 
     monkeypatch.setattr(Path,'read_bytes',read)
     monkeypatch.setenv('MANIMIND_RENDER_FPS','24')
     assert _render_environment_key('html')!=original
+
+
+@pytest.mark.parametrize('site_path', [
+    'Lib/site-packages', 'lib/python3.11/site-packages',
+    'lib64/python3.11/site-packages', 'lib/python3/dist-packages',
+])
+@pytest.mark.parametrize('package', ['manim', 'manimpango'])
+def test_render_environment_tracks_renderer_package_versions(tmp_path, site_path, package):
+    from manimind.worker_adapters import _render_environment_key
+    executable=tmp_path/('Scripts/manim.exe' if site_path.startswith('Lib/') else 'bin/manim')
+    executable.parent.mkdir()
+    executable.write_bytes(b'unchanged renderer launcher')
+    metadata=tmp_path/site_path/f'{package}-0.19.0.dist-info/METADATA'
+    metadata.parent.mkdir(parents=True)
+    metadata.write_text(f'Name: {package}\nVersion: 0.19.0\n',encoding='utf-8')
+    original=_render_environment_key('manimce',executable=str(executable))
+    assert _render_environment_key('manimce',executable=str(executable))==original
+    metadata.write_text(f'Name: {package}\nVersion: 0.20.0\n',encoding='utf-8')
+    assert _render_environment_key('manimce',executable=str(executable))!=original
 
 
 def test_partial_manim_clip_cannot_stand_in_for_the_completed_scene(tmp_path):
