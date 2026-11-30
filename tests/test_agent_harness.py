@@ -394,6 +394,17 @@ def test_real_transport_requests_are_ledgered_and_have_noncredential_evidence(wo
     text, meta = run(worker)
     assert text == 'good' and len(captures) == 3
     assert ledger_summary(Path(worker['plan'].runtime_layout.project_context_dir))['sends'] == 3
+    assert meta['token_usage']['input_tokens'] == 30
+    assert meta['token_usage']['output_tokens'] == 12
+    assert meta['request']['new_sends'] == 3 and len(meta['request']['attempt_ids']) == 3
+    events = [json.loads(line) for line in (Path(meta['agent_work_dir'])/'events.jsonl').read_text(encoding='utf-8').splitlines()]
+    starts = [row for row in events if row['kind']=='tool_started']
+    ends = [row for row in events if row['kind']=='tool_completed']
+    assert len(starts) == len(ends) == 3
+    for start, end in zip(starts, ends):
+        for key in ('work_id','invocation_id','parent_message_id','model_attempt_id','receipt_key','tool_execution_id'):
+            assert start[key] == end[key] and start[key] is not None
+        assert start['response_origin'] == 'network' and end['elapsed_seconds'] >= 0
     records = sorted((Path(meta['agent_work_dir']) / 'requests').glob('*.json'))
     assert len(records) == 3
     for path in records:
@@ -401,6 +412,9 @@ def test_real_transport_requests_are_ledgered_and_have_noncredential_evidence(wo
         assert data['payload']['messages'] and data['payload']['tools']
         assert 'Authorization' not in path.read_text(encoding='utf-8')
         assert config().worker.api_key not in path.read_text(encoding='utf-8')
+    _, cached = run(worker)
+    assert cached['request']['new_sends'] == 0 and cached['token_usage'] == meta['token_usage']
+    assert len(captures) == 3
 
 
 def test_manual_edit_after_exhausted_repair_requires_fresh_validation_before_submission(worker,monkeypatch):
@@ -597,3 +611,46 @@ def test_recovering_source_in_new_slot_does_not_bypass_an_unknown_render(worker,
         assert model.cursor==0 and effects==['good']
     finally:
         plan.production_context=None
+
+
+def test_three_tool_path_inlines_static_check_and_returns_a_submittable_receipt(worker, monkeypatch):
+    model = install(monkeypatch, [happy()[0], *happy()[2:]])
+    checks = []
+    run(worker, source_check=checks.append)
+    assert model.cursor == 3 and checks == ['good']
+    written = json.loads(model.seen[1][-1].content)
+    assert written['source_check']['status'] == 'pass' and written['can_render']
+    rendered = json.loads(model.seen[2][-1].content)
+    assert rendered['can_submit'] and rendered['quality']['status'] == 'pass'
+    assert rendered['render_outcome']=='rendered'
+    assert rendered['validation_id'] and rendered['render_key'] and rendered['evidence'][0]['exists']
+
+
+def test_failed_inline_check_keeps_the_saved_sha_for_a_local_patch(worker, monkeypatch):
+    model = install(monkeypatch, [call('write_source', {'content':'bad !'}, 'bad'),
+        call('patch_source', {'expected_sha256':sha('bad !'), 'old':'bad !', 'new':'good'}, 'fix'),
+        *happy()[2:]])
+    _, meta = run(worker, source_check=lambda text: compile(text, 'candidate.py', 'exec'))
+    failure = json.loads(model.seen[1][-1].content)
+    assert failure['source_sha256'] == sha('bad !') and failure['stage'] == 'source_check'
+    assert failure['quality_diagnostics'][0]['line'] == 1
+    assert worker['renders'] == ['good'] and meta['error_counts']['source_repair'] == 1
+
+
+def test_registered_evidence_pages_use_the_frozen_report_and_invalid_reads_do_not_spend_quality_repairs(worker, monkeypatch):
+    class EvidenceReader(ScriptedModel):
+        def _generate(self, messages, **kwargs):
+            if self.cursor == 4:
+                page = json.loads(messages[-1].content)
+                self.replies[self.cursor] = call('read_evidence', {'cursor':page['next_cursor'],'length':20}, 'page2')
+                worker['report'].write_text('changed mutable output',encoding='utf-8')
+            return super()._generate(messages, **kwargs)
+    model = EvidenceReader(replies=[call('read_evidence', {'evidence_id':'missing'}, 'bad-read'),
+        happy()[0], happy()[2], call('read_evidence', {'evidence_id':'qa.current','length':20}, 'page1'),
+        call('read_evidence'), RuntimeError('stop after reading')])
+    monkeypatch.setattr(harness, 'ControlledChatModel', lambda **kwargs:model)
+    with pytest.raises(RuntimeError,match='stop after reading'):
+        run(worker, limit=0)
+    first, second = [json.loads(model.seen[index][-1].content) for index in (4,5)]
+    assert first['sha256'] == second['sha256'] and second['offset'] == 20
+    assert second['text'] != 'changed mutable output'
