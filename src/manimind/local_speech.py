@@ -7,6 +7,7 @@ import importlib.metadata
 import json
 import os
 import time
+import wave
 from pathlib import Path
 from urllib.parse import quote
 
@@ -144,7 +145,8 @@ def check(tts: Path, asr: Path) -> dict:
             'text_attention':text_attention()}
 
 
-def synthesize(model_dir: Path, reference: Path, text_path: Path, output: Path, seed: int) -> None:
+def synthesize(model_dir: Path, reference: Path, text_path: Path, output: Path, seed: int,
+               *, stream_dir: Path | None = None) -> None:
     import torch
     import soundfile as sf
     from transformers import AutoProcessor, AutoModelForTextToWaveform, set_seed
@@ -170,7 +172,9 @@ def synthesize(model_dir: Path, reference: Path, text_path: Path, output: Path, 
     if limit<=0:
         raise ValueError('local_speech_context_limit_exceeded')
     progress_event('task', 'audio.synthesis', '整稿配音', detail='整稿连续生成；结束时间取决于实际输出长度')
-    with torch.inference_mode():
+    from contextlib import nullcontext
+    from .streaming_audio import capture, finish_capture
+    with (capture(model, stream_dir, processor.feature_extractor.sampling_rate) if stream_dir else nullcontext()), torch.inference_mode():
         result = model.generate(**inputs, max_new_tokens=limit, return_dict_in_generate=True,
                                 monitor_progress=False, streamer=_GenerationProgress())
     if len(result.audio) != 1 or result.audio[0] is None:
@@ -181,13 +185,20 @@ def synthesize(model_dir: Path, reference: Path, text_path: Path, output: Path, 
     # One PCM16 serialization; no gain, trimming, stretching or candidate mixing.
     sf.write(str(output), signal, processor.feature_extractor.sampling_rate, subtype='PCM_16')
     eos = model.generation_config.eos_token_id
-    if result.sequences[0,-1].item() not in (eos if isinstance(eos,list) else [eos]):
+    complete = result.sequences[0,-1].item() in (eos if isinstance(eos,list) else [eos])
+    if stream_dir:
+        try:
+            finish_capture(stream_dir, output, complete)
+        except (OSError, ValueError, KeyError, wave.Error) as exc:
+            # Prefix capture is speculative. Never lose a valid continuous take.
+            progress_event('task', 'audio.prefix', '提前画面已暂缓', detail=str(exc)[:300])
+    if not complete:
         raise RuntimeError('local_speech_generation_truncated:complete_candidate_saved:'+str(output))
     progress_event('task', 'audio.synthesis', '整稿配音', state='completed',
                    detail=f'录音 {len(signal) / processor.feature_extractor.sampling_rate:.1f} 秒')
 
 
-def transcribe(model_dir: Path, audio: Path, output: Path) -> None:
+def transcribe(model_dir: Path, audio: Path, output: Path, *, loaded_model=None, model_receipt=None) -> None:
     from faster_whisper import WhisperModel
     import soundfile as sf
     import librosa
@@ -197,13 +208,14 @@ def transcribe(model_dir: Path, audio: Path, output: Path) -> None:
     signal = signal.mean(axis=1)
     if rate != 16000:
         signal = librosa.resample(signal, orig_sr=rate, target_sr=16000)
-    # This process starts after the TTS worker exits and releases its RAM.
+    # Standalone full-take ASR starts after TTS; the optional window worker
+    # supplies its already loaded model and a shared resource reservation.
     threads = cpu_threads('ASR')
     duration = len(signal) / 16000
     progress_event('task', 'audio.asr', '语音转写', state='started',
                    detail=f'CPU {threads} 线程 · 独立识别实际录音', completed=0, total=duration, unit='秒')
-    model = WhisperModel(str(model_dir), device='cpu', compute_type='int8',
-                         cpu_threads=threads, local_files_only=True)
+    model = loaded_model or WhisperModel(str(model_dir), device='cpu', compute_type='int8',
+                                         cpu_threads=threads, local_files_only=True)
     segments, info = model.transcribe(signal, language=None, multilingual=True, word_timestamps=True,
         beam_size=5, condition_on_previous_text=False, vad_filter=False)
     words = []
@@ -213,7 +225,7 @@ def transcribe(model_dir: Path, audio: Path, output: Path) -> None:
         progress_event('task', 'audio.asr', '语音转写',
                        completed=min(duration, words[-1]['end_seconds'] if words else 0), total=duration, unit='秒')
     _write_json(output, {'source':'asr', 'wav_sha256':hashlib.sha256(audio.read_bytes()).hexdigest(),
-        'words':words, 'language':info.language, 'model':model_identity(model_dir),
+        'words':words, 'language':info.language, 'model':model_receipt or model_identity(model_dir),
         'note':'Independent waveform recognition; no manuscript prompt or TTS timestamps.'})
     progress_event('task', 'audio.asr', '语音转写', state='completed',
                    completed=duration, total=duration, unit='秒')
@@ -229,6 +241,7 @@ def main() -> None:
     for name in ('model','reference','text','output'):
         tts.add_argument('--'+name, type=Path, required=True)
     tts.add_argument('--seed', type=int, required=True)
+    tts.add_argument('--stream-dir', type=Path)
     prepare = sub.add_parser('prepare')
     prepare.add_argument('--model', type=Path, required=True)
     prepare.add_argument('--output', type=Path, required=True)
@@ -236,6 +249,9 @@ def main() -> None:
     asr = sub.add_parser('asr')
     for name in ('model','audio','output'):
         asr.add_argument('--'+name, type=Path, required=True)
+    streaming_asr = sub.add_parser('asr-stream')
+    streaming_asr.add_argument('--model', type=Path, required=True)
+    streaming_asr.add_argument('--stream-dir', type=Path, required=True)
     args = parser.parse_args()
     if args.command == 'install':
         install(args.cache.resolve()); return
@@ -252,7 +268,10 @@ def main() -> None:
         print(json.dumps({**result, 'tts':{k:v for k,v in result['tts'].items() if k!='files'},
                           'asr':{k:v for k,v in result['asr'].items() if k!='files'}}, ensure_ascii=False))
     elif args.command == 'tts':
-        synthesize(args.model,args.reference,args.text,args.output,args.seed)
+        synthesize(args.model,args.reference,args.text,args.output,args.seed,stream_dir=args.stream_dir)
+    elif args.command == 'asr-stream':
+        from .streaming_audio import transcribe_stream
+        transcribe_stream(args.model,args.stream_dir)
     else:
         transcribe(args.model,args.audio,args.output)
 
