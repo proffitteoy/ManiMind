@@ -152,3 +152,20 @@ def test_json_create_still_consumes_existing_uploaded_documents(client):
         'creative_brief': {'central_question': 'Why?', 'communication_goal': 'Understand'}})
     assert result.status_code == 200
     assert len(result.json()['manifest']['source_bundle']['documents']) == 1
+
+
+def test_interrupted_creation_blocks_reuse_and_edits_without_removing_partial_data(client, tmp_path):
+    project = tmp_path / 'runtime/projects/example'
+    project.mkdir(parents=True)
+    source = tmp_path / 'runtime/inputs/example/notes.txt'
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b'partial owned creation awaiting inspection')
+
+    response = create_with_input(client)
+    assert response.status_code == 409 and 'creation_incomplete' in response.text
+    upload = client.post('/api/projects/example/inputs/upload',
+                         files={'file': ('notes.txt', b'mistaken overwrite', 'text/plain')})
+    assert upload.status_code == 409 and 'creation_incomplete' in upload.text
+    assert client.delete('/api/projects/example/inputs/notes.txt').status_code == 409
+    assert source.read_bytes() == b'partial owned creation awaiting inspection'
+    assert not (tmp_path / 'configs/example.json').exists()

@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { FileText, PlusCircle, Upload, X } from 'lucide-react';
-import { API_BASE_URL, fetchLiveJson, projectApiPath } from '@/lib/live-api';
+import { API_BASE_URL, fetchLiveJson } from '@/lib/live-api';
 
 const DOC_ROLES = [
   { value: 'raw_material', label: '原始资料' },
@@ -56,24 +56,15 @@ export default function CreateProjectPage() {
     setResult(null);
 
     try {
-      for (const doc of documents) {
-        if (!doc.file) continue;
-        const formData = new FormData();
-        formData.append('file', doc.file);
-        formData.append('role', doc.role);
-        formData.append('title', doc.title || doc.file.name);
-        formData.append('consumer_roles', doc.consumer_roles);
-        const upload = await fetch(`${API_BASE_URL}${projectApiPath(projectId.trim())}/inputs/upload`, {
-          method: 'POST',
-          body: formData,
-        });
-        if (!upload.ok) throw new Error(`上传失败：${doc.file.name}`);
+      const formData = new FormData();
+      const metadata = [];
+      for (const document of documents) {
+        if (!document.file) continue;
+        formData.append('files', document.file);
+        metadata.push({role:document.role, title:document.title || document.file.name,
+          consumer_roles:document.consumer_roles.split(',').map(role=>role.trim()).filter(Boolean)});
       }
-
-      const data = await fetchLiveJson(`${API_BASE_URL}/api/projects/create`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      formData.append('project', JSON.stringify({
           project_id: projectId.trim(),
           title,
           audience,
@@ -86,7 +77,11 @@ export default function CreateProjectPage() {
             default_exclusions: defaultExclusions.split('\n').map((line) => line.trim()).filter(Boolean),
           },
           segments: [],
-        }),
+          documents: metadata,
+        }));
+      const data = await fetchLiveJson(`${API_BASE_URL}/api/projects/create-with-inputs`, {
+        method: 'POST',
+        body: formData,
       });
       setResult(data);
     } catch (err: any) {

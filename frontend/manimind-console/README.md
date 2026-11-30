@@ -49,6 +49,14 @@ API 地址统一由 `src/lib/live-api.ts` 定义：服务端优先 `NEXT_PUBLIC_
 
 命令携带 `checkpoint_id` 和 `target_version`。开始编辑后冻结这次操作的版本；轮询发现变化或请求返回 409 时保留输入、展示前后版本并暂停提交。用户点击“已核对最新版本，保留输入继续”后，仍需再次明确点击操作；不会自动重试。若原待对账请求已消失，不会把旧响应或依据自动提交给另一条请求。新音频版本重新要求完整试听确认；集中实测时间导入不撤销录音批准。未提交输入仅保存在当前页面，离开或刷新页面后失效。
 
+## 创建项目与输入资料
+
+新建页通过 `POST /api/projects/create-with-inputs` 一次提交 `project` JSON 表单字段和重复的 `files` 文件字段；`project.documents` 按相同顺序提供角色、标题及消费角色。文件名只能是当前项目内的普通名称，`manifest.json` 由后端维护，不能上传或删除。
+
+后端先读取并验证整次请求，再独占创建 `runtime/projects/<id>/` 作为创建 claim，写入新建的 `runtime/inputs/<id>/`；原子发布 `configs/<id>.json` 后项目才可启动。不同进程竞争同一 ID 时只有一个创建者成功。已有项目或输入草稿发生冲突时保留原数据，普通项目的输入编辑接口仍可使用。原有 JSON `/api/projects/create` 保留给先前已上传资料的调用方，新建页不再使用分步上传协议。
+
+正常异常只回滚本请求新建的文件和空目录，不递归删除目录。进程硬退出或清理失败可能留下未发布目录；后续创建会报告 `project_creation_incomplete` 或 `project_inputs_already_exist`，需人工检查遗留内容，不能把失败当成创建成功。普通输入编辑与创建之间没有跨文件事务；编辑者仍应避免在另一个客户端创建相同 ID 时同时修改资料。
+
 ## 验证
 
 在仓库根目录执行 `python -m pytest tests/test_web_api_contract.py -q` 可把实际事件/Graph API 响应交给前端 TypeScript 消费函数核验；需要 API 依赖和 Node.js 22+，缺少 Node 时这部分测试会明确跳过。
