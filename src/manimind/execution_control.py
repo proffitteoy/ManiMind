@@ -137,6 +137,8 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
     from collections import deque
     if stop_path is None and current_task() is not None:
         stop_path = current_task()['root']/'stop-requested'
+    if stop_path is not None and Path(stop_path).exists():
+        raise RequestBlocked('execution_stop_requested')
     started, last = time.monotonic(), time.monotonic()
     messages, lines = queue.Queue(maxsize=2048), deque(maxlen=16000)
     flags = subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
@@ -146,18 +148,11 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
         handle = Path(log_path).open('a',encoding='utf-8')
     try:
         child = subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-            text=True,encoding='utf-8',errors='replace',env=env,creationflags=flags)
+            text=True,encoding='utf-8',errors='replace',env=env,creationflags=flags,
+            start_new_session=os.name!='nt')
     except BaseException:
         if handle:handle.close()
         raise
-    def terminate_tree():
-        if child.poll() is not None:
-            return
-        if os.name=='nt':
-            subprocess.run(['taskkill','/PID',str(child.pid),'/T','/F'],capture_output=True,
-                           creationflags=flags,timeout=10)
-        else:
-            child.terminate()
     def collect():
         try:
             for line in child.stdout:
@@ -175,14 +170,51 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             observed_process = psutil.Process(child.pid)
         except psutil.Error:
             observed_process = None
+    descendants = {}
+    def observe_tree():
+        if observed_process is None:
+            return []
+        try:
+            processes = observed_process.children(recursive=True)
+            for process in processes:
+                descendants[process.pid] = process
+            return [observed_process, *processes]
+        except psutil.Error:
+            return []
+    def terminate_tree():
+        observe_tree()
+        if os.name=='nt':
+            if child.poll() is None:
+                subprocess.run(['taskkill','/PID',str(child.pid),'/T','/F'],capture_output=True,
+                               creationflags=flags,timeout=10)
+        else:
+            import signal
+            # The new session belongs to this invocation, including children
+            # whose parent has exited before cancellation is observed.
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+                time.sleep(.2)
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        # Keep Process identities, not just PIDs: a reaped parent can leave
+        # descendants behind, but a reused PID must never be terminated.
+        for process in [*descendants.values(), *([observed_process] if observed_process else [])]:
+            try:
+                process.kill()
+            except psutil.Error:
+                pass
     try:
         finished = False
-        while not finished:
-            if observed_process is not None and time.monotonic()-last_memory >= .5:
+        while not finished or child.poll() is None:
+            if stop_path is not None and Path(stop_path).exists():
+                raise RequestBlocked('execution_stop_requested')
+            processes = observe_tree()
+            if processes and time.monotonic()-last_memory >= .5:
                 last_memory = time.monotonic()
                 try:
                     peak_memory = max(peak_memory, sum(process.memory_info().rss for process in
-                        [observed_process, *observed_process.children(recursive=True)] if process.is_running()))
+                        processes if process.is_running()))
                 except (psutil.Error, OSError):
                     pass
             if timeout and time.monotonic()-started>timeout:
@@ -241,12 +273,7 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
     except BaseException:
         if stop_path:
             Path(stop_path).write_text('stop',encoding='utf-8')
-            try:
-                child.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                terminate_tree()
-        else:
-            terminate_tree()
+        terminate_tree()
         try:
             child.wait(timeout=5)
         except subprocess.TimeoutExpired:
