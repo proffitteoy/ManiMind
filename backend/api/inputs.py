@@ -27,6 +27,18 @@ def _manifest_path(project_id: str) -> Path:
     return _inputs_dir(project_id) / "manifest.json"
 
 
+def _input_path(project_id: str, filename: str) -> Path:
+    """Resolve only a plain managed filename; the manifest belongs to this module."""
+    if (not filename or filename in {'.', '..'} or any(c in filename for c in '/\\:\0')
+            or filename != filename.rstrip(' .') or filename.casefold() == 'manifest.json'):
+        raise HTTPException(status_code=400, detail='invalid_input_filename')
+    folder = _inputs_dir(project_id)
+    target = folder / filename
+    if target.resolve().parent != folder.resolve():
+        raise HTTPException(status_code=400, detail='invalid_input_filename')
+    return target
+
+
 def _load_manifest(project_id: str) -> list[dict[str, Any]]:
     path = _manifest_path(project_id)
     if not path.exists():
@@ -35,9 +47,7 @@ def _load_manifest(project_id: str) -> list[dict[str, Any]]:
 
 
 def _save_manifest(project_id: str, docs: list[dict[str, Any]]) -> None:
-    path = _manifest_path(project_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(docs, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(_manifest_path(project_id), docs)
 
 
 @router.post("/{project_id}/inputs/upload")
@@ -52,7 +62,8 @@ async def upload_input_document(
     if not file.filename:
         raise HTTPException(status_code=400, detail="missing_filename")
 
-    suffix = Path(file.filename).suffix.lower()
+    dest = _input_path(project_id, file.filename)
+    suffix = dest.suffix.lower()
     if suffix not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
@@ -62,7 +73,6 @@ async def upload_input_document(
     inputs_dir = _inputs_dir(project_id)
     inputs_dir.mkdir(parents=True, exist_ok=True)
 
-    dest = inputs_dir / file.filename
     content = await file.read()
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(status_code=413, detail="file_too_large")
@@ -104,7 +114,7 @@ async def list_input_documents(project_id: str) -> dict[str, Any]:
 @router.delete("/{project_id}/inputs/{filename}")
 async def delete_input_document(project_id: str, filename: str) -> dict[str, Any]:
     inputs_dir = _inputs_dir(project_id)
-    file_path = inputs_dir / filename
+    file_path = _input_path(project_id, filename)
     if file_path.exists():
         file_path.unlink()
 
