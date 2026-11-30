@@ -217,13 +217,24 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
         raise
     finally:
         if input_handle:input_handle.close()
+    output_closed = threading.Event()
+    def enqueue(line):
+        while not output_closed.is_set():
+            try:
+                messages.put(line, timeout=.2)
+                return
+            except queue.Full:
+                pass
     def collect():
         try:
             for line in child.stdout:
-                messages.put(line)
+                enqueue(line)
+                if output_closed.is_set():
+                    break
         finally:
-            messages.put(None)
-    threading.Thread(target=collect,daemon=True).start()
+            enqueue(None)
+    collector = threading.Thread(target=collect,daemon=True)
+    collector.start()
     peak_memory, last_memory = 0, 0
     try:
         import psutil
@@ -234,19 +245,7 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             observed_process = psutil.Process(child.pid)
         except psutil.Error:
             observed_process = None
-    descendants = {}
-    def observe_tree():
-        if observed_process is None:
-            return []
-        try:
-            processes = observed_process.children(recursive=True)
-            for process in processes:
-                descendants[process.pid] = process
-            return [observed_process, *processes]
-        except psutil.Error:
-            return []
     def terminate_tree():
-        observe_tree()
         if job is not None:
             if not job_api.TerminateJobObject(job, 1):
                 raise ctypes.WinError(ctypes.get_last_error())
@@ -260,24 +259,16 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        # Keep Process identities, not just PIDs: a reaped parent can leave
-        # descendants behind, but a reused PID must never be terminated.
-        for process in [*descendants.values(), *([observed_process] if observed_process else [])]:
-            try:
-                process.kill()
-            except psutil.Error:
-                pass
     try:
         finished = False
         while not finished or child.poll() is None:
             if stop_path is not None and Path(stop_path).exists():
                 raise RequestBlocked('execution_stop_requested')
-            processes = observe_tree()
-            if processes and time.monotonic()-last_memory >= .5:
+            if observed_process is not None and time.monotonic()-last_memory >= .5:
                 last_memory = time.monotonic()
                 try:
                     peak_memory = max(peak_memory, sum(process.memory_info().rss for process in
-                        processes if process.is_running()))
+                        [observed_process, *observed_process.children(recursive=True)] if process.is_running()))
                 except (psutil.Error, OSError):
                     pass
             if timeout and time.monotonic()-started>timeout:
@@ -343,10 +334,12 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             child.kill(); child.wait()
         raise
     finally:
+        output_closed.set()
         if job is not None:
             job_api.CloseHandle(job)
         else:
             terminate_tree()
+        collector.join(timeout=1)
         child.stdout.close()
         if handle:
             handle.close()
