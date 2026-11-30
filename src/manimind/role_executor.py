@@ -141,7 +141,9 @@ def _execute_role(
     t0 = time.perf_counter()
     if production:
         trace_id = f'{sanitize_identifier(session_id)}-{sanitize_identifier(role_id)}-{uuid4().hex}'
-        log_progress(session_id, recipe.name, '开始 ' + role_id)
+        from .execution_control import progress_event, PART_LABELS
+        label = PART_LABELS.get(recipe.name, '模型任务')
+        progress_event('task',trace_id,label,state='started',detail=task_id)
     route_label, meta = 'unknown', {}
     text_output = not production and role_id in _TEXT_OUTPUT_ROLES
     try:
@@ -179,7 +181,7 @@ def _execute_role(
                             {'recipe': recipe.name, 'role_id': role_id, 'writing_version': 3,
                              'response': output, 'request': meta.get('request', {})})
             route_label = str(meta.get('route') or 'unknown')
-            log_progress(session_id, recipe.name, f'完成 {role_id}，耗时 {time.perf_counter() - t0:.1f}s')
+            progress_event('task',trace_id,label,state='completed',elapsed_seconds=time.perf_counter()-t0)
         else:
             trace_id = f'{role_id}-{int(time.time() * 1000)}'
             route_label = str(meta.get('route') or 'unknown')
@@ -204,6 +206,8 @@ def _execute_role(
         return RoleExecutionResult(role_id=role_id, stage=stage.value, output=output, llm_meta=meta,
                                    duration_ms=duration_ms)
     except Exception as exc:
+        if production:
+            progress_event('task',trace_id,label,state='failed',detail=type(exc).__name__)
         # Standalone role-exec historically records successful calls only.
         if not production:
             raise

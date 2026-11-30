@@ -20,15 +20,8 @@ _LOG_WRITE_LOCK = Lock()
 
 
 def log_progress(session_id: str, step: str, message: str) -> None:
-    raw = os.environ.get("MANIMIND_PROGRESS_LOG", "1").strip().lower()
-    if raw in {"0", "false", "off", "no"}:
-        return
-    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    print(
-        f"[manimind][{stamp}][session={session_id}][{step}] {message}",
-        file=sys.stderr,
-        flush=True,
-    )
+    from .execution_control import progress_event, PART_LABELS
+    progress_event('message', step, PART_LABELS.get(step, '制作任务'), detail=message)
 
 
 def _utc_now() -> str:

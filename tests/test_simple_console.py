@@ -3,6 +3,27 @@ from pathlib import Path
 
 import pytest
 
+
+def test_progress_view_distinguishes_queue_model_wait_and_real_frame_counts():
+    import io
+    from manimind.simple_console import ProgressDisplay
+    output=io.StringIO()
+    display=ProgressDisplay('配音',stream=output)
+    def emit(**row):display.update('[manimind-progress] '+json.dumps(row,ensure_ascii=False))
+    emit(kind='task',task='audio.synthesis',label='整稿配音',state='progress',
+         detail='已生成 4624 令牌 · 0.8 令牌/秒',tokens=4624)
+    emit(kind='task',task='render.a.html',label='模型请求',state='waiting_model')
+    emit(kind='resources',task='render.pool',label='本地渲染资源',active=1,workers=3,queued=2)
+    emit(kind='task',task='render.b.html',label='HTML 渲染',state='progress',completed=12,total=30,unit='帧')
+    content=output.getvalue()
+    assert '12/30帧' in content and '等待模型' in content and '4624' in content
+    assert '%' not in content and '62810' not in content
+    lines='\n'.join(display.lines())
+    assert '运行 1/3' in lines and '排队 2' in lines and '等模型' in lines
+    assert '\x1b[' not in content
+    emit(kind='message',task='diagnostic',label='错误说明',detail='first\n\x1b[31msecond\x1b[0m')
+    assert output.getvalue().endswith('错误说明 · first second\n')
+
 from test_execution_control import plan
 from test_production_control import write
 from manimind import simple_console as ui

@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import html
+import math
+import time
+from collections import deque
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import unicodedata
 
@@ -16,9 +20,8 @@ from .artifact_store import write_json as _write_json
 from .production_control import (_read, decide, load_control,
                                  project_lock, rework_preview, save_timeline, status)
 
-PARTS = {'facts': '资料理解与方向', 'narrative': '内容取舍与叙事路线', 'script': '完整讲稿', 'spoken-reading':'数学与英文口播转换', 'audio': '完整配音',
-         'storyboard': '分镜与代表样片', 'batch': '本批画面', 'final': '最终成片',
-         'samples': '代表样片', 'repair': '局部修改', 'captions': '原稿字幕与 Manim 渐显', 'delivery': '正式交付'}
+from .execution_control import PART_LABELS
+PARTS = {**PART_LABELS, 'script':'完整讲稿', 'audio':'完整配音', 'final':'最终成片'}
 CONTINUE = {'继续', 'c', 'continue'}
 EXIT = {'退出', 'q', 'quit', 'exit'}
 
@@ -363,19 +366,143 @@ def _time_feedback(plan, sid, feedback):
     return True
 
 
+class ProgressDisplay:
+    """One console child's live view; never writes production or approval state."""
+
+    def __init__(self, label, *, stream=None):
+        self.stream = stream or sys.stdout
+        self.tty = bool(getattr(self.stream, 'isatty', lambda:False)())
+        self.label, self.state = label, 'started'
+        self.tasks, self.groups, self.resources = {}, {}, {}
+        self.notices = deque(maxlen=3)
+        self.started = self.last = self.last_note = time.monotonic()
+        self.rows = 0
+
+    @staticmethod
+    def clock(seconds):
+        seconds = max(0, int(seconds))
+        return f'{seconds//3600:02d}:{seconds//60%60:02d}:{seconds%60:02d}'
+
+    @staticmethod
+    def clean(value):
+        value = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', str(value))
+        return ' '.join(''.join(char if unicodedata.category(char)!='Cc' else ' ' for char in value).split())
+
+    @staticmethod
+    def bar(row):
+        completed, total = row.get('completed'), row.get('total')
+        if (type(total) not in (float,int) or type(completed) not in (float,int)
+                or not math.isfinite(total) or not math.isfinite(completed) or total <= 0):
+            return ''
+        ratio = min(1, max(0, completed / total))
+        width = 16
+        return f'[{"#"*int(ratio*width)}{"-"*(width-int(ratio*width))}] {completed:g}/{total:g}{row.get("unit","项")}'
+
+    def update(self, line):
+        now = time.monotonic()
+        if line is None:
+            if self.tty and now-self.last >= .5:
+                self.render()
+            elif not self.tty and now-self.last_note >= 15:
+                self.stream.write(f'  {self.label} · 已用时 {self.clock(now-self.started)} · '+
+                    f'任务进行中 {sum(row.get("state") not in {"completed","failed"} for row in self.tasks.values())}\n')
+                self.stream.flush()
+                self.last_note = now
+            return True
+        prefix = '[manimind-progress] '
+        if line.startswith(prefix):
+            try:
+                row = json.loads(line[len(prefix):])
+                if not isinstance(row,dict) or not isinstance(row.get('label'),str) or not isinstance(row.get('task'),str):
+                    return True
+            except ValueError:
+                return True
+            for key in ('label','task','detail'):
+                if key in row:row[key]=self.clean(row[key])
+            kind, state, task = row.get('kind'), row.get('state','progress'), row['task']
+            if kind == 'phase':
+                if state == 'started':
+                    self.tasks.clear(); self.groups.clear()
+                self.label, self.state = row['label'], state
+            elif kind == 'group':self.groups[task] = row
+            elif kind == 'resources':self.resources = row
+            elif kind == 'task':self.tasks[task] = row
+            else:self.notices.append(row['label'] + (' · '+str(row['detail']) if row.get('detail') else ''))
+            if self.tty:
+                if state in {'started','completed','failed','queued','waiting_model'} or now-self.last >= .5:
+                    self.render()
+            else:
+                detail = self.bar(row) or str(row.get('detail',''))
+                verb = {'started':'开始','completed':'完成','failed':'失败','queued':'排队','waiting_model':'等待模型'}.get(state,'进度')
+                self.stream.write(f'{verb} · {row["label"]}'+(f' · {task}' if kind=='task' else '')+
+                    (' · '+detail if detail else '')+'\n')
+                self.stream.flush()
+            self.last_note = now
+            return True
+        if line.startswith('[manimind]'):
+            safe=self.clean(line)
+            self.notices.append(safe)
+            if self.tty:self.render()
+            else:self.stream.write(safe+'\n'); self.stream.flush()
+            return True
+        return False
+
+    def lines(self):
+        now = time.monotonic()
+        output = [f'ManiMind · {self.label} · 已用时 {self.clock(now-self.started)}']
+        for row in self.groups.values():
+            output.append(f'  {row["label"]} {self.bar(row)}')
+        if self.resources:
+            row = self.resources
+            output.append(f'  本地渲染：运行 {row.get("active",0)}/{row.get("workers",0)} · 排队 {row.get("queued",0)}')
+        active = [(key,row) for key,row in self.tasks.items() if row.get('state') not in {'completed','failed'}]
+        for task,row in active[:max(1,shutil.get_terminal_size().lines-10)]:
+            label = {'queued':'等资源','waiting_model':'等模型'}.get(row.get('state'),'执行中')
+            output.append(f'  {label} · {task} · {row["label"]} '+(self.bar(row) or str(row.get('detail',''))))
+        if len(active)>max(1,shutil.get_terminal_size().lines-10):
+            output.append(f'  其余 {len(active)-max(1,shutil.get_terminal_size().lines-10)} 个任务仍在执行')
+        output.extend('  '+notice for notice in self.notices)
+        return output
+
+    def render(self):
+        output = self.lines()
+        if self.rows:self.stream.write(f'\x1b[{self.rows}A')
+        width = max(20,shutil.get_terminal_size().columns-1)
+        for index in range(max(self.rows,len(output))):
+            line = output[index] if index<len(output) else ''
+            clipped, used = '', 0
+            for char in line:
+                used += 2 if unicodedata.east_asian_width(char) in {'W','F'} else 1
+                if used>width:break
+                clipped += char
+            self.stream.write('\x1b[2K'+clipped+'\n')
+        self.rows = max(self.rows,len(output))
+        self.stream.flush()
+        self.last = time.monotonic()
+
+    def close(self):
+        if self.tty:self.render()
+
+
 def _run_part(plan, manifest, session_id, command):
     folder = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)
     folder.mkdir(parents=True, exist_ok=True)
     log = folder/'console-execution.log'
-    print('正在处理这一部分，完成后会停下。')
+    current = status(plan)
+    print('开始处理；自动检查通过后继续，遇到需要你决定的停点或失败时停止。')
+    display = ProgressDisplay(PARTS.get(current.get('action'),'制作中'))
+    environment = os.environ.copy()
+    environment.update(MANIMIND_PROGRESS_EVENTS='1',PYTHONUNBUFFERED='1')
     from .execution_control import run_logged_process
     stop = Path(plan.runtime_layout.project_context_dir)/'stop-requested'
     try:
         result = run_logged_process([sys.executable,'-u','-m','manimind.main',command,str(manifest),
-            '--session-id',session_id],log_path=log,stop_path=stop).returncode
+            '--session-id',session_id],log_path=log,stop_path=stop,env=environment,on_output=display.update).returncode
     except KeyboardInterrupt:
         print('已请求停止；合格片段和检查点已保留，可稍后恢复。')
         raise
+    finally:
+        display.close()
 
     if result:
         current=status(plan)
@@ -390,7 +517,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
     run_part = run_part or _run_part
     manifest = manifest.resolve()
     plan = load_project_plan(manifest)
-    print('ManiMind：做完一部分就停下。输入“继续”往下做，直接打字提出修改，输入“退出”稍后再来。')
+    print('ManiMind：自动推进技术步骤，在关键创作与试听处停下。输入“继续”、修改意见或“退出”。')
     shown = None
     try:
         if status(plan).get('narrative_first_required') and not plan.source_bundle.creative_brief:
@@ -514,6 +641,9 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                         print('旧音频不能批准或继续制作。请提交音频修改意见，或输入“退出”。')
                         continue
                     command = 'run-to-review'
+                    if waiting and current.get('human_review_mode')=='essential' and current['checkpoint'] in {'storyboard','batch'}:
+                        run_part(plan,manifest,session_id,'run-to-review')
+                        continue
                     if waiting and current['checkpoint'] == 'storyboard' and not current.get('samples_verified'):
                         command = 'samples'
                     elif waiting:
