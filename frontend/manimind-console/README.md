@@ -51,6 +51,8 @@ API 地址统一由 `src/lib/live-api.ts` 定义：服务端优先 `NEXT_PUBLIC_
 
 执行中的“继续”请求尚未返回时，取消按钮仍可发送独立的 `/production/commands` 请求。取消使用最新读取版本，不提交或清除用户草稿；旧推进请求的迟到响应不能覆盖取消结果。取消表示已请求停止，实际停止仍由执行器处理，后续状态通过轮询更新。
 
+制作命令的 `payload` 只提供操作参数；`plan`、`action`、`checkpoint_id`、`target_version`、`session_id` 和 `source_manifest` 是保留键，放入 `payload` 会在读取项目之前返回 422。
+
 ## 创建项目与输入资料
 
 新建页通过 `POST /api/projects/create-with-inputs` 一次提交 `project` JSON 表单字段和重复的 `files` 文件字段；`project.documents` 按相同顺序提供角色、标题及消费角色。文件名只能是当前项目内的普通名称，`manifest.json` 由后端维护，不能上传或删除。

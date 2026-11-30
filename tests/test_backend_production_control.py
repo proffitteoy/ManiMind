@@ -20,6 +20,28 @@ def test_api_cannot_finalize_or_skip_checkpoints(plan,monkeypatch):
     assert result['result']['action']=='facts'
 
 
+@pytest.mark.parametrize('reserved', ['plan', 'action', 'checkpoint_id', 'target_version', 'session_id', 'source_manifest'])
+def test_command_payload_rejects_reserved_keys_before_project_lookup(monkeypatch, reserved):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.api import common, execution
+
+    lookups = []
+    def inert_project(project_id):
+        lookups.append(project_id)
+        return object()
+    monkeypatch.setattr(common, 'plan_for_project', inert_project)
+    app = FastAPI()
+    app.include_router(execution.router, prefix='/api/projects')
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post('/api/projects/fixture/production/commands', json={
+            'action': 'continue', 'checkpoint_id': 'fixture', 'target_version': 'fixture',
+            'payload': {reserved: 'ordinary invalid input'}})
+    assert response.status_code == 422
+    assert 'reserved_command_payload_keys:' + reserved in response.text
+    assert lookups == []
+
+
 def test_api_and_cli_core_share_the_same_approval_state(plan,monkeypatch):
     from backend.api import execution,reviews
     for module in (execution,reviews):

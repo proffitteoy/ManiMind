@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from manimind.bootstrap import repo_root, sanitize_identifier
 from manimind.production_control import advance as run_to_review
@@ -27,6 +27,15 @@ class ProductionCommandRequest(BaseModel):
     target_version: str
     session_id: str = 'manual-session'
     payload: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator('payload')
+    @classmethod
+    def reject_reserved_payload_keys(cls, value: dict[str, Any]) -> dict[str, Any]:
+        reserved = {'plan', 'action', 'checkpoint_id', 'target_version', 'session_id', 'source_manifest'}
+        collisions = reserved.intersection(value)
+        if collisions:
+            raise ValueError('reserved_command_payload_keys:' + ','.join(sorted(collisions)))
+        return value
 
 
 @router.get('/{project_id}/production')
