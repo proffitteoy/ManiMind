@@ -157,6 +157,47 @@ def test_logged_process_owns_descendants_when_parent_exits_immediately(tmp_path,
                 pass
 
 
+def test_logged_process_waits_for_job_exit_before_returning(tmp_path, monkeypatch):
+    import os
+    import sys
+    import psutil
+    from manimind import execution_control as control
+    if os.name != 'nt':
+        pytest.skip('Windows Job Object exit synchronization')
+    create = control._create_windows_process_job
+    timers = []
+    class DelayedClose:
+        def __init__(self, api): self.api = api
+        def __getattr__(self, name): return getattr(self.api, name)
+        def CloseHandle(self, job):
+            timer = threading.Timer(.5, self.api.CloseHandle, args=(job,))
+            timers.append(timer)
+            timer.start()
+            return 1
+    def delayed_job():
+        job, api = create()
+        return job, DelayedClose(api)
+    monkeypatch.setattr(control, '_create_windows_process_job', delayed_job)
+    pid_file = tmp_path/'descendant.pid'
+    child = ('import os,sys,time; from pathlib import Path; '
+             'Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(10)')
+    parent = ('import os,subprocess,sys,time; from pathlib import Path\n'
+              'subprocess.Popen([sys.executable,"-u","-c",sys.argv[1],sys.argv[2]], '
+              'stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n'
+              'while not Path(sys.argv[2]).exists(): time.sleep(.01)\n'
+              'os._exit(0)')
+    try:
+        result = control.run_logged_process([sys.executable, '-u', '-c', parent, child, str(pid_file)], timeout=3)
+        assert result.returncode == 0
+        assert pid_file.is_file()
+        try:
+            psutil.Process(int(pid_file.read_text())).wait(timeout=.01)
+        except psutil.NoSuchProcess:
+            pass
+    finally:
+        for timer in timers: timer.join()
+
+
 def test_logged_process_cancellation_releases_full_output_collector(tmp_path):
     import sys
     import time
