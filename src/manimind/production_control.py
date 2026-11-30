@@ -788,6 +788,12 @@ def begin_stage(plan, state):
 
 def commit_storyboard(plan, session_id, master, previous, source_manifest):
     """Commit a verified storyboard and apply the existing route invalidation."""
+    records = []
+    if master.get('stream_adoptions'):
+        from .streaming_audio import ready_candidates, adopt_media
+        records = [r for r in ready_candidates(plan) if r['reference'] in master['stream_adoptions']]
+        if len(records)!=len(master['stream_adoptions']):
+            raise ValueError('stream_adoption_evidence_changed')
     # Save only the fully verified view; manuscript approval stays independent.
     _write(plan,'storyboard.master',master)
     sync_routes(plan)
@@ -796,11 +802,7 @@ def commit_storyboard(plan, session_id, master, previous, source_manifest):
         if (task.stage==PipelineStage.DISPATCH and task.id.split('.')[1] in changed
                 or task.stage in {PipelineStage.REVIEW,PipelineStage.POST_PRODUCE,PipelineStage.PACKAGE}):
             task.status=TaskStatus.PENDING
-    if master.get('stream_adoptions'):
-        from .streaming_audio import ready_candidates, adopt_media
-        records = [r for r in ready_candidates(plan) if r['reference'] in master['stream_adoptions']]
-        if len(records)!=len(master['stream_adoptions']):
-            raise ValueError('stream_adoption_evidence_changed')
+    if records:
         adopt_media(plan,session_id,records)
     persist_plan_snapshot(plan=plan,session_id=session_id,source_manifest=source_manifest)
 
@@ -1023,8 +1025,8 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
             state['targets'] = targets
             state['action'] = 'batch' if targets else 'captions'
         if checkpoint == 'final':
-            from .review_workflow import apply_human_review_decision
-            apply_human_review_decision(plan,state.get('session_id',session_id),decision='approve',reason=reason,_checkpoint_internal=True)
+            from .review_workflow import _record_final_approval
+            _record_final_approval(plan,state.get('session_id',session_id),reason=reason)
             state.update(status='ready',action='delivery')
     elif decision == 'return':
         if not reason.strip():
@@ -1300,11 +1302,16 @@ def pending_script(plan, current):
     from .production_quality import fingerprint, script_content, preserve_formula_math
     folder = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(current.get('session_id','manual-session'))/'script-preparation'
     records = []
-    for path in sorted(folder.glob('*.json'), key=lambda p:p.stat().st_mtime, reverse=True):
+    for path in folder.glob('*.json'):
         try:
-            records.append(json.loads(path.read_text(encoding='utf-8')))
+            record = json.loads(path.read_text(encoding='utf-8'))
+            recorded_at = record.get('recorded_at_ns')
+            if type(recorded_at) is not int or recorded_at < 0:
+                recorded_at = path.stat().st_mtime_ns
+            records.append((recorded_at, record))
         except (ValueError,OSError):
             continue
+    records = [record for _, record in sorted(records, key=lambda row:row[0], reverse=True)]
     if current.get('script_import'):
         try:
             draft=_load_script_import(plan,current['script_import'])['script']

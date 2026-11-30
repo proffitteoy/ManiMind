@@ -29,6 +29,15 @@ class LLMRequestError(RuntimeError):
         self.metadata = metadata or {}
 
 
+class _NoModelRedirects(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_model_http(req, *, timeout):
+    return request.build_opener(_NoModelRedirects()).open(req, timeout=timeout)
+
+
 @dataclass(slots=True)
 class LLMRouteConfig:
     route_name: str
@@ -375,7 +384,7 @@ def _post_json(
     def send():
         transport = {'phase': 'connect', 'response_bytes_received': 0}
         try:
-            with request.urlopen(req, timeout=timeout_seconds) as resp:
+            with _open_model_http(req, timeout=timeout_seconds) as resp:
                 transport.update(phase='response_body', headers_received_at=now(),
                     request_id=resp.headers.get('x-request-id') or resp.headers.get('request-id'),
                     http_status=getattr(resp, 'status', None))

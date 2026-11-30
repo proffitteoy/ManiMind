@@ -1,4 +1,5 @@
 import { FileText, Tag, Users } from 'lucide-react';
+import { Panel } from '@/components/ui/panel';
 import { fetchLiveJson, liveSelection, projectApiPath, SERVER_API_BASE_URL, type LiveSearchParams } from '@/lib/live-api';
 
 type InputsResponse = {
@@ -16,8 +17,15 @@ const DOC_ROLE_LABELS: Record<string, string> = {
 
 export default async function InputsPage({ searchParams }: { searchParams: Promise<LiveSearchParams> }) {
   const { projectId } = liveSelection(await searchParams);
-  const data = await fetchLiveJson<InputsResponse>(
-    `${SERVER_API_BASE_URL}${projectApiPath(projectId)}/inputs`).catch(() => null);
+  let data: InputsResponse;
+  try {
+    data = await fetchLiveJson<InputsResponse>(
+      `${SERVER_API_BASE_URL}${projectApiPath(projectId)}/inputs`);
+  } catch {
+    return <Panel className='border-rose-200 bg-rose-50 p-6'>
+      <p role='alert' className='text-rose-800'>输入文档连接失败，请确认后端 API 已启动后刷新重试。</p>
+    </Panel>;
+  }
   const documents = data?.documents ?? [];
   const filesOnDisk = data?.files_on_disk ?? [];
 

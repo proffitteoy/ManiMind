@@ -29,9 +29,10 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
     catalog=read_project_output(plan,'formula.catalog').get('items',[])
     formulas=[{**f,'id':f.get('id','formula-'+digest(f)[:16])} for f in catalog]
     from ..audio_timeline import measured_markers, measured_audio_words
-    markers=sorted(measured_markers(plan,script))
+    markers=sorted(measured_markers(plan,script,stream_records=records))
     require_audio_text_correspondence(plan,script,[{'shot_id':'complete_narration','start_sample':0,
-        'end_sample':markers[-1],'text_spans':[{'start_char':0,'end_char':len(text)}]}],timeline=timeline,words=words)
+        'end_sample':markers[-1],'text_spans':[{'start_char':0,'end_char':len(text)}]}],
+        timeline=timeline,words=words,stream_records=records)
     recipe=PromptRecipe('audio-visual-plan','为已批准正文和完整录音规划独立镜头','镜头与媒介理由',
         '正文与录音只读。一个段落可多镜，一个镜头可跨相邻段落。公式从来源目录引用，不添加到段落。'
         '镜头采样范围必须使用提供的实测标记；镜头按顺序完整且不重不漏覆盖正文和录音。'
@@ -46,14 +47,16 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
         recipe.extra_rules.append('当前是显式 audio_prefix_candidate：输入只有一个已定位完整段落，'
             '范围覆盖当前有限WAV与当前正文视图，采样和字符均从0开始。尚未整体试听，不声称批准；'
             'shot_id 必须使用 candidate_scope.shot_prefix。完整录音及试听后由原Graph核验采纳。')
+    outline=[]
     def validate(value):
+        nonlocal outline
         try:
             if candidate_context and any(not shot.get('shot_id','').startswith(candidate_context['shot_prefix'])
                                          for shot in value.get('shots',[])):
                 raise ValueError('stream_shot_prefix_required:'+candidate_context['shot_prefix'])
             if any(shot not in value.get('shots',[]) for shot in locked):
                 raise ValueError('verified_stream_shots_must_be_preserved')
-            shot_view(plan,value.get('shots'),require_complete=True)
+            outline=shot_view(plan,value.get('shots'),require_complete=True)
             if value.get('handoff_notes',{}).get('blocking_issues'):
                 raise ValueError('storyboard_blocking_issues:'+json.dumps(value['handoff_notes']['blocking_issues'],ensure_ascii=False))
         except (KeyError,TypeError,AttributeError) as exc:
@@ -63,14 +66,13 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
         stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=recipe,
         payload={'full_text':text,'blocks':script['script_outline'],'formula_catalog':formulas,
                  'audio_timeline':timeline,'measured_sample_markers':markers,
-                 'measured_audio_words':measured_audio_words(plan),
+                 'measured_audio_words':words,
                  **({'candidate_scope':{'shot_prefix':candidate_context['shot_prefix']}} if candidate_context else {}),
                  **({'locked_shots':locked,
                      'locked_shots_instruction':'原样保留已核验镜头，仅补齐其余正文和采样区间。'} if locked else {}),
                  'previous_shots':previous.get('shots',[]),'research_summary':read_project_output(plan,'research.summary')},
         prompt_cache=PromptSectionCache(),validate=validate)
     validate(reply)
-    outline=shot_view(plan,reply['shots'],require_complete=True)
     choices=[{'segment_id':r['segment_id'],'renderer':r['modality'],
               'reason':r.get('reason') or '依据实测音轨和正文引用','object_continuity':r.get('object_continuity','')} for r in outline]
     master={**reply,'script_outline':outline,'media_choices':choices,

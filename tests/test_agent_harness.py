@@ -390,7 +390,7 @@ def test_real_transport_requests_are_ledgered_and_have_noncredential_evidence(wo
             'tool_calls': [{'id': reply['id'], 'type': 'function', 'function': {'name': reply['name'],
                 'arguments': json.dumps(reply['args'])}}]}}], 'usage': {'prompt_tokens': 10, 'completion_tokens': 4}})
 
-    monkeypatch.setattr('manimind.llm_client.request.urlopen', send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http', send)
     text, meta = run(worker)
     assert text == 'good' and len(captures) == 3
     assert ledger_summary(Path(worker['plan'].runtime_layout.project_context_dir))['sends'] == 3

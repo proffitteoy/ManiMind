@@ -193,6 +193,40 @@ def test_context_and_task_logs_are_persisted(tmp_path) -> None:
     assert f'"event": "{EventType.STAGE_CHANGED.value}"' in project_events
 
 
+def test_same_second_task_updates_preserve_each_event_snapshot(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from manimind import runtime_store
+
+    stamp = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    monkeypatch.setattr(runtime_store, 'datetime', SimpleNamespace(now=lambda _: stamp))
+    plan = _demo_plan(tmp_path)
+    task = plan.execution_tasks[0]
+    paths = []
+    for old_status, new_status in [('pending', 'in_progress'), ('in_progress', 'completed')]:
+        task.status = TaskStatus(new_status)
+        paths.append(persist_task_update(plan, 'same-second', {
+            'success': True, 'task_id': task.id,
+            'from_status': old_status, 'to_status': new_status,
+            'reason': None, 'verification_nudge_needed': False,
+        }))
+
+    events = [json.loads(line) for line in (
+        Path(plan.runtime_layout.session_context_root) / 'same-second' / 'events.jsonl'
+    ).read_text(encoding='utf-8').splitlines()]
+    updates = [event for event in events if event.get('action') == 'task_update']
+    assert len(updates) == 2
+    assert len({event['path'] for event in updates}) == 2
+    for event, result in zip(updates, paths):
+        assert event['path'] == result['task_update']
+        snapshot = json.loads(Path(event['path']).read_text(encoding='utf-8'))
+        assert snapshot['mutation']['to_status'] == event['to_status']
+        recorded_task = next(item for item in snapshot['execution_tasks'] if item['id'] == task.id)
+        assert recorded_task['status'] == event['to_status']
+    latest = json.loads(Path(paths[-1]['task_update_latest']).read_text(encoding='utf-8'))
+    assert latest['mutation']['to_status'] == 'completed'
+
+
 def test_load_execution_task_snapshot_restores_status(tmp_path) -> None:
     plan = _demo_plan(tmp_path)
     persist_plan_snapshot(

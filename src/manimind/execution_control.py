@@ -128,6 +128,76 @@ def redact_log(text: str) -> str:
     return re.sub(r'(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+', r'\1<redacted>', text)
 
 
+def _create_windows_process_job():
+    """Return a non-inheritable job that owns this invocation's process tree."""
+    import ctypes
+    from ctypes import wintypes
+
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [('PerProcessUserTimeLimit', ctypes.c_longlong),
+            ('PerJobUserTimeLimit', ctypes.c_longlong), ('LimitFlags', wintypes.DWORD),
+            ('MinimumWorkingSetSize', ctypes.c_size_t), ('MaximumWorkingSetSize', ctypes.c_size_t),
+            ('ActiveProcessLimit', wintypes.DWORD), ('Affinity', ctypes.c_size_t),
+            ('PriorityClass', wintypes.DWORD), ('SchedulingClass', wintypes.DWORD)]
+
+    class IOCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in (
+            'ReadOperationCount', 'WriteOperationCount', 'OtherOperationCount',
+            'ReadTransferCount', 'WriteTransferCount', 'OtherTransferCount')]
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [('BasicLimitInformation', BasicLimits), ('IoInfo', IOCounters),
+            ('ProcessMemoryLimit', ctypes.c_size_t), ('JobMemoryLimit', ctypes.c_size_t),
+            ('PeakProcessMemoryUsed', ctypes.c_size_t), ('PeakJobMemoryUsed', ctypes.c_size_t)]
+
+    api = ctypes.WinDLL('kernel32', use_last_error=True)
+    for name, args, result in (
+        ('CreateJobObjectW', [ctypes.c_void_p, wintypes.LPCWSTR], wintypes.HANDLE),
+        ('SetInformationJobObject', [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD], wintypes.BOOL),
+        ('AssignProcessToJobObject', [wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL),
+        ('TerminateJobObject', [wintypes.HANDLE, wintypes.UINT], wintypes.BOOL),
+        ('QueryInformationJobObject', [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)], wintypes.BOOL),
+        ('CloseHandle', [wintypes.HANDLE], wintypes.BOOL),
+    ):
+        function = getattr(api, name)
+        function.argtypes, function.restype = args, result
+    job = api.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    limits = ExtendedLimits()
+    limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not api.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+        error = ctypes.WinError(ctypes.get_last_error())
+        api.CloseHandle(job)
+        raise error
+    return job, api
+
+
+def _terminate_windows_process_job(job, api):
+    """Wait for the owned processes to exit; termination itself is asynchronous."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Accounting(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_longlong) for name in (
+            'TotalUserTime', 'TotalKernelTime', 'ThisPeriodTotalUserTime', 'ThisPeriodTotalKernelTime')]
+        _fields_ += [(name, wintypes.DWORD) for name in (
+            'TotalPageFaultCount', 'TotalProcesses', 'ActiveProcesses', 'TotalTerminatedProcesses')]
+
+    if not api.TerminateJobObject(job, 1):
+        raise ctypes.WinError(ctypes.get_last_error())
+    deadline = time.monotonic() + 5
+    while True:
+        accounting = Accounting()
+        if not api.QueryInformationJobObject(job, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if accounting.ActiveProcesses == 0:
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError('owned_process_job_exit_timeout')
+        time.sleep(.01)
+
+
 def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_path=None,
                        stdin_path=None, cwd=None, progress_label=None, on_output=None, progress_task=None):
     """Stream diagnostics to disk; show real progress and a 15 second heartbeat."""
@@ -137,34 +207,60 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
     from collections import deque
     if stop_path is None and current_task() is not None:
         stop_path = current_task()['root']/'stop-requested'
+    if stop_path is not None and Path(stop_path).exists():
+        raise RequestBlocked('execution_stop_requested')
     started, last = time.monotonic(), time.monotonic()
     messages, lines = queue.Queue(maxsize=2048), deque(maxlen=16000)
     flags = subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
-    handle = None
+    job, job_api, child = None, None, None
+    handle, input_handle = None, None
     if log_path:
         Path(log_path).parent.mkdir(parents=True,exist_ok=True)
         handle = Path(log_path).open('a',encoding='utf-8')
     try:
+        if os.name=='nt':
+            import ctypes
+            import psutil
+            job, job_api = _create_windows_process_job()
+            flags |= 0x4  # CREATE_SUSPENDED: assign ownership before the child can spawn.
+        if stdin_path is not None:
+            input_handle = Path(stdin_path).open('rb')
         child = subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-            text=True,encoding='utf-8',errors='replace',env=env,creationflags=flags)
+            stdin=input_handle, cwd=cwd,
+            text=True,encoding='utf-8',errors='replace',env=env,creationflags=flags,
+            start_new_session=os.name!='nt')
+        if job is not None:
+            if not job_api.AssignProcessToJobObject(job, int(child._handle)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            psutil.Process(child.pid).resume()
     except BaseException:
+        if job is not None:job_api.CloseHandle(job)
+        if child is not None:
+            child.kill()
+            child.wait()
+            child.stdout.close()
         if handle:handle.close()
         raise
-    def terminate_tree():
-        if child.poll() is not None:
-            return
-        if os.name=='nt':
-            subprocess.run(['taskkill','/PID',str(child.pid),'/T','/F'],capture_output=True,
-                           creationflags=flags,timeout=10)
-        else:
-            child.terminate()
+    finally:
+        if input_handle:input_handle.close()
+    output_closed = threading.Event()
+    def enqueue(line):
+        while not output_closed.is_set():
+            try:
+                messages.put(line, timeout=.2)
+                return
+            except queue.Full:
+                pass
     def collect():
         try:
             for line in child.stdout:
-                messages.put(line)
+                enqueue(line)
+                if output_closed.is_set():
+                    break
         finally:
-            messages.put(None)
-    threading.Thread(target=collect,daemon=True).start()
+            enqueue(None)
+    collector = threading.Thread(target=collect,daemon=True)
+    collector.start()
     peak_memory, last_memory = 0, 0
     try:
         import psutil
@@ -175,9 +271,24 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             observed_process = psutil.Process(child.pid)
         except psutil.Error:
             observed_process = None
+    def terminate_tree():
+        if job is not None:
+            _terminate_windows_process_job(job, job_api)
+        else:
+            import signal
+            # The new session belongs to this invocation, including children
+            # whose parent has exited before cancellation is observed.
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+                time.sleep(.2)
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
     try:
         finished = False
-        while not finished:
+        while not finished or child.poll() is None:
+            if stop_path is not None and Path(stop_path).exists():
+                raise RequestBlocked('execution_stop_requested')
             if observed_process is not None and time.monotonic()-last_memory >= .5:
                 last_memory = time.monotonic()
                 try:
@@ -241,21 +352,27 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
     except BaseException:
         if stop_path:
             Path(stop_path).write_text('stop',encoding='utf-8')
-            try:
-                child.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                terminate_tree()
-        else:
-            terminate_tree()
+        terminate_tree()
         try:
             child.wait(timeout=5)
         except subprocess.TimeoutExpired:
             child.kill(); child.wait()
         raise
     finally:
-        child.stdout.close()
-        if handle:
-            handle.close()
+        output_closed.set()
+        try:
+            if job is not None:
+                try:
+                    _terminate_windows_process_job(job, job_api)
+                finally:
+                    job_api.CloseHandle(job)
+            else:
+                terminate_tree()
+        finally:
+            collector.join(timeout=1)
+            child.stdout.close()
+            if handle:
+                handle.close()
 
 
 class RequestBlocked(RuntimeError):

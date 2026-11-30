@@ -198,10 +198,17 @@ def test_presence_of_bridge_fields_cannot_mask_broken_state_handoff():
     assert any(i['reason']=='broken_handoff' for i in validate_script(draft['segments'],draft['narrative_contract']))
 
 
-def test_screen_budget_counts_simultaneous_text_and_rejects_paragraph_dump():
+@pytest.mark.parametrize('labels', [['标签'] * 5, ['很长的解释' * 20], ['文字' * 12] * 3])
+def test_screen_text_density_does_not_veto_script(labels):
     draft=candidate()
-    draft['segments'][0]['visual_beats'][0]['on_screen_text']=['很长的解释'*20]
-    assert any(i['reason']=='screen_text_over_budget' for i in validate_script(draft['segments'],draft['narrative_contract']))
+    draft['segments'][0]['visual_beats'][0]['on_screen_text']=labels
+    assert validate_script(draft['segments'],draft['narrative_contract']) == []
+
+
+def test_screen_text_still_requires_a_string_list():
+    draft=candidate()
+    draft['segments'][0]['visual_beats'][0]['on_screen_text']=[None]
+    assert any(i['reason']=='invalid_screen_text' for i in validate_script(draft['segments'],draft['narrative_contract']))
 
 
 def test_full_script_audit_rejects_hallucinated_transition_quotes():

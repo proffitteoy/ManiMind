@@ -223,7 +223,7 @@ def persist_task_update(
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     task_id = mutation["task_id"]
-    update_name = f"{timestamp}-{task_id}.json"
+    update_name = f"{timestamp}-{task_id}-{uuid4().hex}.json"
 
     update_payload = {
         "project_id": plan.project_id,

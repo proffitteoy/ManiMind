@@ -38,7 +38,7 @@ def test_one_html_shot_rework_preserves_sibling_bytes_and_waveform(tmp_path,monk
             writes.append(payload)
         return Response({'choices':[{'message':reply}],
             'usage':{'prompt_tokens':10,'completion_tokens':4}})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',generate)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',generate)
     adapter=HtmlWorkerAdapter();task=_task('render.seg-1.html','html_worker')
     original=adapter.render(plan=plan,segment=plan.segments[0],task=task,session_id='initial',shared_context=context)
     assert [payload['swiss_shot']['shot_id'] for payload in writes]==['seg-1-1','seg-1-2']

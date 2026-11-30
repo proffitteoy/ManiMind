@@ -20,6 +20,8 @@ export function ReviewActions({apiBaseUrl, projectId, sessionId}: {
   const needsReview=conflict || changed;
   const [busy,setBusy]=useState(false);
   const submitting=useRef(false);
+  const [cancelBusy,setCancelBusy]=useState(false);
+  const cancelling=useRef(false);
   const fetchSequence=useRef(0);
   const [message,setMessage]=useState('');
   const [reason,setReason]=useState('');
@@ -61,7 +63,8 @@ export function ReviewActions({apiBaseUrl, projectId, sessionId}: {
 
   async function submit(action:string) {
     if (!production || needsReview || submitting.current) return;
-    submitting.current=true;fetchSequence.current++;
+    submitting.current=true;
+    const sequence=++fetchSequence.current;
     setBusy(true);setMessage('');
     try {
       let payload:Record<string,unknown>={};
@@ -81,6 +84,7 @@ export function ReviewActions({apiBaseUrl, projectId, sessionId}: {
       const body=await fetchLiveJson<Production>(`${base}/commands`,{method:'POST',headers:{'content-type':'application/json'},
         body:JSON.stringify({action,checkpoint_id:production.checkpoint_id,
           target_version:production.target_version,session_id:sessionId,payload})});
+      if (sequence!==fetchSequence.current) return;
       setProduction(body);setDraft(null);setRouteDraft(null);setConflict(false);setMessage('操作已保存');
       if (action==='return') {setReason('');setShot('');}
       if (action==='update_timing') setTiming('');
@@ -88,12 +92,27 @@ export function ReviewActions({apiBaseUrl, projectId, sessionId}: {
         setEvidence('');setProviderResponse('');setAcceptDuplicateCost(false);setInvoiceCost('');
       }
     } catch(error) {
+      if (sequence!==fetchSequence.current) return;
       setMessage(error instanceof Error?error.message:String(error));
       if (error instanceof ApiError && error.status===409) {
         setDraft(production);setConflict(true);setFreshAfterConflict(false);
         await refresh(true).catch(()=>setMessage('版本冲突，最新状态读取失败；请刷新状态后核对。'));
       }
     } finally {submitting.current=false;setBusy(false);}
+  }
+  async function cancel() {
+    if (!latest || cancelling.current) return;
+    cancelling.current=true;setCancelBusy(true);
+    const sequence=++fetchSequence.current;
+    try {
+      const body=await fetchLiveJson<Production>(`${base}/commands`,{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({action:'cancel',checkpoint_id:latest.checkpoint_id,
+          target_version:latest.target_version,session_id:sessionId,payload:{}})});
+      if (sequence===fetchSequence.current) {setProduction(body);setMessage('已请求取消执行');}
+    } catch(error) {
+      setMessage(error instanceof Error?error.message:String(error));
+      await refresh(true).catch(()=>{});
+    } finally {cancelling.current=false;setCancelBusy(false);}
   }
   return <section className='rounded-2xl border bg-white p-5 space-y-4'>
     <h2 className='text-lg font-semibold'>制作进度</h2>
@@ -219,7 +238,7 @@ export function ReviewActions({apiBaseUrl, projectId, sessionId}: {
       </div>}
     </div>}
     <div className='flex gap-3 flex-wrap'>
-      {production?.available_actions.map(action=><button key={action} type='button'
+      {production?.available_actions.filter(action=>action!=='cancel').map(action=><button key={action} type='button'
         disabled={busy || needsReview || (action==='approve' && production.checkpoint==='narrative' && (!routeDraft
             || !routeDraft.central_question.trim() || !routeDraft.throughline.trim() || !routeDraft.ending_answer.trim()
             || !routeDraft.narrative_arc.length || routeDraft.narrative_arc.some(beat=>!beat.trim())))
@@ -233,6 +252,10 @@ export function ReviewActions({apiBaseUrl, projectId, sessionId}: {
       </button>)}
     </div>
     </fieldset>
+    {(busy || latest?.available_actions.includes('cancel')) && <button type='button'
+      disabled={cancelBusy || !latest} onClick={cancel} className='border rounded px-4 py-2 disabled:opacity-40'>
+      {labels.cancel}
+    </button>}
     {message && <p role='status'>{message}</p>}
   </section>;
 }

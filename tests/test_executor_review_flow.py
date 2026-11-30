@@ -342,6 +342,33 @@ def test_planner_can_skip_non_primary_worker_routes(
     assert "skipped_by_plan" in events_text
 
 
+@pytest.mark.parametrize('decision', ['approve', 'return'])
+@pytest.mark.parametrize('reason', ['human feedback', None])
+def test_public_review_decision_always_uses_production_graph(monkeypatch, decision, reason):
+    from manimind.review_workflow import apply_human_review_decision as public_decision
+
+    plan = object()
+    result = object()
+    calls = []
+
+    def decide(current_plan, session_id, **kwargs):
+        calls.append((current_plan, session_id, kwargs))
+        return result
+
+    monkeypatch.setattr('manimind.production_control.decide', decide)
+    checks = {'whole_recording': True}
+    assert public_decision(plan, 'session-1', decision=decision, checkpoint='audio',
+        reason=reason, must_fix='fallback feedback', should_keep='preserve accepted work',
+        prompt_patch='context', target_roles=['coordinator'], segment_id='seg-1',
+        shot_id='shot-1', binding='current-binding', timing_only=True,
+        listening_checks=checks) is result
+    assert calls == [(plan, 'session-1', {
+        'decision': decision, 'checkpoint': 'audio', 'reason': reason or 'fallback feedback',
+        'segment_id': 'seg-1', 'shot_id': 'shot-1', 'binding': 'current-binding',
+        'timing_only': True, 'listening_checks': checks,
+    })]
+
+
 def test_human_review_approve_unlocks_post_produce(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -364,6 +391,20 @@ def test_human_review_approve_unlocks_post_produce(
     assert runtime.state["current_stage"] == "post_produce"
     review_report = Path(result["review_report"])
     assert review_report.exists()
+    from manimind.artifact_store import review_input_bindings
+    assert json.loads(review_report.read_text(encoding='utf-8')) == {
+        'project_id': plan.project_id, 'decision': 'approved', 'reason': 'looks good',
+        'check_result': 'pass', 'authority': 'user_decision',
+        'review_session_id': 'session-1',
+        'input_bindings': review_input_bindings(plan, 'session-1'),
+    }
+    assert result['review_task_status'] == 'completed'
+    events = [json.loads(line) for line in (
+        Path(plan.runtime_layout.session_context_root) / 'session-1' / 'events.jsonl'
+    ).read_text(encoding='utf-8').splitlines()]
+    approval = [event for event in events if event['event'] == 'review.decision']
+    assert len(approval) == 1
+    assert approval[0]['payload'] == {'decision': 'approved', 'reason': 'looks good'}
 
 
 def test_human_review_return_writes_feedback_and_injects_context(

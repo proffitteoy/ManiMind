@@ -333,7 +333,7 @@ def measured_audio_words(plan) -> list[dict]:
     return result
 
 
-def measured_markers(plan, script: dict) -> set[int]:
+def measured_markers(plan, script: dict, *, stream_records=None) -> set[int]:
     """Master samples from paragraph ranges, verified ASR and confirmed cues."""
     timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
     with wave.open(timing['complete_audio_path'], 'rb') as audio:
@@ -366,7 +366,8 @@ def measured_markers(plan, script: dict) -> set[int]:
         markers.update((word['start_sample'],word['end_sample']))
     if not (getattr(plan,'production_context',None) or {}).get('stream_candidate') and timing.get('stream_recording'):
         from .streaming_audio import ready_candidates
-        for record in ready_candidates(plan):
+        records = ready_candidates(plan) if stream_records is None else stream_records
+        for record in records:
             markers.update((record['snapshot']['start_sample'],record['snapshot']['end_sample']))
             for word in record['words']:
                 markers.update((word['start_sample'],word['end_sample']))
