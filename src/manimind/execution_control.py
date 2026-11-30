@@ -128,6 +128,50 @@ def redact_log(text: str) -> str:
     return re.sub(r'(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+', r'\1<redacted>', text)
 
 
+def _create_windows_process_job():
+    """Return a non-inheritable job that owns this invocation's process tree."""
+    import ctypes
+    from ctypes import wintypes
+
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [('PerProcessUserTimeLimit', ctypes.c_longlong),
+            ('PerJobUserTimeLimit', ctypes.c_longlong), ('LimitFlags', wintypes.DWORD),
+            ('MinimumWorkingSetSize', ctypes.c_size_t), ('MaximumWorkingSetSize', ctypes.c_size_t),
+            ('ActiveProcessLimit', wintypes.DWORD), ('Affinity', ctypes.c_size_t),
+            ('PriorityClass', wintypes.DWORD), ('SchedulingClass', wintypes.DWORD)]
+
+    class IOCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in (
+            'ReadOperationCount', 'WriteOperationCount', 'OtherOperationCount',
+            'ReadTransferCount', 'WriteTransferCount', 'OtherTransferCount')]
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [('BasicLimitInformation', BasicLimits), ('IoInfo', IOCounters),
+            ('ProcessMemoryLimit', ctypes.c_size_t), ('JobMemoryLimit', ctypes.c_size_t),
+            ('PeakProcessMemoryUsed', ctypes.c_size_t), ('PeakJobMemoryUsed', ctypes.c_size_t)]
+
+    api = ctypes.WinDLL('kernel32', use_last_error=True)
+    for name, args, result in (
+        ('CreateJobObjectW', [ctypes.c_void_p, wintypes.LPCWSTR], wintypes.HANDLE),
+        ('SetInformationJobObject', [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD], wintypes.BOOL),
+        ('AssignProcessToJobObject', [wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL),
+        ('TerminateJobObject', [wintypes.HANDLE, wintypes.UINT], wintypes.BOOL),
+        ('CloseHandle', [wintypes.HANDLE], wintypes.BOOL),
+    ):
+        function = getattr(api, name)
+        function.argtypes, function.restype = args, result
+    job = api.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    limits = ExtendedLimits()
+    limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not api.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+        error = ctypes.WinError(ctypes.get_last_error())
+        api.CloseHandle(job)
+        raise error
+    return job, api
+
+
 def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_path=None,
                        stdin_path=None, cwd=None, progress_label=None, on_output=None, progress_task=None):
     """Stream diagnostics to disk; show real progress and a 15 second heartbeat."""
@@ -142,18 +186,33 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
     started, last = time.monotonic(), time.monotonic()
     messages, lines = queue.Queue(maxsize=2048), deque(maxlen=16000)
     flags = subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
+    job, job_api, child = None, None, None
     handle, input_handle = None, None
     if log_path:
         Path(log_path).parent.mkdir(parents=True,exist_ok=True)
         handle = Path(log_path).open('a',encoding='utf-8')
     try:
+        if os.name=='nt':
+            import ctypes
+            import psutil
+            job, job_api = _create_windows_process_job()
+            flags |= 0x4  # CREATE_SUSPENDED: assign ownership before the child can spawn.
         if stdin_path is not None:
             input_handle = Path(stdin_path).open('rb')
         child = subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
             stdin=input_handle, cwd=cwd,
             text=True,encoding='utf-8',errors='replace',env=env,creationflags=flags,
             start_new_session=os.name!='nt')
+        if job is not None:
+            if not job_api.AssignProcessToJobObject(job, int(child._handle)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            psutil.Process(child.pid).resume()
     except BaseException:
+        if job is not None:job_api.CloseHandle(job)
+        if child is not None:
+            child.kill()
+            child.wait()
+            child.stdout.close()
         if handle:handle.close()
         raise
     finally:
@@ -188,10 +247,9 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             return []
     def terminate_tree():
         observe_tree()
-        if os.name=='nt':
-            if child.poll() is None:
-                subprocess.run(['taskkill','/PID',str(child.pid),'/T','/F'],capture_output=True,
-                               creationflags=flags,timeout=10)
+        if job is not None:
+            if not job_api.TerminateJobObject(job, 1):
+                raise ctypes.WinError(ctypes.get_last_error())
         else:
             import signal
             # The new session belongs to this invocation, including children
@@ -285,6 +343,10 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             child.kill(); child.wait()
         raise
     finally:
+        if job is not None:
+            job_api.CloseHandle(job)
+        else:
+            terminate_tree()
         child.stdout.close()
         if handle:
             handle.close()
