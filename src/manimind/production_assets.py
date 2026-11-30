@@ -120,12 +120,9 @@ def shot_view(plan, shots, *, require_complete=False):
             if not isinstance(beat.get('action'),str) or not beat['action'].strip():
                 raise ValueError('shot_visual_action_required')
             beat.setdefault('on_screen_text',[])
-            from .production_quality import text_units,MAX_SCREEN_UNITS,MAX_LABEL_UNITS
             labels=beat['on_screen_text']
-            if (not isinstance(labels,list) or any(not isinstance(s,str) for s in labels)
-                    or len(labels)>4 or sum(map(text_units,labels))>MAX_SCREEN_UNITS
-                    or any(text_units(s)>MAX_LABEL_UNITS for s in labels)):
-                raise ValueError('shot_screen_text_budget_invalid')
+            if not isinstance(labels,list) or any(not isinstance(s,str) for s in labels):
+                raise ValueError('shot_screen_text_invalid')
             if len(beats)==1:
                 if beat.get('start_fraction',0)!=0 or beat.get('end_fraction',1)!=1:
                     raise ValueError('single_beat_must_cover_measured_shot')
