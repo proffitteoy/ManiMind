@@ -18,7 +18,7 @@ from .models import PipelineStage, ProjectPlan
 from .ownership import ensure_role_can_write_key
 
 
-def write_json(path: Path, payload: dict[str, Any]) -> None:
+def write_json(path: Path, payload: Any) -> None:
     """Replace a JSON document only after its complete bytes are flushed."""
     path.parent.mkdir(parents=True, exist_ok=True)
     content = json.dumps(payload, ensure_ascii=False, indent=2)
