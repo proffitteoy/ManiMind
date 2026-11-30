@@ -227,7 +227,15 @@ def run_dispatch_stage(
             stop_path=Path(plan.runtime_layout.project_context_dir)/'stop-requested')
         shared_context['render_scheduler'] = scheduler
         dispatch_workers = min(len(runnable_entries), scheduler.agent_workers)
+        error_by_task_id = {}
+        action = (plan.production_context or {}).get('action','batch')
+        order = {segment.id:index+1 for index,segment in enumerate(plan.segments)}
         for entry in runnable_entries:
+            segment=entry['segment']
+            entry['progress_context']={'part':action,'shot_id':segment.id,'shot_title':segment.title,
+                'shot_index':order[segment.id],'shot_total':len(plan.segments),'worker':entry['worker_role'],
+                'task_id':entry['task'].id}
+            progress_event('task',entry['task'].id,'等待镜头制作',state='queued',**entry['progress_context'])
             persist_agent_message(plan=plan,session_id=session_id,event_type=EventType.WORKER_PROGRESS,
                 role_id=entry['worker_role'],stage=PipelineStage.DISPATCH,task_id=entry['task'].id,
                 payload={'progress_label':'已排队；生成与本地渲染分别准入'})
@@ -240,8 +248,10 @@ def run_dispatch_stage(
             task, worker_role = entry['task'], entry['worker_role']
             if stop_dispatch.is_set():
                 failure_by_task_id[task.id] = 'dispatch_stopped_after_blocked_request'
+                progress_event('task',task.id,'暂停派发',state='paused',
+                    detail='前序请求已阻断；当前分镜尚未执行',**entry['progress_context'])
                 return
-            progress_event('task', task.id, '镜头生成与工具检查', state='started', detail=entry['segment'].title)
+            progress_event('task', task.id, '镜头生成与工具检查', state='started',**entry['progress_context'])
             try:
                 success_by_task_id[task.id] = render_with_worker(
                     plan=plan,
@@ -253,15 +263,18 @@ def run_dispatch_stage(
                 )
             except Exception as exc:
                 from ..execution_control import RequestBlocked
+                exc.failure_context=entry['progress_context']
+                error_by_task_id[task.id]=exc
                 if isinstance(exc, RequestBlocked):
                     progress_event('task',task.id,'镜头制作',state='failed',detail=str(exc))
                     blocking_error = blocking_error or exc
                     stop_dispatch.set()
                 reason = str(exc) if isinstance(exc,WorkerExecutionError) else f'unexpected_render_error:{type(exc).__name__}:{exc}'
                 failure_by_task_id[task.id] = reason
-                progress_event('task',task.id,'镜头制作',state='failed',detail=reason[:240])
+                progress_event('task',task.id,'镜头制作失败',state='failed',detail=reason[:600],
+                    **entry['progress_context'])
             else:
-                progress_event('task',task.id,'镜头制作',state='completed')
+                progress_event('task',task.id,'镜头已提交',state='completed',job_done=True,**entry['progress_context'])
         # Long independent render paths start early; returned evidence remains
         # in the original storyboard order, including partial repair targets.
         ordered = sorted(runnable_entries, key=lambda row: row['segment'].estimated_seconds, reverse=True)
@@ -357,7 +370,7 @@ def run_dispatch_stage(
     if runnable_entries and blocking_error is not None:
         raise blocking_error
     for task_id, reason in failure_by_task_id.items():
-        raise RuntimeError(f"render_failed:{task_id}:{reason}")
+        raise RuntimeError(f"render_failed:{task_id}:{reason}") from error_by_task_id.get(task_id)
     return {
         "render_evidence": render_evidence,
         "rendered_tasks": [task.id for task in render_tasks],

@@ -146,6 +146,23 @@ def test_render_failure_feedback_is_seen_then_source_is_patched(worker, monkeypa
     assert diagnostic['issues'][0] == {'metric': 'paper_fraction', 'actual': .149, 'threshold': .30}
 
 
+def test_exhausted_render_keeps_measurements_and_report_for_the_console(worker,monkeypatch):
+    from manimind.failure import failure_summary
+    def reject(text):
+        error=ValueError('visual_quality_failed:measured_frame')
+        error.quality_diagnostic={'stage':'visual_quality','report_path':'F:/diagnostic/current.json',
+            'issues':[{'time_seconds':1.25,'metrics':[{'metric':'text_units','actual':104,'threshold':70,'comparison':'<='}]}]}
+        raise error
+    install(monkeypatch,[call('write_source',{'content':'bad'},'write'),
+                         call('render_candidate',{'source_sha256':sha('bad')},'render')])
+    with pytest.raises(harness.CandidateRejected,match='agent_content_repair_limit') as caught:
+        run(worker,validate=reject,limit=0)
+    summary=failure_summary(caught.value)
+    assert summary['category']=='html_render_failed'
+    assert summary['checks'][0]['metrics'][0]['actual']==104
+    assert 'F:/diagnostic/current.json' in summary['reports']
+
+
 def test_stale_source_sha_returns_error_without_running_source_check(worker, monkeypatch):
     checked = []
     model = install(monkeypatch, [call('write_source', {'content': 'good'}, 'write'),

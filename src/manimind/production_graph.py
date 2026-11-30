@@ -58,6 +58,8 @@ def execute_stage(plan, state):
                 prompt_cache=PromptSectionCache(),call_role=role_executor.call_json_role)
         state['rebuild_facts'] = False
         state['facts_binding'] = control.checkpoint_binding(plan,'facts')
+        from .execution_control import progress_event, PART_LABELS
+        progress_event('phase','phase',PART_LABELS['facts'],state='completed',action='facts')
         action = 'narrative' if plan.source_bundle.creative_brief else 'script'
         state['action'] = action
         plan.production_context.update(state)
@@ -191,12 +193,13 @@ def graph_for(plan, *, readonly=False, errors=None):
             execute_stage(plan, state)
             if not (action=='final' and state.get('action')=='repair'):
                 completed_action = state.get('checkpoint') if state.get('status')=='waiting_for_human' else action
-                progress_event('phase','phase',PART_LABELS.get(completed_action,PART_LABELS[action]),state='completed',action=action)
+                progress_event('phase','phase',PART_LABELS.get(completed_action,PART_LABELS[action]),state='completed',action=completed_action)
             if state['status']=='complete':
                 from .production_assets import capture_versions
                 capture_versions(plan,state)
         except Exception as exc:
-            progress_event('phase','phase',PART_LABELS[action],state='failed',action=action,detail=type(exc).__name__)
+            failed_action=state.get('action',action)
+            progress_event('phase','phase',PART_LABELS[failed_action],state='failed',action=failed_action,detail=str(exc)[:600])
             # interrupt() is confined to the separate human node, never caught here.
             if errors is not None:errors.append(exc)
             control._record_failure(plan, state, exc)

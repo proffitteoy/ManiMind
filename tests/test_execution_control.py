@@ -1235,3 +1235,7 @@ def test_unknown_results_keep_distinct_request_and_tool_recovery_guidance(reason
     assert result['category'] == FailureCategory.REQUEST_UNKNOWN.value
     assert result['retry_mode'] == retry_mode
     assert '未确认' in result['message']
+    if retry_mode == 'inspect_tool_result':
+        assert '原工具回执' in result['next_step']
+    else:
+        assert '供应商记录' in result['next_step']
