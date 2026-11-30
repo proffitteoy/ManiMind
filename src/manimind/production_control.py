@@ -1010,8 +1010,8 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
             state['targets'] = targets
             state['action'] = 'batch' if targets else 'captions'
         if checkpoint == 'final':
-            from .review_workflow import apply_human_review_decision
-            apply_human_review_decision(plan,state.get('session_id',session_id),decision='approve',reason=reason,_checkpoint_internal=True)
+            from .review_workflow import _record_final_approval
+            _record_final_approval(plan,state.get('session_id',session_id),reason=reason)
             state.update(status='ready',action='delivery')
     elif decision == 'return':
         if not reason.strip():
