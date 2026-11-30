@@ -230,6 +230,11 @@ def test_reported_legacy_json_failure_can_reuse_finished_scans_only_with_matchin
     _write_json(failure,record)
     _write_json(state_path(plan),{'error_ref':str(failure)})
     next(t for t in plan.execution_tasks if t.id=='explore.references').status=TaskStatus.COMPLETED
+    assert _source_findings_cache(plan,chunks)[2] is None
+    import hashlib
+    skill = Path(__file__).resolve().parents[1]/'resources/skills/paper-research/SKILL.md'
+    record['work']['bindings'][str(skill)] = hashlib.sha256(skill.read_bytes()).hexdigest()
+    _write_json(failure,record)
     assert _source_findings_cache(plan,chunks)[2]==rows
     key=next(k for k in record['work']['bindings'] if k.endswith('explorer.md'))
     record['work']['bindings'][key]='changed'
