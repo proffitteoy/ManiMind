@@ -8,15 +8,32 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 
 from .production_quality import MAX_SCREEN_UNITS, PRODUCTION_VERSION, text_units
 
 
-def inspect_frame_palette(frame: Path, ffmpeg: str, profile: dict) -> dict:
+def _quality_environment_key() -> str:
+    """Bind all QA inputs, including callers which reuse whole worker results."""
+    from .execution_control import digest
+    repo = Path(__file__).resolve().parents[2]
+    configured = os.environ.get('MANIMIND_FRAME_OCR_COMMAND')
+    command = json.loads(configured) if configured else [str(repo/'scripts/frame-ocr.ps1')]
+    if not isinstance(command,list) or not command or any(not isinstance(s,str) for s in command):
+        raise ValueError('frame_ocr_command_requires_json_argv')
+    paths = [Path(__file__), repo/'src/manimind/production_quality.py', repo/'configs/visual-style.json']
+    paths += [Path(value) for value in command if '{' not in value and Path(value).is_file()]
+    tools = [shutil.which(command[0]), os.environ.get('MANIMIND_FFMPEG_PATH') or shutil.which('ffmpeg')]
+    return digest({'files':{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
+        'command':command, 'screen_unit_limit':MAX_SCREEN_UNITS, 'production_version':PRODUCTION_VERSION,
+        'tools':{str(p):[Path(p).stat().st_size,Path(p).stat().st_mtime_ns] for p in tools if p and Path(p).is_file()}})
+
+
+def inspect_frame_palette(frame: Path, ffmpeg: str, profile: dict, *, pixels_rgb: bytes | None = None) -> dict:
     """Measure palette adherence, not composition or perceived beauty."""
     import numpy as np
 
-    raw = subprocess.run([ffmpeg, '-v', 'error', '-i', str(frame), '-vf', 'scale=160:90',
+    raw = pixels_rgb if pixels_rgb is not None else subprocess.run([ffmpeg, '-v', 'error', '-i', str(frame), '-vf', 'scale=160:90',
                           '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
                          capture_output=True, check=True, timeout=20).stdout
     pixels = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3).astype(np.int16)
@@ -37,6 +54,7 @@ def inspect_frame_palette(frame: Path, ffmpeg: str, profile: dict) -> dict:
 
 
 def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
+    started = time.perf_counter()
     ffmpeg = os.environ.get('MANIMIND_FFMPEG_PATH') or shutil.which('ffmpeg')
     probe = str(Path(ffmpeg).with_name('ffprobe.exe' if os.name=='nt' else 'ffprobe')) if ffmpeg else None
     if not ffmpeg or not probe:
@@ -58,14 +76,49 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
     # 按实际帧格取样，避免低帧率片尾时刻在最后一帧之后，ffmpeg成功却没产PNG。
     last_index=int(stream.get('nb_frames') or math.ceil(duration*fps))-1
     times=sorted({min(last_index,math.floor(t*fps+1e-6))/fps for t in times})
-    for index,time in enumerate(times):
+    indices = sorted({max(0, min(last_index, round(t*fps))) for t in times})
+    times = [index/fps for index in indices]
+    from .execution_control import digest
+    repo = Path(__file__).resolve().parents[2]
+    profile = json.loads((repo/'configs/visual-style.json').read_text(encoding='utf-8'))
+    video_sha = hashlib.sha256(video.read_bytes()).hexdigest()
+    qa_key = digest({'video_sha256': video_sha, 'frame_indices': indices,
+        'environment': _quality_environment_key()})
+    folder = folder/qa_key
+    folder.mkdir(exist_ok=True)
+    report_path = folder/'report.json'
+    if report_path.is_file():
+        cached = json.loads(report_path.read_text(encoding='utf-8'))
+        if cached.get('qa_key') == qa_key and cached.get('evidence_bindings') and all(
+                Path(name).is_file() and hashlib.sha256(Path(name).read_bytes()).hexdigest() == sha
+                for name, sha in cached['evidence_bindings'].items()):
+            _require_quality(cached)
+            return {**cached, 'reused': True}
+    palette_path = folder/'palette.rgb'
+    for index in range(len(indices)):
+        (folder/f'frame-{index:04d}.png').unlink(missing_ok=True)
+    palette_path.unlink(missing_ok=True)
+    selected = '+'.join(f'eq(n\\,{index})' for index in indices)
+    # Convert at full resolution before splitting: the old palette path scaled
+    # RGB PNGs, so scaling YUV first would subtly change the measured colors.
+    graph = f'[0:v]select={selected},format=rgb24,split=2[full][small];[small]scale=160:90[palette]'
+    decoded_at = time.perf_counter()
+    subprocess.run([ffmpeg, '-y', '-v', 'error', '-threads', '1', '-i', str(video),
+        '-filter_complex_threads', '1', '-filter_complex', graph,
+        '-map', '[full]', '-fps_mode', 'passthrough', '-threads', '1', '-start_number', '0',
+        str(folder/'frame-%04d.png'), '-map', '[palette]', '-fps_mode', 'passthrough',
+        '-threads', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', str(palette_path)],
+        capture_output=True, check=True, timeout=max(60, math.ceil(duration)*3))
+    decode_seconds = time.perf_counter()-decoded_at
+    raw_palette = palette_path.read_bytes()
+    frame_bytes = 160*90*3
+    if len(raw_palette) != len(indices)*frame_bytes:
+        raise RuntimeError('visual_quality_palette_coverage_missing')
+    for index,sample_time in enumerate(times):
         path=(folder/f'frame-{index:04d}.png').resolve()
-        path.unlink(missing_ok=True)
-        subprocess.run([ffmpeg,'-y','-ss',str(max(0,time-.0001)),'-i',str(video),'-frames:v','1',str(path),'-loglevel','error'],
-                       capture_output=True,check=True,timeout=30)
         if not path.is_file():
-            raise RuntimeError(f'visual_quality_frame_missing:{time}:{path}')
-        frames.append({'path':str(path),'time_seconds':time})
+            raise RuntimeError(f'visual_quality_frame_missing:{sample_time}:{path}')
+        frames.append({'path':str(path),'time_seconds':sample_time})
     request=folder/'ocr-input.json'
     result=folder/'ocr-output.json'
     result.unlink(missing_ok=True)
@@ -88,13 +141,13 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
     samples=json.loads(result.read_text(encoding='utf-8-sig'))
     if not isinstance(samples,list) or len(samples)!=len(frames):
         raise RuntimeError('visual_quality_ocr_coverage_missing')
-    profile = json.loads((Path(__file__).resolve().parents[2]/'configs/visual-style.json').read_text(encoding='utf-8'))
     issues=[]
-    for sample,frame in zip(samples,frames):
+    for index,(sample,frame) in enumerate(zip(samples,frames)):
         if Path(sample['path']).resolve()!=Path(frame['path']).resolve():
             raise RuntimeError('visual_quality_ocr_frame_mismatch')
         sample['frame_sha256']=hashlib.sha256(Path(sample['path']).read_bytes()).hexdigest()
-        sample['palette'] = inspect_frame_palette(Path(sample['path']), ffmpeg, profile)
+        sample['palette'] = inspect_frame_palette(Path(sample['path']), ffmpeg, profile,
+            pixels_rgb=raw_palette[index*frame_bytes:(index+1)*frame_bytes])
         evidence={'time_seconds':sample['time_seconds'],'frame_path':sample['path'],
                   'frame_sha256':sample['frame_sha256']}
         if sample['palette']['status'] != 'pass':
@@ -126,22 +179,35 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
                                        'threshold':3,'comparison':'<=','minimum_height_pixels':14}]})
     report={'version':PRODUCTION_VERSION,'status':'block' if issues else 'pass','issues':issues,'samples':samples,
             'fps':fps,'duration_seconds':duration,
-            'video_sha256':hashlib.sha256(video.read_bytes()).hexdigest(), 'style_profile':profile['id'],
+            'video_sha256':video_sha, 'video_path':str(video.resolve()), 'style_profile':profile['id'], 'qa_key':qa_key,
+            'sample_frame_indices':indices, 'reused':False,
+            'timing':{'decode_seconds':decode_seconds,'total_seconds':time.perf_counter()-started},
+            'ffmpeg_processes':1,
+            'evidence_bindings':{str(path.resolve()):hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in [*[Path(frame['path']) for frame in frames], request, result, palette_path]},
             'method':'actual video frames, approximately 1 second cadence, local OCR',
             'limitations':'OCR can miss glyphs and sampling misses short events; no claim of visual style or human perception approval.'}
-    path=video.with_suffix('.visual-quality.json')
+    path=report_path
     report['report_path']=str(path.resolve())
     path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+    # Keep the discoverable view; bound evidence uses the versioned report.
+    video.with_suffix('.visual-quality.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+    _require_quality(report)
+    return report
+
+
+def _require_quality(report):
+    issues = report['issues']
     if issues:
         # The structured diagnostic retains frames and OCR. Keep exception
         # messages short so wrapper exceptions do not recursively embed JSON.
         summary='; '.join(f"{item['reason']}@{item['time_seconds']:.3f}s: "+', '.join(
             f"{metric['metric']}={metric['actual']}, expected{metric['comparison']}{metric['threshold']}"
             for metric in item['metrics']) for item in issues[:3])
+        path = Path(report['report_path'])
         error=RuntimeError(f'visual_quality_failed:{path}:{len(issues)} issues:{summary}')
-        error.quality_diagnostic={'stage':'visual_quality','status':'block',
-            'video_path':str(video.resolve()),'video_sha256':report['video_sha256'],
+        error.quality_diagnostic={'stage':'visual_quality','status':'block','video_path':report['video_path'],
+            'video_sha256':report['video_sha256'],
             'report_path':str(path.resolve()),'report_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
             'issue_count':len(issues),'issues':issues[:5]}
         raise error
-    return report

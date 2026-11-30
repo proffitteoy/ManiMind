@@ -571,8 +571,13 @@ def _video_quality_fixture(tmp_path,monkeypatch,pixels,lines=None):
         if '-show_entries' in command:
             return SimpleNamespace(stdout=json.dumps({'format':{'duration':'1.0'},
                 'streams':[{'codec_type':'video','r_frame_rate':'2/1','nb_frames':'2'}]}))
-        if '-pix_fmt' in command:
-            return SimpleNamespace(stdout=pixels)
+        if '-filter_complex' in command:
+            pattern = command[command.index('-start_number')+2]
+            selected = command[command.index('-filter_complex')+1].count('eq(n')
+            for index in range(selected):
+                Path(pattern.replace('%04d',f'{index:04d}')).write_bytes(b'offline actual frame fixture')
+            Path(command[-1]).write_bytes(pixels*selected)
+            return SimpleNamespace(returncode=0)
         if command[0]=='fixture-ocr':
             frames=json.loads(Path(command[1]).read_text(encoding='utf-8'))
             Path(command[2]).write_text(json.dumps([{**frame,'lines':lines or []} for frame in frames]),encoding='utf-8')
@@ -660,3 +665,25 @@ def test_quality_diagnostics_survive_wrapped_errors_with_nested_redaction(tmp_pa
     assert saved['issues'][0]['frame_path']=='<redacted>'
     assert saved['issues'][0]['detail']['provider_message']=='Bearer <redacted>'
     assert secret not in json.dumps(feedback)
+
+
+def test_batch_qa_uses_one_decode_and_reuses_only_bound_evidence(tmp_path, monkeypatch):
+    from manimind.visual_quality import inspect_video
+    profile=json.loads((Path(__file__).resolve().parents[1]/'configs/visual-style.json').read_text(encoding='utf-8'))
+    video=_video_quality_fixture(tmp_path,monkeypatch,bytes.fromhex(profile['colors']['paper'].lstrip('#'))*14400)
+    import manimind.visual_quality as quality
+    fixture_run = quality.subprocess.run
+    commands = []
+    def recorded(command, **kwargs):
+        commands.append(command)
+        return fixture_run(command, **kwargs)
+    monkeypatch.setattr(quality.subprocess, 'run', recorded)
+    first = inspect_video(video)
+    assert first['sample_frame_indices'] == [0,1]
+    assert sum('-filter_complex' in cmd for cmd in commands) == 1
+    assert len(commands) == 3  # ffprobe, one FFmpeg, one batch OCR
+    second = inspect_video(video)
+    assert second['reused'] and second['qa_key'] == first['qa_key'] and len(commands) == 4
+    Path(first['samples'][0]['path']).write_bytes(b'tampered evidence')
+    third = inspect_video(video)
+    assert not third['reused'] and sum('-filter_complex' in cmd for cmd in commands) == 2
