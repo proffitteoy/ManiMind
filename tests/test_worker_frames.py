@@ -70,7 +70,7 @@ def install_wire(monkeypatch, wire, calls, *, before_reply=None):
             {'id': f'call-{index}-{part}', 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(args)}}
             for part, (name, args) in enumerate(batch)]}}]})
 
-    monkeypatch.setattr('manimind.llm_client.request.urlopen', send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http', send)
     return captured
 
 

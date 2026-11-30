@@ -38,7 +38,7 @@ def test_messages_and_tools_round_trip_through_real_ledger(plan,monkeypatch,wire
     def send(req,timeout):
         captured.append(json.loads(req.data))
         return Response(first if len(captured)==1 else second)
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     history=[SystemMessage(content='rules'),HumanMessage(content='task')]
     with tracing_context(enabled=False),scope(plan):
         bound=model(wire).bind_tools([inspect_candidate])
@@ -67,7 +67,7 @@ def test_messages_and_tools_round_trip_through_real_ledger(plan,monkeypatch,wire
 
 @pytest.mark.parametrize('arguments',['{"name":"first","name":"second"}','{"value":NaN}','{"value":1e999}','[1,2]','```json\n{}\n```','broken'])
 def test_bad_tool_arguments_are_invalid_calls_with_original_ids(plan,monkeypatch,arguments):
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',lambda *a,**k:Response({'choices':[{'message':{
+    monkeypatch.setattr('manimind.llm_client._open_model_http',lambda *a,**k:Response({'choices':[{'message':{
         'content':'','tool_calls':[{'id':'bad-call','type':'function','function':{'name':'inspect_candidate','arguments':arguments}}]}}]}))
     with tracing_context(enabled=False),scope(plan):
         reply=model().bind_tools([inspect_candidate]).invoke([HumanMessage(content='task')])
@@ -77,7 +77,7 @@ def test_bad_tool_arguments_are_invalid_calls_with_original_ids(plan,monkeypatch
 
 def test_repeated_tool_ids_fail_without_inventing_replacement_ids(plan,monkeypatch):
     call={'id':'same','type':'function','function':{'name':'inspect_candidate','arguments':'{}'}}
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',lambda *a,**k:Response({'choices':[{'message':{'content':'','tool_calls':[call,call]}}]}))
+    monkeypatch.setattr('manimind.llm_client._open_model_http',lambda *a,**k:Response({'choices':[{'message':{'content':'','tool_calls':[call,call]}}]}))
     with tracing_context(enabled=False),scope(plan),pytest.raises(LLMRequestError,match='invalid_tool_call_identity') as error:
         model().bind_tools([inspect_candidate]).invoke([HumanMessage(content='task')])
     assert error.value.metadata['sends']==1
@@ -92,7 +92,7 @@ def test_only_explicit_profile_output_limits_are_sent(plan,monkeypatch,wire,limi
         captured.append(json.loads(req.data))
         return Response({'output':[{'type':'message','content':[{'type':'output_text','text':'ready'}]}]} if wire=='responses'
                         else {'choices':[{'message':{'content':'ready'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with tracing_context(enabled=False),scope(plan):
         model(wire).invoke([HumanMessage(content='task')])
     assert captured[0][limit_key]==123
@@ -103,7 +103,7 @@ def test_unknown_send_is_not_retried_and_blocks_a_later_invocation(plan,monkeypa
     def send(*args,**kwargs):
         sends.append(1)
         raise socket.timeout('fixture timeout')
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with tracing_context(enabled=False),scope(plan):
         with pytest.raises(LLMRequestError,match='timeout_error'):
             model().invoke([HumanMessage(content='task')])
@@ -118,7 +118,7 @@ def test_exact_response_reuses_original_request_across_sessions(plan,monkeypatch
     def send(*args,**kwargs):
         sends.append(1)
         return Response({'id':'same-response','choices':[{'message':{'content':'ready'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with tracing_context(enabled=False),scope(plan):
         first=model().invoke([HumanMessage(content='task')])
     with tracing_context(enabled=False),scope(plan,session='another-console'):
@@ -133,7 +133,7 @@ def test_model_does_not_serialize_authentication_or_unsupported_images(plan,monk
     assert 'secret' not in json.dumps(candidate.to_json(),default=str)
     def unexpected(*args,**kwargs):
         raise AssertionError('unsupported images reached HTTP')
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',unexpected)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',unexpected)
     with tracing_context(enabled=False),scope(plan),pytest.raises(LLMRequestError,match='does_not_support_images'):
         candidate.invoke([HumanMessage(content=[{'type':'image_url','image_url':{'url':'data:image/png;base64,AA=='}}])])
 
@@ -150,7 +150,7 @@ def test_real_create_agent_executes_controlled_tool_calls(plan,monkeypatch,wire)
                             if wire=='responses' else {'choices':[{'message':{'content':'','tool_calls':[call]}}]})
         return Response({'output':[{'type':'message','content':[{'type':'output_text','text':'candidate checked'}]}]}
                         if wire=='responses' else {'choices':[{'message':{'content':'candidate checked'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with tracing_context(enabled=False),scope(plan):
         agent=create_agent(model(wire),[inspect_candidate])
         result=agent.invoke({'messages':[HumanMessage(content='check the current candidate')]})
@@ -166,7 +166,7 @@ def test_developer_role_and_native_json_schema_are_preserved(plan,monkeypatch,wi
         captured.append(json.loads(req.data))
         return Response({'output':[{'type':'message','content':[{'type':'output_text','text':'{}'}]}]}
                         if wire=='responses' else {'choices':[{'message':{'content':'{}'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     schema={'type':'json_schema','json_schema':{'name':'result','schema':{'type':'object'},'strict':True}}
     with tracing_context(enabled=False),scope(plan):
         model(wire).bind(response_format=schema).invoke([SystemMessage(content='developer rule',additional_kwargs={'__openai_role__':'developer'})])
@@ -183,7 +183,7 @@ def test_developer_role_and_native_json_schema_are_preserved(plan,monkeypatch,wi
     ('responses',{'output':[None]}),
 ])
 def test_malformed_provider_shapes_keep_request_accounting(plan,monkeypatch,wire,response):
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',lambda *a,**k:Response(response))
+    monkeypatch.setattr('manimind.llm_client._open_model_http',lambda *a,**k:Response(response))
     with tracing_context(enabled=False),scope(plan),pytest.raises(LLMRequestError) as error:
         model(wire).invoke([HumanMessage(content='task')])
     assert error.value.metadata['sends']==1
@@ -218,7 +218,7 @@ def test_tool_images_follow_all_outputs_in_the_same_batch(plan, monkeypatch, wir
         return Response({'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'seen'}]}]}
                         if wire == 'responses' else {'choices': [{'message': {'content': 'seen'}}]})
 
-    monkeypatch.setattr('manimind.llm_client.request.urlopen', send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http', send)
     with tracing_context(enabled=False), scope(plan):
         result = create_agent(model(wire), [read_frame, read_source]).invoke({'messages': [('user', 'inspect')]})
     assert result['messages'][-1].content == 'seen'

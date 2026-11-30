@@ -650,7 +650,7 @@ def test_parse_failure_still_preserves_usage_and_request_payload_controls(plan,m
         captured.append(json.loads(req.data))
         return Response({'id':'provider-id','choices':[{'message':{'content':'not json'}}],
                          'usage':{'prompt_tokens':50,'completion_tokens':10}})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         with pytest.raises(LLMRequestError) as error:
             generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='task')
@@ -666,7 +666,7 @@ def test_research_allows_reasoning_and_complete_answer_in_one_output_budget(plan
         return Response({'choices':[{'finish_reason':'stop','message':{'content':'{"complete":true}'}}],
             'usage':{'prompt_tokens':20954,'completion_tokens':14000,
                      'completion_tokens_details':{'reasoning_tokens':10000}}})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with request_task(plan,'one',task_id='explore.references',stage='summarize',profile='research',dependencies='paper'):
         result,meta=generate_json_for_role(cfg=config(),role_id='explorer',instructions='rules',prompt='extract')
     assert result=={'complete':True}
@@ -684,7 +684,7 @@ def test_truncated_response_keeps_usage_and_explicit_resume_requests_a_new_answe
             return Response({'choices':[{'finish_reason':'stop','message':{'content':'{"complete":true}'}}]})
         return Response({'choices':[{'finish_reason':'length','message':{'content':'{"unfinished":'}}],
                          'usage':{'prompt_tokens':50,'completion_tokens':8192}})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         with pytest.raises(LLMRequestError,match='output_truncated'):
             generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='task')
@@ -717,7 +717,7 @@ def test_output_limit_is_sent_only_when_explicitly_configured(plan,monkeypatch,w
         calls.append(json.loads(req.data))
         return Response({'choices':[{'message':{'content':'{"complete":true}'}}],
             'output':[{'type':'message','content':[{'type':'output_text','text':'{"complete":true}'}]}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     cfg=config();cfg.worker.wire_api=wire_api
     with scope(plan):
         result,_=generate_json_for_role(cfg=cfg,role_id='html_worker',instructions='rules',prompt='task')
@@ -743,7 +743,7 @@ def test_failed_format_repair_can_resume_without_resetting_the_ledger(plan,monke
         calls.append(1)
         text='not json' if len(calls)<3 else '{"complete":true}'
         return Response({'choices':[{'message':{'content':text}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         with pytest.raises(LLMRequestError,match='model_output_not_json_object'):
             generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='task')
@@ -777,7 +777,7 @@ def test_actual_images_sent_and_unsupported_route_blocks_before_http(plan,monkey
     calls=[]
     def send(req,timeout):
         calls.append(json.loads(req.data));return Response({'choices':[{'message':{'content':'{}'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     cfg=config()
     with request_task(plan,'one',task_id='review.outputs',stage='review',profile='audit',dependencies='frames'):
         generate_json_for_role(cfg=cfg,role_id='reviewer',instructions='rules',prompt='inspect',
@@ -888,7 +888,7 @@ def test_transport_retry_does_not_exhaust_format_repair_or_future_manual_resume(
         if len(calls)==1:
             raise HTTPError(req.full_url,429,'rate limited',{},io.BytesIO(b'try later'))
         return Response({'choices':[{'message':{'content':'not json'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         with pytest.raises(LLMRequestError,match='model_output_not_json_object'):
             generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='first')
@@ -904,7 +904,7 @@ def test_malformed_json_repairs_once_and_reuses_both_responses_on_resume(plan,mo
         calls.append(json.loads(req.data))
         text=broken if len(calls)==1 else '{"research_summary":"事实","nested":{"value":1}}'
         return Response({'choices':[{'message':{'content':text}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     for session in ('first','resumed'):
         with scope(plan,session=session):
             result,meta=generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='initial')
@@ -923,7 +923,7 @@ def test_bad_json_stops_at_configured_correction_limit(plan,monkeypatch,rounds):
     def send(req,timeout):
         calls.append(1)
         return Response({'choices':[{'message':{'content':'{"incomplete":'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         with pytest.raises(LLMRequestError,match='model_output_not_json_object'):
             generate_json_for_role(cfg=config(),role_id='html_worker',instructions='rules',prompt='initial')
@@ -944,7 +944,7 @@ def test_each_correction_receives_the_latest_output_and_specific_error(plan,monk
         if value['version']<3:
             raise ValueError('$.replacements[%d].written does not match source span'%value['version'])
         return value
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         result,meta=generate_json_for_role(cfg=cfg,role_id='coordinator',instructions='rules',prompt='original task',validate=validate)
     assert result=={'version':3} and meta['contract_repair']['attempts']==2
@@ -967,7 +967,7 @@ def test_new_session_continues_from_the_last_failed_correction(plan,monkeypatch)
     def validate(value):
         if value['version']<3:raise ValueError('current failure '+str(value['version']))
         return value
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     args=dict(cfg=config(),role_id='coordinator',instructions='rules',prompt='task',validate=validate)
     with scope(plan):
         with pytest.raises(ValueError,match='current failure 2'):generate_json_for_role(**args)
@@ -993,7 +993,7 @@ def test_local_validation_fix_rechecks_the_latest_response_without_buying_anothe
     def validate(value):
         if not accept[0]:raise ValueError('old local locator failed')
         return value
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     args=dict(cfg=config(),role_id='lead',instructions='rules',prompt='task',validate=validate)
     with scope(plan):
         with pytest.raises(ValueError):generate_json_for_role(**args)
@@ -1011,7 +1011,7 @@ def test_unknown_correction_result_stays_blocked_after_session_resume(plan,monke
         calls.append(json.loads(req.data))
         if len(calls)>1:raise URLError('connection dropped during correction')
         return Response({'choices':[{'message':{'content':'broken output'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     args=dict(cfg=config(),role_id='coordinator',instructions='rules',prompt='task')
     with scope(plan):
         with pytest.raises(LLMRequestError):generate_json_for_role(**args)
@@ -1031,7 +1031,7 @@ def test_empty_worker_output_is_returned_as_feedback_before_tool_validation(plan
         text='' if len(calls)==1 else '<svg></svg>'
         return Response({'choices':[{'message':{'content':text}}]} if wire_api=='chat_completions' else
             {'output':[{'type':'message','content':[{'type':'output_text','text':text}]}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         result,_=generate_text_for_role(cfg=cfg,role_id='svg_worker',instructions='rules',prompt='task',
             validate=lambda text:validated.append(text) or text)
@@ -1056,7 +1056,7 @@ def test_non_content_failures_never_enter_the_model_correction_loop(plan,monkeyp
         if failure=='auth':raise HTTPError(req.full_url,401,'unauthorized',{},None)
         if failure=='stop':(root/'stop-requested').write_text('stop',encoding='utf-8')
         return Response({'choices':[{'message':{'content':'bad json'}}]})
-    monkeypatch.setattr('manimind.llm_client.request.urlopen',send)
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
     with scope(plan):
         with pytest.raises((LLMRequestError,RequestBlocked)):
             generate_json_for_role(cfg=config(),role_id='coordinator',instructions='rules',prompt='task')
@@ -1469,7 +1469,7 @@ def test_body_disconnect_keeps_received_headers_and_immutable_timing(plan, monke
                 assert saved['request_id'] == self.headers['x-request-id']
                 return b'{"partial":'
             raise ssl.SSLEOFError('fixture SSL disconnect')
-    monkeypatch.setattr('manimind.llm_client.request.urlopen', lambda *args, **kwargs:BrokenResponse({}))
+    monkeypatch.setattr('manimind.llm_client._open_model_http', lambda *args, **kwargs:BrokenResponse({}))
     with scope(plan):
         with pytest.raises(LLMRequestError) as caught:
             _post_json(url='https://channel.test/v1/chat/completions',api_key='secret',
