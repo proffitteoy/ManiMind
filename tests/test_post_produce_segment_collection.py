@@ -182,7 +182,7 @@ def test_mixed_frame_rate_clips_keep_their_combined_real_duration(tmp_path,monke
     (['shot-2'], 8, 12),
 ])
 def test_locked_shot_audio_reuses_or_crops_original_samples_without_overwrite(
-    tmp_path, targets, expected_start, expected_frames,
+    tmp_path, monkeypatch, targets, expected_start, expected_frames,
 ):
     import hashlib
     import json
@@ -207,9 +207,18 @@ def test_locked_shot_audio_reuses_or_crops_original_samples_without_overwrite(
         {'shot_id': 'shot-1', 'start_sample': 0, 'end_sample': 8},
         {'shot_id': 'shot-2', 'start_sample': 8, 'end_sample': 20},
     ]})
+    from unittest.mock import Mock
+    # This fixture isolates PCM slicing; the full text/ASR gate is covered in
+    # test_production_graph and must still be called before a preview is made.
+    check_shots = Mock()
+    monkeypatch.setattr('manimind.production_assets.shot_view', check_shots)
 
     target = tmp_path / 'preview.wav'
     result = Path(_join_locked_audio(plan, targets, target))
+    check_shots.assert_called_once_with(plan, [
+        {'shot_id': 'shot-1', 'start_sample': 0, 'end_sample': 8},
+        {'shot_id': 'shot-2', 'start_sample': 8, 'end_sample': 20},
+    ], require_complete=True)
     with wave.open(str(result), 'rb') as audio:
         assert audio.getnframes() == expected_frames
         assert audio.readframes(expected_frames) == samples[expected_start * 2:(expected_start + expected_frames) * 2]

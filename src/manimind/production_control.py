@@ -135,6 +135,9 @@ def _work_bindings(plan,action: str) -> dict:
     draft=load_control(plan).get('script_draft')
     if draft and action in {'facts','script'}:
         paths.append(Path(draft))
+    imported=load_control(plan).get('script_import')
+    if imported and action=='script':
+        paths.append(Path(imported['path']))
     paths.append(project/'execution-policy.json')
     if action!='facts':
         paths += [output_path_for_key(plan,'unused',f'{plan.project_id}.{key}')
@@ -314,6 +317,8 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
         add('plan', 'plan.storyboard', 'script', 2+2*corrections,
             recipes=['continuous-script', 'coordinator-storyboard', 'script-repair', 'humanizer-editorial'])
         add('plan', 'plan.storyboard', 'text_audit', 2+2*corrections, recipes=['script-preflight'])
+        if action=='script' and state.get('script_import'):
+            rows=[]
     elif action == 'audio':
         _read(plan, 'narration.script')
         timing_path = Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
@@ -359,7 +364,8 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
         # Every physical shot (or CE/SVG segment) has four required frames.
         # Packing can merge work, so one operation per unit is an upper bound.
         evidence = _read(plan, 'review.evidence').get('render_evidence', [])
-        scripts={s['segment_id']:s for s in _read(plan,'narration.script').get('script_outline',[])}
+        board=_read(plan,'storyboard.master')
+        scripts={s['segment_id']:s for s in (board if board.get('shots') else _read(plan,'narration.script')).get('script_outline',[])}
         counts={'audit':0,'visual_audit':0}
         for entry in evidence:
             if entry.get('metadata',{}).get('dispatch_decision')=='skipped_by_plan':continue
@@ -374,7 +380,7 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
         if (Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json').is_file():
             for row in rows:
                 if row['stage']=='summarize':reuse(row,'existing_verified_source_candidates')
-    if action=='script' and not new_revision and not state.get('rewrite_script'):
+    if action=='script' and not new_revision and not state.get('rewrite_script') and not state.get('script_import'):
         from .production_quality import require_preproduction
         try:
             require_preproduction(_read(plan,'narration.script'),plan)
@@ -544,18 +550,20 @@ def status(plan) -> dict:
     storyboard_issue = None
     if state['status'] == 'waiting_for_human':
         next_action = state['next_action']
-        if state.get('checkpoint') == 'storyboard' and not state.get('samples_verified'):
-            next_action, targets = 'samples', _sample_targets(plan)
-            board = _read(plan,'storyboard.master')
-            if board.get('shots'):
-                from .production_assets import shot_view
-                try:
-                    shot_view(plan,board['shots'],require_complete=True)
-                    if board.get('handoff_notes',{}).get('blocking_issues'):
-                        raise ValueError('storyboard_blocking_issues:'+json.dumps(board['handoff_notes']['blocking_issues'],ensure_ascii=False))
-                except ValueError as exc:
-                    storyboard_issue = str(exc)
-                    next_action, targets = 'storyboard', []
+    if (state.get('checkpoint') == 'storyboard' and not state.get('samples_verified')
+            and (state['status'] == 'waiting_for_human'
+                 or state['status'] == 'blocked' and state.get('action') == 'samples')):
+        next_action, targets = 'samples', _sample_targets(plan)
+        board = _read(plan,'storyboard.master')
+        if board.get('shots'):
+            from .production_assets import shot_view
+            try:
+                shot_view(plan,board['shots'],require_complete=True)
+                if board.get('handoff_notes',{}).get('blocking_issues'):
+                    raise ValueError('storyboard_blocking_issues:'+json.dumps(board['handoff_notes']['blocking_issues'],ensure_ascii=False))
+            except ValueError as exc:
+                storyboard_issue = str(exc)
+                next_action, targets = 'storyboard', []
     actions = ([] if state['status'] == 'running' else
                ['approve', 'return'] if state['status'] == 'waiting_for_human' else
                ['continue', 'return'] if state['status'] != 'complete' else ['continue', 'return'])
@@ -574,6 +582,11 @@ def status(plan) -> dict:
     unsettled = pending_requests(plan, costs=True)
     if (pending or unsettled) and not busy:
         actions.append('reconcile_request')
+    script=script_for_editing(plan,state) if state['status']!='running' else {}
+    if (state['status']!='running' and script.get('full_narration') and script.get('narrative_contract')
+            and (state.get('checkpoint')=='script' or state.get('action')=='script'
+                 or any(a['checkpoint']=='script' for a in state.get('approvals',[])))):
+        actions.append('import_script')
     # Build estimates on a detached plan: a read must not rebuild the caller's DAG.
     from copy import deepcopy
     view = deepcopy(plan)
@@ -714,19 +727,15 @@ def save_timeline(plan, segment_id: str, sentences: list, bookmarks: list, confi
 
 
 def samples(plan,session_id: str,source_manifest: str) -> dict:
-    with project_lock(plan):
-        state = load_control(plan)
-        if state.get('checkpoint')!='storyboard' or state['status']!='waiting_for_human':
-            raise RuntimeError('samples_require_storyboard_checkpoint')
-        targets=_sample_targets(plan)
-        if not targets:
-            raise RuntimeError('sample_media_choices_required')
-        state.update(status='ready',action='samples',targets=targets)
-        from .production_graph import update
-        update(plan,state)
-        from .production_graph import advance as graph_advance
-        graph_advance(plan,session_id,source_manifest)
-    return status(plan)
+    current = status(plan)
+    if current.get('checkpoint')!='storyboard' or current['status']!='waiting_for_human':
+        raise RuntimeError('samples_require_storyboard_checkpoint')
+    if current['work_list']['action']=='samples' and not _sample_targets(plan):
+        raise RuntimeError('sample_media_choices_required')
+    # The terminal's legacy entry must use the same revalidation and frozen
+    # work list as the API, including re-planning an invalid old storyboard.
+    return command(plan,action='continue',checkpoint_id=current['checkpoint_id'],
+        target_version=current['target_version'],session_id=session_id,source_manifest=source_manifest)
 
 
 def _sample_targets(plan) -> list[str]:
@@ -822,7 +831,8 @@ def _record_failure(plan, state, exc):
     _write_json(path, {'exception':type(exc).__name__,'detail':redact_log(str(exc)),
         'traceback':redact_log(traceback.format_exc()),'failure':summary,
         'request':getattr(exc,'metadata',{}),
-        **({'audio_diagnostic':exc.audio_diagnostic} if hasattr(exc,'audio_diagnostic') else {})})
+        **({'audio_diagnostic':exc.audio_diagnostic} if hasattr(exc,'audio_diagnostic') else {}),
+        **({'quality_diagnostic':exc.quality_diagnostic} if hasattr(exc,'quality_diagnostic') else {})})
     state.update(status='blocked',error=type(exc).__name__+':'+str(exc).split(':',1)[0][:120],
                  error_ref=str(path),active_work=None,failure=summary,
                  error_type=type(exc).__name__,error_message=redact_log(str(exc)))
@@ -909,18 +919,26 @@ def validate_decision(plan,state,answer):
         available={state.get('checkpoint'),active,*(a['checkpoint'] for a in state.get('approvals',[]))}
         if state.get('facts_binding'):available.add('facts')
         if checkpoint not in available:raise ValueError('checkpoint_not_available:'+checkpoint)
+        if answer.get('script_import'):
+            if checkpoint!='script':raise ValueError('script_import_checkpoint_required')
+            imported=_load_script_import(plan,answer['script_import'])
+            from .production_quality import fingerprint,script_content
+            script=script_for_editing(plan,state)
+            if imported['base_sha256']!=fingerprint(script_content(script['script_outline'],script['narrative_contract'])):
+                raise ValueError('script_import_base_changed:请重新打开当前讲稿后再导入')
     else:raise ValueError('unsupported_checkpoint_decision')
 
 
 def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkpoint: str | None = None,
            reason: str = '', segment_id: str | None = None, shot_id: str | None = None,
            binding: str | None = None, timing_only: bool = False, listening_checks: dict | None = None,
-           route_id: str | None = None, route: dict | None = None, content_selection: list | None = None, _automatic: bool = False) -> dict:
+           script_import: dict | None = None, route_id: str | None = None,
+           route: dict | None = None, content_selection: list | None = None, _automatic: bool = False) -> dict:
     current = state.get('checkpoint')
     checkpoint = checkpoint or current
     if checkpoint not in CHECKPOINTS:
         raise ValueError('checkpoint_required')
-    if _automatic and not automatic_checkpoint(checkpoint):
+    if _automatic and decision in {'approve','approved'} and not automatic_checkpoint(checkpoint):
         raise ValueError('automatic_checkpoint_not_allowed')
     if decision in {'approve','approved'}:
         if checkpoint=='facts':
@@ -1012,11 +1030,13 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
         record={'decision':'return','reason':reason,'segment_id':segment_id,'shot_id':shot_id,
                 'shot_targets':targets if checkpoint in {'batch','final'} else [],
                 'checkpoint':checkpoint,'target':target,'at':now(),
+                **({'authority':'independent_review'} if _automatic else {}),
                 'target_roles':['planner','coordinator','reviewer','html_worker','manim_worker','svg_worker']}
         path=folder/f'feedback-{len(state["feedback"]):04d}-{digest(record)[:12]}.json'
         _write_json(path,record);_write_json(folder/'latest.json',record)
         state['feedback'].append({'checkpoint':checkpoint,'target':target,'segment_id':segment_id,
                                   'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
+                                  **({'authority':'independent_review'} if _automatic else {}),
                                   'resolved':False,'at':record['at']})
         action = checkpoint if checkpoint in {'facts','narrative','script','audio','storyboard'} else 'repair'
         state['action']=action
@@ -1061,6 +1081,11 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
             state['rewrite_script'] = True
         if action in {'facts','narrative'}:
             state.get('versions', {}).pop('narrative', None)
+        if action in {'facts','narrative','script'}:
+            state.pop('script_import',None)
+        if script_import:
+            state.update(script_import=script_import,rewrite_script=False,reaudit_script=False,redo_audio=True)
+            state.pop('script_draft',None)
         state.update(status='ready',action=action,targets=targets if action=='repair' else [],
                      shot_id=scope['physical_shot'],active_work=None,error=None)
         persist_plan_snapshot(plan=plan,session_id=session_id,source_manifest='checkpoint_return')
@@ -1140,12 +1165,49 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
             if action=='approve':
                 validate_decision(plan,state,{'decision':action,**payload})
             raise ValueError('production_action_not_available:'+action)
+        if action=='import_script':
+            from copy import deepcopy
+            from . import humanizer
+            from .production_quality import fingerprint,script_content,validate_script
+            from .bootstrap import sanitize_identifier
+            script=deepcopy(script_for_editing(plan,state))
+            base=fingerprint(script_content(script['script_outline'],script['narrative_contract']))
+            if payload.get('base_sha256')!=base:
+                raise ValueError('script_import_base_changed:请重新打开当前讲稿后再导入')
+            text=payload.get('text')
+            if not isinstance(text,str) or not text.strip():
+                raise ValueError('script_import_empty:讲稿正文不能为空')
+            if text==script['full_narration'] and script.get('production_quality',{}).get('human_authority'):
+                raise ValueError('script_import_unchanged:正文未修改，无需导入')
+            script.update(project_id=plan.project_id,task_id='plan.storyboard',output_key=f'{plan.project_id}.narration.script',
+                full_narration=text,writing_version=3,production_quality={},focus_coverage=[],
+                script_outline=humanizer.text_outline(text,script['narrative_contract'],
+                    segment_ids=[r['segment_id'] for r in script['script_outline']]),
+                human_edited=True)
+            script.pop('llm_generation',None)
+            if validate_script(script['script_outline'],script['narrative_contract']):
+                raise ValueError('script_import_contract_invalid')
+            record={'writer':'human via import_script','consumer_roles':['production_control'],
+                'scope':'short_term','lifecycle':'exact human manuscript submission; retained as version provenance',
+                'invalidation':'new submission or changed manuscript base',
+                'base_sha256':base,'script':script}
+            path=Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'script-imports'/f'{digest(record)}.json'
+            _write_json(path,record)
+            answer={'decision':'return','checkpoint':'script','reason':'用户亲自定稿，正文以用户版本为准，不交模型否决或改写。',
+                'script_import':{'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}}
+            validate_decision(plan,state,answer)
         state=graph.migrate(plan)
         if action=='continue':
+            if state.get('visual_repair_attempts'):
+                # A new explicit continue grants another bounded repair run.
+                state.pop('visual_repair_attempts',None)
+                graph.update(plan,state)
             if payload.get('script_draft'):
                 state['script_draft']=payload['script_draft']
                 graph.update(plan,state)
-            if state.get('checkpoint')=='storyboard' and state['status']=='waiting_for_human':
+            if (state.get('checkpoint')=='storyboard' and not state.get('samples_verified')
+                    and (state['status']=='waiting_for_human'
+                         or state['status']=='blocked' and state.get('action')=='samples')):
                 # Old accepted drafts must pass today's checks before rendering.
                 # Replan invalid drafts through the normal graph and harness.
                 replan=current['work_list']['action']=='storyboard'
@@ -1158,8 +1220,9 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
             graph.advance(plan,session_id,source_manifest)
         elif action in {'approve','return'}:
             graph.decide(plan,{'session_id':session_id,'decision':action,**payload})
+        elif action=='import_script':
+            graph.decide(plan,{'session_id':session_id,**answer})
         elif action in {'realign','update_timing'}:
-            from .stages import audio as audio_stage
             from .audio_timeline import build_timeline,update_timeline,update_ranges,validate_timeline
             from .production_assets import capture_versions
             script=_read(plan,'narration.script')
@@ -1170,7 +1233,8 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
                        for name in ('timing_manifest.json','audio-timeline.json')}
             try:
                 if action=='realign':
-                    timing=audio_stage.analyze_complete_audio(plan,session_id)
+                    from .stages.audio import analyze_complete_audio as _analyze_complete_audio
+                    timing=_analyze_complete_audio(plan,session_id)
                     build_timeline(plan,script,timing)
                 else:
                     if payload.get('ranges'):
@@ -1211,3 +1275,152 @@ def migration_preview(plan):
     return {'migrated':False,'read_only':True,'project_id':plan.project_id,'approvals':records,
             'media':'原始文件保留；旧分块录音只作历史产物','model_calls':0,
             'unresolved_sends':ledger_summary(Path(plan.runtime_layout.project_context_dir),read_only=True).get('unresolved_sends',0)}
+
+
+def pending_script(plan, current):
+    """Read the last candidate and matching audit; never create an approval."""
+    from .bootstrap import sanitize_identifier
+    from .contract_store import normalize_storyboard_outline as _normalize_storyboard_outline
+    from .production_quality import fingerprint, script_content, preserve_formula_math
+    folder = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(current.get('session_id','manual-session'))/'script-preparation'
+    records = []
+    for path in sorted(folder.glob('*.json'), key=lambda p:p.stat().st_mtime, reverse=True):
+        try:
+            records.append(json.loads(path.read_text(encoding='utf-8')))
+        except (ValueError,OSError):
+            continue
+    if current.get('script_import'):
+        try:
+            draft=_load_script_import(plan,current['script_import'])['script']
+            identity=fingerprint(script_content(draft['script_outline'],draft['narrative_contract']))
+            audit=next((r['response'] for r in records if r.get('recipe')=='script-preflight'
+                        and r.get('response',{}).get('candidate_sha256')==identity),{})
+            return draft,audit
+        except (OSError,ValueError,KeyError):
+            return {},{}
+    for index,record in enumerate(records):
+        if record.get('recipe') not in {'continuous-script','coordinator-storyboard','script-repair','humanizer-editorial'}:
+            continue
+        draft = record.get('response',{})
+        formula_error = None
+        try:
+            if isinstance(draft.get('full_narration'),str) and (record.get('writing_version')==3 or not draft.get('script_outline')):
+                from .humanizer import text_outline
+                from .ingest import extract_formulas as _extract_formulas
+                rows = text_outline(draft['full_narration'],draft['narrative_contract'],
+                    _extract_formulas(draft['full_narration']),[s.id for s in plan.segments])
+            else:
+                rows = _normalize_storyboard_outline(plan,draft.get('script_outline'))
+            if record['recipe']=='humanizer-editorial' and record.get('writing_version')!=3 and draft.get('script_outline'):
+                previous=next((r['response'] for r in records[index+1:]
+                               if r.get('recipe') in {'script-repair','coordinator-storyboard'}),None)
+                if previous:
+                    try:
+                        preserve_formula_math(_normalize_storyboard_outline(plan,previous.get('script_outline')),rows)
+                    except ValueError as exc:
+                        formula_error = str(exc)
+            identity = fingerprint(script_content(rows,draft['narrative_contract']))
+        except (ValueError,KeyError,TypeError):
+            continue
+        audit = next((r['response'] for r in records if r.get('recipe')=='script-preflight'
+                      and r.get('response',{}).get('candidate_sha256')==identity), {})
+        if formula_error:
+            audit={'summary':'本地公式保护检查未通过，尚未进入最终模型审核。',
+                   'evidence_checks':[{'name':'protected_formulas','status':'block','evidence':formula_error}]}
+        return {**draft,'script_outline':rows}, audit
+    return {}, {}
+
+
+def script_for_editing(plan, state):
+    if state.get('script_import'):
+        try:
+            return _load_script_import(plan,state['script_import'])['script']
+        except (OSError,ValueError,KeyError):
+            # Reading status must stay possible so a damaged submission can
+            # be replaced. The production node still rejects its strict SHA.
+            return _read(plan,'narration.script')
+    if state.get('status')=='blocked' and state.get('action')=='script':
+        draft,_=pending_script(plan,state)
+        if draft.get('full_narration'):
+            return {**_read(plan,'narration.script'),**draft}
+    return _read(plan,'narration.script')
+
+
+def _load_script_import(plan, reference):
+    path=Path(reference['path']).resolve()
+    sessions=Path(plan.runtime_layout.session_context_root).resolve()
+    if not path.is_relative_to(sessions) or not path.is_file():
+        raise ValueError('script_import_missing_or_outside_sessions')
+    data=path.read_bytes()
+    if hashlib.sha256(data).hexdigest()!=reference['sha256']:
+        raise ValueError('script_import_changed:提交后的讲稿快照已改变，请重新导入')
+    return json.loads(data)
+
+
+def _return_visual_review(plan, state, error=None) -> bool:
+    """Route bound image rejections through the existing scoped return path."""
+    if error is None:
+        if not str(state.get('error_message','')).startswith(('visual_unit_review_blocked:',
+                                                               'visual_unit_repair_exhausted:')):
+            return False
+        path=Path(state.get('error_ref','')).resolve()
+        if not path.is_relative_to(Path(plan.runtime_layout.session_context_root).resolve()) or not path.is_file():
+            return False
+        prior=json.loads(path.read_text(encoding='utf-8'))
+        diagnostic=prior.get('quality_diagnostic',{})
+        if diagnostic.get('scope')!='independent_visual_review' or not diagnostic.get('blocked_units'):
+            return False
+        from .review_evidence import review_units
+        try:
+            current={unit['unit_id']:unit['binding'] for unit in review_units(plan,
+                _read(plan,'review.evidence').get('render_evidence',[]),_read(plan,'narration.script'))}
+        except ValueError as exc:
+            if str(exc).startswith(('caption_review_frame_required','caption_track_stale')):
+                return False  # Let the normal caption part prepare current frames.
+            raise
+        if any(not unit.get('binding') or current.get(unit['unit_id'])!=unit['binding']
+               for unit in diagnostic['blocked_units']):
+            return False
+        error=ValueError(prior['detail'])
+        error.quality_diagnostic={**diagnostic,'prior_failure_path':str(path)}
+    diagnostic=getattr(error,'quality_diagnostic',{})
+    if diagnostic.get('scope')!='independent_visual_review' or not diagnostic.get('blocked_units'):
+        return False
+    board=_read(plan,'storyboard.master')
+    independent={shot['shot_id'] for shot in board.get('shots',[])}
+    physical={shot['shot_id']:shot['segment_id'] for shot in board.get('swiss_shots',[])}
+    segments={segment.id for segment in plan.segments}
+    grouped={}
+    for unit in diagnostic['blocked_units']:
+        uid=unit['unit_id']
+        sid=uid if uid in independent or uid in segments else physical.get(uid)
+        if sid not in segments:
+            return False  # An unknown model ID cannot authorize unrelated work.
+        grouped.setdefault(sid,[]).append({key:unit.get(key) for key in
+            ('unit_id','binding','check','swiss_check','must_check')})
+    # Resolve every target before changing revisions, tasks or approvals.
+    for sid in grouped:
+        rework_preview(plan,'batch',segment_id=sid)
+    from .execution_control import repair_limit, progress_event
+    attempts=state.get('visual_repair_attempts',{})
+    limit=repair_limit(plan)
+    exhausted=[sid for sid in grouped if attempts.get(sid,0)>=limit]
+    if exhausted:
+        failure=ValueError('visual_unit_repair_exhausted:'+','.join(exhausted))
+        failure.quality_diagnostic={**diagnostic,'repair_attempts':attempts,'max_repair_rounds':limit}
+        raise failure from error
+    _record_failure(plan,state,error)
+    targets=set()
+    for sid,checks in grouped.items():
+        reason='独立画面审核自动返修。只修当前镜头的制作问题，严格忠于用户定稿；不得改写讲稿、重新配音或修改其他镜头。\n'+json.dumps(checks,ensure_ascii=False)
+        _apply_decision(plan,state,state['session_id'],decision='return',checkpoint='batch',
+                        segment_id=sid,reason=reason,_automatic=True)
+        attempts[sid]=attempts.get(sid,0)+1
+        targets.update(state['targets'])
+        # The next scoped return restores tasks from this same graph state.
+        state['task_results']=[task.to_dict() for task in plan.execution_tasks]
+    state.update(visual_repair_attempts=attempts,targets=[s.id for s in plan.segments if s.id in targets],
+                 shot_id=None,failure=None,error=None,error_message=None,error_type=None,active_work=None)
+    progress_event('message','review.outputs','审核自动返修',
+                   detail='已交回原制作 Agent：'+'、'.join(state['targets'])+'；完成后重新独立审核。')
+    return True

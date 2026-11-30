@@ -12,20 +12,25 @@ from ..models import PipelineStage
 
 def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> dict:
     from ..prompt_system import PromptRecipe, swiss_shot_plan_recipe, visual_reference_context
-    from ..audio_timeline import validate_timeline
-    from ..production_assets import shot_view
+    from ..audio_timeline import validate_timeline, measured_audio_words
+    from ..production_assets import shot_view, require_audio_text_correspondence
     from ..swiss_production import validate_shot_plan
     # Full-storyboard planning requires measured paragraph ranges, but does not
     # require confirmed sentence subtitles or repeat the listening approval.
-    timeline = validate_timeline(plan,script,require_confirmed=False)
+    words=measured_audio_words(plan)
+    timeline = validate_timeline(plan,script,require_confirmed=False,allow_partial=bool(words))
     text=script.get('full_narration') or ''.join(r['narration'] for r in script['script_outline'])
     catalog=read_project_output(plan,'formula.catalog').get('items',[])
     formulas=[{**f,'id':f.get('id','formula-'+digest(f)[:16])} for f in catalog]
     from ..audio_timeline import measured_markers, measured_audio_words
     markers=sorted(measured_markers(plan,script))
+    require_audio_text_correspondence(plan,script,[{'shot_id':'complete_narration','start_sample':0,
+        'end_sample':markers[-1],'text_spans':[{'start_char':0,'end_char':len(text)}]}],timeline=timeline,words=words)
     recipe=PromptRecipe('audio-visual-plan','为已批准正文和完整录音规划独立镜头','镜头与媒介理由',
         '正文与录音只读。一个段落可多镜，一个镜头可跨相邻段落。公式从来源目录引用，不添加到段落。'
         '镜头采样范围必须使用提供的实测标记；镜头按顺序完整且不重不漏覆盖正文和录音。'
+        '缺段落切片但有可信ASR词边界时可用词边界定位镜头，保留字幕缺口，不估时或重录。'
+        '正文必须与实际语音对应；不能把无定位证据的剩余正文塞入尾部。'
         '缺定位时报告阻断，不估计时间，也不通过切换媒介绕过。保留已有稳定shot_id，HTML镜头最长45秒；'
         '所有媒介的单个视觉节拍最长45秒，长Manim镜头必须有多个实测锚点和具体动作。',
         'JSON包含shots数组、storyboard_master、handoff_notes。每镜包含shot_id、text_spans=[{start_char,end_char}]（Unicode半开区间）、'
@@ -55,7 +60,7 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
     html=[r for r in outline if r['modality']=='html']
     if html:
         def validate_html(value):
-            validate_shot_plan(value.get('swiss_shots'),html)
+            value['swiss_shots']=validate_shot_plan(value.get('swiss_shots'),html,normalize=True)
             return value
         value,_=call_role(plan=plan,session_id=session_id,cfg=cfg,role_id='coordinator',
             stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=swiss_shot_plan_recipe(),

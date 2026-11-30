@@ -209,7 +209,13 @@ def validate_timeline(plan, script: dict, *, require_confirmed: bool = True, tim
     expected = {r['segment_id']: r['narration'] for r in script['script_outline'] if r.get('narration')}
     if (not set(timeline.get('segments', {})).issubset(expected) or
             (not allow_partial and set(timeline.get('segments', {})) != set(expected))):
-        raise ValueError('timeline_segment_coverage_mismatch')
+        failure = ValueError('timeline_segment_coverage_mismatch')
+        failure.audio_diagnostic = {
+            'missing_segments': [{'segment_id':r['segment_id'], 'title':r.get('title') or r['segment_id']}
+                for r in script['script_outline'] if r['segment_id'] in expected
+                and r['segment_id'] not in timeline.get('segments', {})],
+            'unexpected_segments': sorted(set(timeline.get('segments', {}))-set(expected))}
+        raise failure
     timing_path=Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
     timing=json.loads(timing_path.read_text(encoding='utf-8')) if timing_path.is_file() else {}
     master_count=None

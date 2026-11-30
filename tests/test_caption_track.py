@@ -159,3 +159,105 @@ def test_real_ffmpeg_review_frame_at_non_frame_boundary_has_caption(tmp_path):
     pixel=subprocess.run([ffmpeg,'-v','error','-i',str(output),'-vf','crop=1:1:64:60,format=rgb24',
                           '-f','rawvideo','-'],check=True,capture_output=True).stdout
     assert len(pixel)==3 and pixel[0]>200 and pixel[1]<20 and pixel[2]<20
+
+
+def measured_inputs(tmp_path, text, *, replacements=None, tokens=None):
+    from production_fixtures import write_voice
+    from manimind.audio_timeline import build_timeline
+    from manimind.artifact_store import write_json
+    root, sessions = tmp_path/'project', tmp_path/'sessions'
+    root.mkdir(); sessions.mkdir()
+    plan = SimpleNamespace(runtime_layout=SimpleNamespace(project_context_dir=str(root),
+        session_context_root=str(sessions), output_dir=str(tmp_path/'outputs')))
+    script = {'script_outline':[{'segment_id':'s1','narration':text}]}
+    replacements = replacements or []
+    spoken = text
+    for item in reversed(replacements):
+        spoken = spoken[:item['start_char']]+item['spoken']+spoken[item['end_char']:]
+    tokens = tokens if tokens is not None else list(spoken.replace('，','').replace('。',''))
+    audio = Path(write_voice(tmp_path/'voice.wav', spoken, duration=len(tokens)*.2+1))
+    sha = hashlib.sha256(audio.read_bytes()).hexdigest()
+    words = [{'text':token,'start_seconds':index*.2+.1,'end_seconds':index*.2+.2}
+             for index,token in enumerate(tokens) if token.strip()]
+    report = sessions/'asr.json'
+    write_json(report, {'wav_sha256':sha,'transcript':{'source':'asr','wav_sha256':sha,'words':words}})
+    timing = {'synthesis_scope':'complete_narration','complete_audio_path':str(audio),
+        'complete_audio_sha256':sha,'segments':{'s1':{'audio_path':str(audio),'start_sample':0,
+        'end_sample':round((len(tokens)*.2+1)*16000)}},
+        'audio_quality':{'complete_take_review':{'report_path':str(report),
+            'report_sha256':hashlib.sha256(report.read_bytes()).hexdigest()}}}
+    write_json(root/'timing_manifest.json', timing)
+    write_json(root/'spoken-narration.json', {'candidate':{'full_spoken_text':spoken,'replacements':replacements}})
+    build_timeline(plan,script,timing)
+    return plan, script
+
+
+def test_asr_caption_mapping_preserves_prose_gaps_and_unconfirmed_state(tmp_path):
+    text = '先观察点云的形状，再比较不同尺度的连边，最后保留原始讲稿。'
+    plan, script = measured_inputs(tmp_path,text)
+    root = Path(plan.runtime_layout.project_context_dir)
+    before = {p:p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+    timeline = captions.caption_timeline(plan,script)
+    span = timeline['segments']['s1']
+    assert span['confirmed'] is False and span['timing_authority']=='verified_asr'
+    assert ''.join(s['text'] for s in span['sentences'])==text
+    assert len(span['sentences'])==3
+    assert span['sentences'][0]['start_seconds']==.1
+    assert span['sentences'][0]['end_seconds'] < span['sentences'][1]['start_seconds']
+    assert json.loads((root/'audio-timeline.json').read_text(encoding='utf-8'))['segments']['s1']['sentences']==[]
+    assert {p:p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}==before
+    style = json.loads((captions.ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
+    data = captions.caption_plan(script,timeline,style)
+    assert data['timing_source']=='verified_asr_word_boundaries'
+    assert data['asr_evidence']['report_sha256']
+
+
+def test_asr_captions_keep_written_math_and_english_tokens_whole(tmp_path):
+    text = '先观察点云中的 $x^2$，然后保留 Transformer 和 3.14% 的完整写法，再比较相邻尺度的结构。'
+    start = text.index('$x^2$')
+    replacement = {'start_char':start,'end_char':start+5,'written':'$x^2$','spoken':'x squared'}
+    plan,script = measured_inputs(tmp_path,text,replacements=[replacement])
+    span = captions.caption_timeline(plan,script)['segments']['s1']
+    chunks = [s['text'] for s in span['sentences']]
+    assert ''.join(chunks)==text
+    assert all(any(token in chunk for chunk in chunks) for token in ('$x^2$','Transformer','3.14%'))
+    assert all('squared' not in chunk for chunk in chunks)
+
+
+def test_asr_caption_cuts_cannot_split_a_recognized_word(tmp_path):
+    text = '先观察点云的形状，再比较不同尺度的连边，最后保留原始讲稿。'
+    tokens = list('先观察点云的形')+['状再']+list('比较不同尺度的连边最后保留原始讲稿')
+    plan,script = measured_inputs(tmp_path,text,tokens=tokens)
+    sentences = captions.caption_timeline(plan,script)['segments']['s1']['sentences']
+    assert all(not s['text'].endswith('形状，') for s in sentences)
+    assert ''.join(s['text'] for s in sentences)==text
+
+
+@pytest.mark.parametrize('change',['report','waveform','omission','ambiguous','missing'])
+def test_asr_caption_derivation_rejects_stale_missing_and_ambiguous_evidence(tmp_path,change):
+    text = '先观察点云的形状，再比较不同尺度的连边，最后保留原始讲稿。'
+    if change=='ambiguous':text = '同样内容反复出现并缺少唯一定位，'*16
+    tokens = list('不支持当前讲稿的其他声音') if change=='omission' else None
+    plan,script = measured_inputs(tmp_path,text,tokens=tokens)
+    root = Path(plan.runtime_layout.project_context_dir)
+    if change=='report':(tmp_path/'sessions/asr.json').write_text('{}',encoding='utf-8')
+    if change=='waveform':(tmp_path/'voice.wav').write_bytes((tmp_path/'voice.wav').read_bytes()+b'changed')
+    if change=='missing':
+        timing=json.loads((root/'timing_manifest.json').read_text(encoding='utf-8'))
+        timing['audio_quality']={}
+        (root/'timing_manifest.json').write_text(json.dumps(timing),encoding='utf-8')
+    before=(root/'audio-timeline.json').read_bytes()
+    with pytest.raises(ValueError):captions.caption_timeline(plan,script)
+    assert (root/'audio-timeline.json').read_bytes()==before
+
+
+def test_manual_caption_marks_do_not_require_asr_or_change_confirmation(tmp_path):
+    from manimind.audio_timeline import update_timeline
+    plan,script=measured_inputs(tmp_path,'人工实测时间。')
+    root=Path(plan.runtime_layout.project_context_dir)
+    manual=[{'text':'人工实测时间。','start_seconds':.1,'end_seconds':1.,'source':'human'}]
+    update_timeline(plan,script,'s1',sentences=manual,bookmarks=[],confirmed=True)
+    (tmp_path/'sessions/asr.json').write_text('{}',encoding='utf-8')
+    span=captions.caption_timeline(plan,script)['segments']['s1']
+    assert span['confirmed'] is True and span['sentences']==manual
+    assert 'timing_authority' not in span

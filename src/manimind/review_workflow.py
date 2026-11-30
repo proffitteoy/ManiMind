@@ -59,10 +59,13 @@ def require_current_review_draft(plan: ProjectPlan, session_id: str) -> dict[str
             or any(c.get("verdict") == "fail" for c in draft.get("dimension_checks") or [])):
         raise RuntimeError("review_quality_blocked:rerun_plan_or_dispatch")
     quality=draft.get('script_quality') or {}
+    script_path=output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script')
+    script=json.loads(script_path.read_text(encoding='utf-8')) if script_path.is_file() else {}
+    human_manuscript=bool(script.get('production_quality',{}).get('human_authority'))
     if (draft.get('overall_quality') not in {'pass','warn'}
             or (draft.get('return_recommendation_if_needed') or {}).get('should_return') is not False
-            or any(quality.get(key) is not True for key in ['has_hooks','has_motivation_before_formulas',
-                'has_bridges','sounds_like_speech','no_consecutive_high_density'])):
+            or (not human_manuscript and any(quality.get(key) is not True for key in ['has_hooks','has_motivation_before_formulas',
+                'has_bridges','sounds_like_speech','no_consecutive_high_density']))):
         raise RuntimeError('review_quality_unknown_or_failed:rerun_review')
     if draft.get("llm_generation", {}).get("error"):
         raise RuntimeError("review_generation_failed:rerun_review")

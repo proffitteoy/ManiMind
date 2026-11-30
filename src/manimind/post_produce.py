@@ -717,11 +717,13 @@ def _join_locked_audio(plan, targets: list[str], output: Path) -> str:
     board=read_project_output(plan,'storyboard.master')
     master=Path(timing.get('complete_audio_path',''))
     if board.get('shots'):
+        if hashlib.sha256(master.read_bytes()).hexdigest()!=timing['complete_audio_sha256']:
+            raise ValueError('complete_narration_waveform_changed')
+        from .production_assets import shot_view
+        shot_view(plan,board['shots'],require_complete=True)
         chosen=[r for r in board['shots'] if r['shot_id'] in targets]
         if len(chosen)!=len(set(targets)):
             raise ValueError('unknown_shot_audio_target')
-        if hashlib.sha256(master.read_bytes()).hexdigest()!=timing['complete_audio_sha256']:
-            raise ValueError('complete_narration_waveform_changed')
         with wave.open(str(master),'rb') as source:
             params=source.getparams()
             if (chosen[0]['start_sample']==0 and chosen[-1]['end_sample']==params.nframes
@@ -810,11 +812,11 @@ def export_review_video(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     captions = current_caption_track(plan)
     if captions:
         video = overlay_captions(video,captions,output/'review-with-captions.mp4')
-    from .audio_timeline import validate_timeline
+    from .caption_track import caption_timeline
     script=json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
     subtitles=None
     try:
-        timeline=validate_timeline(plan,script)
+        timeline=caption_timeline(plan,script)
     except (ValueError,OSError):
         pass
     else:
@@ -841,9 +843,9 @@ def _finalize_delivery(
         require_delivery_approval(plan)
         from .caption_track import current_caption_track
         current_caption_track(plan,required=True)
-        from .audio_timeline import validate_timeline
+        from .caption_track import caption_timeline
         script=json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
-        validate_timeline(plan,script)
+        caption_timeline(plan,script)
         from .artifact_store import read_project_output
         shots=read_project_output(plan,'storyboard.master').get('shots',[])
         if shots:
@@ -1005,7 +1007,7 @@ def _finalize_delivery(
             output_dir=Path(plan.runtime_layout.output_dir),
             outline=script_outline,
             segment_durations=({sid:r['duration_seconds'] for sid,r in subtitle_timing.items()} if managed else segment_durations),
-            timeline=(__import__('manimind.audio_timeline',fromlist=['validate_timeline']).validate_timeline(
+            timeline=(__import__('manimind.caption_track',fromlist=['caption_timeline']).caption_timeline(
                 plan,json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))) if managed else None),
         )
     video_tracks = _collect_segment_video_tracks(

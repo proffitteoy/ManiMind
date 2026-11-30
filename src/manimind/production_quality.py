@@ -292,7 +292,25 @@ def require_narrative_audit(audit: dict, candidate: dict, approved: dict, *, con
 
 
 def require_preproduction(script: dict, plan=None) -> None:
-    quality = script.get('production_quality', {})
+    quality=script.get('production_quality',{})
+    authority=quality.get('human_authority')
+    if authority:
+        from .humanizer import bind_text
+        from .production_control import _load_script_import
+        if plan is None or authority.get('decision')!='use_exact_text':
+            raise ValueError('human_manuscript_authority_required')
+        submitted=_load_script_import(plan,authority['submission'])['script']
+        content=script_content(script.get('script_outline',[]),script.get('narrative_contract',{}))
+        bind_text(script['full_narration'],[dict(row) for row in script['script_outline']])
+        if (script['full_narration']!=submitted['full_narration']
+                or content!=script_content(submitted['script_outline'],submitted['narrative_contract'])
+                or quality.get('script_sha256')!=fingerprint(content)
+                or quality.get('version')!=PRODUCTION_VERSION
+                or validate_script(content['segments'],content['narrative_contract'])):
+            raise ValueError('human_manuscript_changed:请重新导入用户定稿')
+        # This is the user's authoritative text, not a fabricated model audit.
+        # Only exact submission/format bindings apply; content has no AI veto.
+        return
     if plan is not None and plan.source_bundle.creative_brief:
         from .context_assembly import approved_narrative
         approved = approved_narrative(plan)

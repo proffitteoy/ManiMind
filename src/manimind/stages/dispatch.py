@@ -146,7 +146,7 @@ def run_dispatch_stage(
             diagnostic.parent.mkdir(parents=True, exist_ok=True)
             diagnostic.write_text(json.dumps(shot_reply, ensure_ascii=False, indent=2), encoding='utf-8')
             try:
-                validate_shot_plan(shot_reply.get('swiss_shots'), html_entries)
+                shot_reply['swiss_shots']=validate_shot_plan(shot_reply.get('swiss_shots'), html_entries,normalize=True)
                 break
             except ValueError as exc:
                 if attempt:

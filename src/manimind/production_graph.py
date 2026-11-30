@@ -67,7 +67,16 @@ def execute_stage(plan, state):
         planning.run_narrative_stage(plan=plan, session_id=session_id, cfg=config(), prompt_cache=PromptSectionCache())
         return control.wait_for_review(plan, state, 'narrative', 'script')
     if action == 'script':
-        if state.get('reaudit_script'):
+        if state.get('script_import'):
+            planning.adopt_human_script(plan,state['script_import'])
+            state.pop('script_import')
+            state['reaudit_script']=False
+        elif (read_project_output(plan,'narration.script').get('production_quality',{}).get('human_authority')
+                and not state.get('rewrite_script')):
+            from .production_quality import require_preproduction
+            require_preproduction(read_project_output(plan,'narration.script'),plan)
+            state['reaudit_script']=False
+        elif state.get('reaudit_script'):
             planning.reaudit_preserved_script(plan,session_id,config())
             state['reaudit_script'] = False
         elif state.get('rewrite_script') or not planning.has_current_script(plan):
@@ -113,11 +122,19 @@ def execute_stage(plan, state):
         state.update(status='ready',action='final',active_work=None)
         return
     if action == 'final':
+        if control._return_visual_review(plan,state):
+            return
         # Historical queued final nodes must still prepare the caption part.
         from .caption_track import render_caption_track
         render_caption_track(plan,session_id)
-        review.run_review_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache(),
-                                call_role=role_executor.call_json_role)
+        try:
+            review.run_review_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache(),
+                                    call_role=role_executor.call_json_role)
+        except ValueError as exc:
+            if control._return_visual_review(plan,state,exc):
+                return
+            raise
+        state.pop('visual_repair_attempts',None)
         from .post_produce import export_review_video
         state['preview'] = export_review_video(plan,session_id)
         return control.wait_for_review(plan,state,'final','delivery')
@@ -172,8 +189,9 @@ def graph_for(plan, *, readonly=False, errors=None):
             control.sync_routes(plan)
             restore_tasks(plan, state)
             execute_stage(plan, state)
-            completed_action = state.get('checkpoint') or action
-            progress_event('phase','phase',PART_LABELS.get(completed_action,PART_LABELS[action]),state='completed',action=action)
+            if not (action=='final' and state.get('action')=='repair'):
+                completed_action = state.get('checkpoint') if state.get('status')=='waiting_for_human' else action
+                progress_event('phase','phase',PART_LABELS.get(completed_action,PART_LABELS[action]),state='completed',action=action)
             if state['status']=='complete':
                 from .production_assets import capture_versions
                 capture_versions(plan,state)
@@ -418,6 +436,11 @@ def advance(plan, session_id, source_manifest):
     state.update(session_id=session_id, source_manifest=source_manifest)
     errors=[]
     with graph_for(plan,errors=errors) as (graph, config):
+        from .execution_control import repair_limit
+        from .production_control import _read
+        count=max(len(plan.segments),len(_read(plan,'storyboard.master').get('shots',[])))
+        config['recursion_limit']=max(config['recursion_limit'],
+            count*(8+6*repair_limit(plan))+100)
         saved = graph.get_state(config)
         graph.invoke(None if saved.next and state['status'] == 'running'
                      else {'control': state}, config, durability='sync')

@@ -243,3 +243,59 @@ def test_live_coordinator_and_worker_use_the_swiss_skill(tmp_path):
     audit_path=Path(plan.runtime_layout.output_dir)/'swiss-smoke-audit.json'
     audit_path.write_text(json.dumps(audit,ensure_ascii=False,indent=2),encoding='utf-8')
     require_swiss_review(audit.get('swiss_shot_checks'),[evidence])
+
+
+@pytest.mark.parametrize('coordinates',['local','master'])
+def test_independent_shot_aliases_use_explicit_ids_and_measured_master_ranges(coordinates):
+    entries=[{**entry(20),'segment_id':f'shot-{i}','shot_id':f'shot-{i}',
+              'segment_ids':['same-manuscript-block'],
+              'audio_timeline':{'sample_rate':24000,'source_start_sample':start*24000,
+                                'source_end_sample':(start+20)*24000}}
+             for i,start in enumerate((60,100))]
+    shots=shot_plan_reply(entries)['swiss_shots']
+    for shot,row in zip(shots,entries):
+        shot.update(segment_id='same-manuscript-block',shot_id=row['shot_id'])
+        if coordinates=='master':
+            shot.update(start_seconds=row['audio_timeline']['source_start_sample']/24000,
+                        end_seconds=row['audio_timeline']['source_end_sample']/24000)
+    original_shots,original_entries=copy.deepcopy(shots),copy.deepcopy(entries)
+    with pytest.raises(ValueError,match='coverage_mismatch'):
+        validate_shot_plan(shots,entries)  # Archived evidence must already be canonical.
+    canonical=validate_shot_plan(shots,entries,normalize=True)
+    assert [s['segment_id'] for s in canonical]==['shot-0','shot-1']
+    assert all((s['start_seconds'],s['end_seconds'])==(0,20) for s in canonical)
+    assert validate_shot_plan(canonical,entries)==canonical
+    assert shots==original_shots and entries==original_entries
+    for raw,fixed in zip(shots,canonical):
+        assert {k:v for k,v in raw.items() if k not in {'segment_id','start_seconds','end_seconds'}}=={
+            k:v for k,v in fixed.items() if k not in {'segment_id','start_seconds','end_seconds'}}
+
+
+@pytest.mark.parametrize('fault,reason',[
+    ('unknown_shot','coverage_mismatch'),('unknown_source','coverage_mismatch'),
+    ('wrong_end','timing_invalid'),('wrong_start','timing_invalid'),
+    ('duplicate','id_invalid'),('quote','quote_not_in'),
+])
+def test_independent_shot_normalization_cannot_hide_missing_or_changed_evidence(fault,reason):
+    row={**entry(20),'segment_id':'shot-known','shot_id':'shot-known','segment_ids':['source-block'],
+         'audio_timeline':{'sample_rate':24000,'source_start_sample':2400000,'source_end_sample':2880000}}
+    shots=shot_plan_reply([row])['swiss_shots']
+    shots[0].update(segment_id='source-block',shot_id='shot-known',start_seconds=100,end_seconds=120)
+    if fault=='unknown_shot':shots[0]['shot_id']='unrelated'
+    elif fault=='unknown_source':shots[0]['segment_id']='unrelated'
+    elif fault=='wrong_end':shots[0]['end_seconds']=121
+    elif fault=='wrong_start':shots[0]['start_seconds']=99
+    elif fault=='duplicate':shots.append(copy.deepcopy(shots[0]))
+    elif fault=='quote':shots[0]['narration_quote']='不存在的引句'
+    original=copy.deepcopy(shots)
+    with pytest.raises(ValueError,match=reason) as failure:
+        validate_shot_plan(shots,[row],normalize=True)
+    if reason=='coverage_mismatch':
+        detail=json.loads(str(failure.value).split(':',1)[1])
+        assert detail['missing_segment_ids']==['shot-known']
+        assert detail['unexpected_segment_ids']
+    elif reason=='timing_invalid':
+        detail=json.loads(str(failure.value).split(':',1)[1])
+        assert detail['shot_id']=='shot-known' and detail['expected_start_seconds']==0
+        assert detail['duration_seconds']==20
+    assert shots==original
