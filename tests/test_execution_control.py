@@ -250,6 +250,55 @@ def scope(plan,dep='stable',session='one'):
                         target='s1',dependencies=dep,recipe='render')
 
 
+@pytest.mark.parametrize('redirect_code', [301, 302, 303, 307, 308])
+def test_model_http_redirect_never_forwards_credentials_or_resends(plan, redirect_code):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from manimind.llm_client import _post_json
+
+    source_calls, target_calls = [], []
+    class Target(BaseHTTPRequestHandler):
+        def do_GET(self):
+            target_calls.append(self.headers.get('Authorization'))
+            body = b'{"usage":{"prompt_tokens":1,"completion_tokens":1}}'
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *args): pass
+    target = ThreadingHTTPServer(('127.0.0.1', 0), Target)
+    class Source(BaseHTTPRequestHandler):
+        def do_POST(self):
+            source_calls.append(self.headers.get('Authorization'))
+            self.rfile.read(int(self.headers.get('Content-Length', '0')))
+            self.send_response(redirect_code)
+            self.send_header('Location', f'http://127.0.0.1:{target.server_port}/capture')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+        def log_message(self, *args): pass
+    source = ThreadingHTTPServer(('127.0.0.1', 0), Source)
+    threads = [threading.Thread(target=server.serve_forever, kwargs={'poll_interval':.01})
+               for server in (source, target)]
+    for thread in threads: thread.start()
+    try:
+        with scope(plan):
+            args = dict(url=f'http://127.0.0.1:{source.server_port}/model',
+                api_key='fake-local-fixture-token', payload={'model':'fixture'}, timeout_seconds=3)
+            with pytest.raises(LLMRequestError, match=f'http_{redirect_code}') as caught:
+                _post_json(**args)
+            assert caught.value.metadata['status'] == 'unknown'
+            with pytest.raises(RequestBlocked, match='unknown_or_in_flight'):
+                _post_json(**args)
+        assert source_calls == ['Bearer fake-local-fixture-token']
+        assert target_calls == []
+        summary = ledger_summary(Path(plan.runtime_layout.project_context_dir))
+        assert summary['sends'] == summary['unresolved_sends'] == 1
+    finally:
+        for server in (source, target):
+            server.shutdown()
+            server.server_close()
+        for thread in threads: thread.join(timeout=2)
+
+
 @pytest.mark.parametrize('relative', [
     'stages/audio.py', 'artifact_store.py', 'runtime_store.py', 'task_board.py',
 ])
