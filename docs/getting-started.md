@@ -65,6 +65,20 @@ to `OPENAI_API_KEY`; the worker key must be supplied explicitly. Separate routes
 can use `MANIMIND_REVIEW_MODEL_BASE_URL`, `MANIMIND_REVIEW_API_KEY`,
 `MANIMIND_REVIEW_MODEL_WIRE_API` and the corresponding `MANIMIND_WORKER_*` fields.
 
+Alternatively, install Codex CLI and complete `codex login`, then choose
+`codex_cli` independently for the primary, review and worker wire APIs. CLI routes
+reuse the local provider and default model and need no model API key; mixed API
+routes still require their own credentials. `MANIMIND_CODEX_PATH` selects the
+executable, and `MANIMIND_CODEX_MODEL`, `MANIMIND_REVIEW_CODEX_MODEL` and
+`MANIMIND_WORKER_CODEX_MODEL` optionally select CLI models.
+
+The CLI runs one structured assistant turn in a read-only sandbox with native
+execution, apps and MCP disabled; ManiMind retains all production tools and
+approval control. Its requests use the same durable ledger and unknown-result
+protection as API requests. Explicit per-response output-token caps block CLI
+before sending because `exec` cannot enforce them. Details and evidence paths
+are in the [architecture](通用项目架构模板.md#codex-cli-模型通道).
+
 Set these explicitly: the current code's compatibility defaults target a
 third-party endpoint and particular model IDs. A copied `.env` with blank keys
 or placeholder models is not a working model configuration. No provider is

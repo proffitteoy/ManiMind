@@ -12,6 +12,9 @@ Visual content and delivery belong to the user. The media harness checks executi
 
 English | [简体中文](README.zh-CN.md)
 
+Primary, review and worker models can independently use an API or the locally
+authenticated Codex CLI. See [model setup and limits](docs/getting-started.md#2-configure-model-services).
+
 ManiMind is a local video-production workflow for mathematical explanations.
 It helps research source material, write a continuous script, record narration,
 build HTML / Manim / SVG shots, and assemble captions and a review video.

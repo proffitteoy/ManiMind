@@ -87,6 +87,7 @@ $tools = @(
         (Join-IfPresent $localAppData "Microsoft\WindowsApps\python.exe")
     )),
     (Get-ToolStatus -Name "bun" -Required $false -EnvVar "MANIMIND_BUN_PATH"),
+    (Get-ToolStatus -Name "codex" -Required $false -EnvVar "MANIMIND_CODEX_PATH"),
     (Get-ToolStatus -Name "ffmpeg" -Required $true -EnvVar "MANIMIND_FFMPEG_PATH" -CandidatePaths @(
         "D:\ffmpeg\bin\ffmpeg.exe",
         (Join-IfPresent $userProfile "scoop\apps\ffmpeg\current\bin\ffmpeg.exe")
