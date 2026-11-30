@@ -282,6 +282,17 @@ def test_full_storyboard_rejects_missing_and_repeated_ranges(plan,monkeypatch,fa
         shot_view(plan,shots,require_complete=True)
 
 
+@pytest.mark.parametrize('labels', [['标签'] * 5, ['很长的解释' * 20], ['文字' * 12] * 3])
+def test_shot_text_density_does_not_override_user_visual_content(plan,monkeypatch,labels):
+    prepare_audio(plan,monkeypatch)
+    send(plan,'approve',listening_checks={'whole_recording':True})
+    send(plan,'continue')
+    shots=deepcopy(control._read(plan,'storyboard.master')['shots'])
+    shots[0]['visual_beats'][0]['on_screen_text']=labels
+    outline=shot_view(plan,shots,require_complete=True)
+    assert outline[0]['visual_beats'][0]['on_screen_text']==labels
+
+
 @pytest.mark.parametrize('renderer,anchored',[('manim',False),('svg',False),('manim',True)])
 def test_long_scene_requires_measured_visual_beats_for_every_renderer(plan,monkeypatch,renderer,anchored):
     # A 60-second actual fixture WAV has two measured paragraph ranges.
