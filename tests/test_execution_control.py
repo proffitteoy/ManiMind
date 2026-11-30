@@ -1239,3 +1239,40 @@ def test_unknown_results_keep_distinct_request_and_tool_recovery_guidance(reason
         assert '原工具回执' in result['next_step']
     else:
         assert '供应商记录' in result['next_step']
+
+
+def test_body_disconnect_keeps_received_headers_and_immutable_timing(plan, monkeypatch):
+    import sqlite3
+    import ssl
+    from manimind.llm_client import _post_json
+    class BrokenResponse(Response):
+        headers = {'x-request-id':'received-before-disconnect'}
+        status = 200
+        chunks = 0
+        def read1(self, size):
+            self.chunks += 1
+            if self.chunks == 1:
+                with sqlite3.connect(Path(plan.runtime_layout.project_context_dir)/'request-ledger.sqlite3') as db:
+                    saved = json.loads(db.execute('SELECT metadata FROM attempts').fetchone()[0])
+                assert saved['request_id'] == self.headers['x-request-id']
+                return b'{"partial":'
+            raise ssl.SSLEOFError('fixture SSL disconnect')
+    monkeypatch.setattr('manimind.llm_client.request.urlopen', lambda *args, **kwargs:BrokenResponse({}))
+    with scope(plan):
+        with pytest.raises(LLMRequestError) as caught:
+            _post_json(url='https://channel.test/v1/chat/completions',api_key='secret',
+                payload={'model':'test'},timeout_seconds=2)
+    meta = caught.value.metadata
+    assert meta['request_id'] == 'received-before-disconnect' and meta['http_status'] == 200
+    assert meta['phase'] == 'response_body' and meta['response_bytes_received'] == 11
+    assert meta['headers_received_at'] and meta['send_finished_at'] and meta['elapsed_seconds'] >= 0
+    root = Path(plan.runtime_layout.project_context_dir)
+    with sqlite3.connect(root/'request-ledger.sqlite3') as db:
+        db.execute("UPDATE attempts SET updated_at='2099-01-01' WHERE id=?", (meta['attempt_id'],))
+        status, saved = db.execute('SELECT status,metadata FROM attempts').fetchone()
+    assert status == 'unknown' and json.loads(saved)['elapsed_seconds'] == meta['elapsed_seconds']
+    with scope(plan):
+        with pytest.raises(RequestBlocked,match='unknown'):
+            _post_json(url='https://channel.test/v1/chat/completions',api_key='secret',
+                payload={'model':'test'},timeout_seconds=2)
+    assert ledger_summary(root)['sends'] == 1
