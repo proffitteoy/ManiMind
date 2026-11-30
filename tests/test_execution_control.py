@@ -16,6 +16,72 @@ from manimind.models import SourceBundle, SegmentSpec, SegmentModality
 from manimind.workflow import build_project_plan
 
 
+def test_logged_process_does_not_start_after_stop(tmp_path):
+    import sys
+    from manimind.execution_control import run_logged_process
+
+    stop, completed = tmp_path/'stop', tmp_path/'completed'
+    stop.touch()
+    with pytest.raises(RequestBlocked, match='execution_stop_requested'):
+        run_logged_process([sys.executable, '-c',
+            'from pathlib import Path; import sys; Path(sys.argv[1]).touch()', str(completed)],
+            stop_path=stop)
+    assert not completed.exists()
+
+
+@pytest.mark.parametrize('close_output', [False, True])
+def test_logged_process_observes_stop_until_child_exits(tmp_path, close_output):
+    import sys
+    from manimind.execution_control import run_logged_process
+
+    stop, completed = tmp_path/'stop', tmp_path/'completed'
+    child = ('import os,sys,time; from pathlib import Path; '
+             'os.close(1); os.close(2); ' if close_output else
+             'import os,sys,time; from pathlib import Path; ')
+    child += 'time.sleep(.6); Path(sys.argv[1]).touch(); os._exit(0)'
+    timer = threading.Timer(.1, stop.touch)
+    timer.start()
+    try:
+        with pytest.raises(RequestBlocked, match='execution_stop_requested'):
+            run_logged_process([sys.executable, '-u', '-c', child, str(completed)],
+                stop_path=stop, timeout=3)
+    finally:
+        timer.join()
+    assert not completed.exists()
+
+
+@pytest.mark.parametrize('parent_exits', [False, True])
+def test_logged_process_timeout_reaps_descendants(tmp_path, parent_exits):
+    import subprocess
+    import sys
+    import psutil
+    from manimind.execution_control import run_logged_process
+
+    completed, pid_file = tmp_path/'completed', tmp_path/'descendant.pid'
+    grandchild = ('import os,sys,time; from pathlib import Path; '
+                  'Path(sys.argv[1]).write_text(str(os.getpid())); '
+                  'time.sleep(1.6); Path(sys.argv[2]).touch()')
+    parent = ('import subprocess,sys,time; '
+              'subprocess.Popen([sys.executable,"-u","-c",sys.argv[1],sys.argv[2],sys.argv[3]]); '
+              + ('time.sleep(.5)' if parent_exits else 'time.sleep(2)'))
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            run_logged_process([sys.executable, '-u', '-c', parent, grandchild,
+                                str(pid_file), str(completed)], timeout=.8)
+        assert not completed.exists()
+        process = psutil.Process(int(pid_file.read_text())) if pid_file.exists() else None
+        assert process is None or not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        pass
+    finally:
+        if pid_file.exists():
+            try:
+                process = psutil.Process(int(pid_file.read_text()))
+                process.kill()
+            except psutil.NoSuchProcess:
+                pass
+
+
 @pytest.mark.parametrize('workers', [1, 2, 3])
 def test_bounded_map_overlaps_work_but_keeps_order_and_limit(workers):
     import time
