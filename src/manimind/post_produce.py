@@ -75,6 +75,7 @@ def _collect_approved_records(plan: ProjectPlan) -> list[dict[str, Any]]:
                     "output_key": output_key,
                     "record_path": str(path),
                     "artifact_files": payload.get("artifact_files", []),
+                    "artifact_metadata": payload.get("artifact_metadata", {}),
                     "summary": payload.get("render_summary"),
                 }
             )
@@ -204,15 +205,19 @@ def _first_existing_file(
     return None
 
 
-def _latest_existing_video(paths: list[str]) -> Path | None:
-    videos: list[Path] = []
-    for item in paths:
-        path = Path(item)
-        if path.exists() and path.suffix.lower() == ".mp4":
-            videos.append(path)
-    if not videos:
-        return None
-    return sorted(videos, key=lambda candidate: candidate.stat().st_mtime, reverse=True)[0]
+def _approved_video(record: dict[str, Any] | None) -> Path | None:
+    """Choose the producer's measured video; filesystem timestamps have no authority."""
+    videos = [Path(item) for item in _extract_artifact_files(record)
+              if Path(item).is_file() and Path(item).suffix.lower() == ".mp4"]
+    expected = (record or {}).get('artifact_metadata', {}).get('visual_quality', {}).get('video_sha256')
+    if expected:
+        for video in videos:
+            if hashlib.sha256(video.read_bytes()).hexdigest() == expected:
+                return video
+        raise ValueError('approved_video_binding_mismatch:' + str(record.get('output_key')))
+    if len(videos) > 1:
+        raise ValueError('approved_video_ambiguous:' + str(record.get('output_key')))
+    return videos[0] if videos else None
 
 
 def _extract_scene_class_name(scene_file: Path) -> str | None:
@@ -340,7 +345,7 @@ def _collect_segment_video_tracks(
             if medium == "manim":
                 manim_key = f"{plan.project_id}.manim.{segment.id}.approved"
                 manim_files = _extract_artifact_files(record_by_key.get(manim_key))
-                video = _latest_existing_video(manim_files)
+                video = _approved_video(record_by_key.get(manim_key))
                 if not video and manim_files:
                     rerendered = _render_manim_segment_video(session_id, segment.id, manim_files)
                     if rerendered:
@@ -348,15 +353,14 @@ def _collect_segment_video_tracks(
             elif medium == "html":
                 html_key = f"{plan.project_id}.html.{segment.id}.approved"
                 html_files = _extract_artifact_files(record_by_key.get(html_key))
-                video = _latest_existing_video(html_files)
+                video = _approved_video(record_by_key.get(html_key))
                 if not video and html_files:
                     rerendered = _render_html_segment_video(session_id, segment.id, html_files)
                     if rerendered:
                         video = Path(rerendered)
             else:
                 svg_key = f"{plan.project_id}.svg.{segment.id}.approved"
-                svg_files = _extract_artifact_files(record_by_key.get(svg_key))
-                video = _latest_existing_video(svg_files)
+                video = _approved_video(record_by_key.get(svg_key))
 
             if video:
                 path = str(video)
@@ -376,8 +380,7 @@ def _collect_segment_video_tracks(
 
     fallback: list[str] = []
     for record in approved_records:
-        files = _extract_artifact_files(record)
-        video = _latest_existing_video(files)
+        video = _approved_video(record)
         if video:
             fallback.append(str(video))
     tracks["ordered"] = fallback
