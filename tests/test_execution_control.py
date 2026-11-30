@@ -145,10 +145,9 @@ def test_logged_process_owns_descendants_when_parent_exits_immediately(tmp_path,
         if pid_file.exists():
             try:
                 process = psutil.Process(int(pid_file.read_text()))
+                assert not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
             except psutil.NoSuchProcess:
                 pass
-            else:
-                assert not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
     finally:
         timer.join()
         if pid_file.exists():
