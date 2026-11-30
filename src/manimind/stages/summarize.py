@@ -35,6 +35,7 @@ def _source_findings_cache(plan, chunks):
     from ..execution_control import digest
     root = Path(__file__).resolve().parents[3]
     paths = [root/'src/manimind/prompt_system.py',root/'src/manimind/context_assembly.py',
+             root/'resources/skills/paper-research/SKILL.md',
              root/'resources/prompts/roles/explorer.md',*list((root/'resources/prompts/shared').glob('*.md'))]
     prompt_hashes = {str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     coverage = [{k:v for k,v in chunk.items() if k!='excerpt'} for chunk in chunks]
