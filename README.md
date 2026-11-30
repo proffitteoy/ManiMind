@@ -34,6 +34,12 @@ model work have separate resource limits, and captions share the rendering pool.
 The terminal shows actual queued tasks, model waits and frame progress.
 See the [configuration and measured scope](docs/运行性能优化-2026-11-29.md).
 
+Human-edited Markdown scripts remain authoritative after import. Image-review
+rejections return to the original shot worker for bounded automatic repair and
+independent re-review, while preserving the recording and unaffected media.
+Caption timing can use verified ASR word boundaries without inventing human
+confirmation. See the [incremental fixes and validation scope](docs/完整流程调试与增量修复-2026-11-30.md).
+
 ## What it gives you
 
 - **A reviewable production process.** Inspect the script, full narration,
