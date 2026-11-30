@@ -16,6 +16,20 @@ from manimind.models import SourceBundle, SegmentSpec, SegmentModality
 from manimind.workflow import build_project_plan
 
 
+def test_logged_process_keeps_exit_status_and_redacted_output(tmp_path, monkeypatch):
+    import sys
+    from manimind.execution_control import run_logged_process
+
+    monkeypatch.setenv('TEST_API_KEY', 'fake-test-key-1234')
+    log = tmp_path/'process.log'
+    result = run_logged_process([sys.executable, '-c',
+        'print("fake-test-key-1234"); raise SystemExit(4)'], log_path=log, timeout=3)
+    assert result.returncode == 4
+    assert result.stdout == '<redacted>\n'
+    assert log.read_text(encoding='utf-8') == result.stdout
+    assert result.metrics['elapsed_seconds'] > 0
+
+
 def test_logged_process_does_not_start_after_stop(tmp_path):
     import sys
     from manimind.execution_control import run_logged_process
@@ -68,6 +82,7 @@ def test_logged_process_timeout_reaps_descendants(tmp_path, parent_exits):
         with pytest.raises(subprocess.TimeoutExpired):
             run_logged_process([sys.executable, '-u', '-c', parent, grandchild,
                                 str(pid_file), str(completed)], timeout=.8)
+        assert pid_file.is_file(), 'descendant did not reach the test workload'
         assert not completed.exists()
         process = psutil.Process(int(pid_file.read_text())) if pid_file.exists() else None
         assert process is None or not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
