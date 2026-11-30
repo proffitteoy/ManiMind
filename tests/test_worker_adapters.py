@@ -450,7 +450,9 @@ def test_real_worker_harness_sends_each_tool_error_back_to_the_worker_model(tmp_
         assert body['model']=='deepseek-flash'
         feedback=json.loads(next(message['content'] for message in reversed(body['messages'])
                                  if message['role']=='tool'))
-        assert f'failure {index}' in feedback['traceback']
+        assert 'traceback' not in feedback
+        diagnostic = json.loads(Path(feedback['evidence'][0]['path']).read_text(encoding='utf-8'))
+        assert f'failure {index}' in json.dumps(diagnostic)
         written = next(call for message in body['messages'] for call in message.get('tool_calls', [])
                        if call['function']['name']=='write_source')
         assert json.loads(written['function']['arguments'])['content']==text
@@ -469,3 +471,84 @@ def test_html_tool_feedback_keeps_stdout_and_full_stderr(tmp_path,monkeypatch):
     with pytest.raises(WorkerExecutionError) as failed:render_html_to_video(tmp_path,tmp_path/'scene.mp4')
     assert tail in str(failed.value) and 'browser context before error' in str(failed.value)
     assert secret not in str(failed.value)
+
+
+@pytest.mark.parametrize('backend', ['manimce','manimgl'])
+def test_manim_reuses_render_after_qa_failure_and_freezes_attempt_evidence(tmp_path, monkeypatch, backend):
+    from production_fixtures import visual_report
+    monkeypatch.setenv('MANIMIND_MANIM_BACKEND',backend)
+    monkeypatch.setenv('MANIMIND_MANIMGL_PATH',str(tmp_path/'manimgl'))
+    monkeypatch.setattr('manimind.worker_adapters._find_tool',lambda *args:str(tmp_path/'manim'))
+    package = 'manimlib' if backend=='manimgl' else 'manim'
+    _install_worker_model(monkeypatch, f'from {package} import *\nclass SegmentSeg1Scene(Scene):\n    def construct(self):\n        pass\n')
+    renders, inspections = [], []
+    def render(**kwargs):
+        renders.append(kwargs)
+        (kwargs['media_dir']/'SegmentSeg1Scene.mp4').write_bytes(b'fixed rendered media')
+        return True, 'actual renderer log'
+    def inspect(path, **kwargs):
+        inspections.append(path)
+        if len(inspections)==1:
+            raise RuntimeError('visual_quality_failed:fixture QA interruption')
+        return visual_report(path, **kwargs)
+    monkeypatch.setattr('manimind.worker_adapters._render_scene',render)
+    monkeypatch.setattr('manimind.worker_adapters.inspect_video',inspect)
+    plan=_plan(tmp_path)
+    result=ManimWorkerAdapter().render(plan=plan,segment=plan.segments[0],
+        task=_task('render.seg-1.manim','manim_worker'),session_id='cache-test',shared_context=_shared_context())
+    assert len(renders)==1 and len(inspections)==2 and result.metadata['attempts']==2
+    assert renders[0]['scene_file'].name=='scene.py'
+    attempts=sorted((Path(plan.runtime_layout.output_dir)/'manim/seg-1/attempts').iterdir())
+    assert len(attempts)==2
+    for attempt in attempts:
+        assert (attempt/'scene.mp4').read_bytes()==b'fixed rendered media'
+        assert (attempt/'render.log').read_text(encoding='utf-8')=='actual renderer log'
+
+
+def test_render_environment_ignores_qa_rules_but_tracks_fonts_and_fps(tmp_path, monkeypatch):
+    from manimind.worker_adapters import _render_environment_key
+    root=Path(__file__).resolve().parents[1]
+    read=Path.read_bytes
+    original=_render_environment_key('html')
+    monkeypatch.setattr(Path,'read_bytes',lambda p:read(p)+(b' changed QA' if p==root/'src/manimind/visual_quality.py' else b''))
+    assert _render_environment_key('html')==original
+    font=next((root/'resources/skills/html-animation/fonts').glob('*.ttf'))
+    monkeypatch.setattr(Path,'read_bytes',lambda p:read(p)+(b' changed font' if p==font else b''))
+    assert _render_environment_key('html')!=original
+    monkeypatch.setattr(Path,'read_bytes',read)
+    monkeypatch.setenv('MANIMIND_RENDER_FPS','24')
+    assert _render_environment_key('html')!=original
+
+
+def test_outer_worker_cache_rechecks_changed_qa_and_renderer_settings(tmp_path, monkeypatch):
+    from production_fixtures import visual_report
+    monkeypatch.setenv('MANIMIND_MANIM_BACKEND','manimce')
+    monkeypatch.setattr('manimind.worker_adapters._find_tool',lambda *args:str(tmp_path/'manim'))
+    code='from manim import *\nclass SegmentSeg1Scene(Scene):\n    def construct(self):\n        pass\n'
+    _install_worker_model(monkeypatch,code)
+    renders, inspections = [], []
+    def render(**kwargs):
+        renders.append(kwargs)
+        (kwargs['media_dir']/'SegmentSeg1Scene.mp4').write_bytes(b'fixed video')
+        return True,'actual render log'
+    def inspect(path,**kwargs):
+        inspections.append(path)
+        return visual_report(path,**kwargs)
+    monkeypatch.setattr('manimind.worker_adapters._render_scene',render)
+    monkeypatch.setattr('manimind.worker_adapters.inspect_video',inspect)
+    plan=_plan(tmp_path)
+    kwargs=dict(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.manim','manim_worker'),
+                session_id='cache-layers',shared_context=_shared_context())
+    first=ManimWorkerAdapter().render(**kwargs)
+    monkeypatch.setenv('MANIMIND_FRAME_OCR_COMMAND',json.dumps(['fixture-ocr','{input}','{output}']))
+    second=ManimWorkerAdapter().render(**kwargs)
+    assert len(renders)==1 and len(inspections)==2
+    assert first.metadata['llm_generation']['agent_work_id']!=second.metadata['llm_generation']['agent_work_id']
+    cached=ManimWorkerAdapter().render(**kwargs)
+    assert cached.metadata['tool_cache_hit']
+    assert cached.metadata['llm_generation']['request']['new_sends']==0
+    assert second.metadata['llm_generation']['request']['new_sends']>0
+    assert cached.metadata['llm_generation']['token_usage']==second.metadata['llm_generation']['token_usage']
+    assert len(inspections)==2
+    ManimWorkerAdapter(quality='qm').render(**kwargs)
+    assert len(renders)==2 and len(inspections)==3

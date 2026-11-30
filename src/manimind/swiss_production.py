@@ -217,7 +217,9 @@ def compose_shot(slots: dict, shot: dict) -> str:
     document = re.sub(r'(<div id="hudrow"><span>).*?(</span>)',
                       lambda m:m[1]+html.escape(shot['title'])+m[2], document)
     bridge = (SKILL/'export-bridge.js').read_text(encoding='utf-8')
-    bridge = bridge.replace('__MANIMIND_STYLE_PROFILE__', (ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
+    profile = json.loads((ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
+    bridge = bridge.replace('__MANIMIND_STYLE_PROFILE__', json.dumps(
+        {key:profile[key] for key in ('colors','sizes_px')}, ensure_ascii=False))
     document = document.replace('/* ===== [不动] 时间轴引擎 ===== */', bridge+'\n/* ===== [不动] 时间轴引擎 ===== */')
     contract = """
 window.__timelines={scene:{duration:()=>DUR/1000,seek(seconds){
