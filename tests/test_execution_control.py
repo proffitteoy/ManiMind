@@ -37,7 +37,7 @@ def test_logged_process_passes_working_directory_and_input_file(tmp_path):
     folder = tmp_path/'task'
     folder.mkdir()
     source = tmp_path/'prompt.txt'
-    source.write_text('中英文 input\n', encoding='utf-8')
+    source.write_bytes('中英文 input\n'.encode('utf-8'))
     result = run_logged_process([sys.executable, '-c',
         'import json,os,sys; print(json.dumps([os.getcwd(),sys.stdin.buffer.read().decode("utf-8")]))'],
         cwd=folder, stdin_path=source, timeout=3)
