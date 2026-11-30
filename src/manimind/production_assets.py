@@ -78,7 +78,9 @@ def shot_view(plan, shots, *, require_complete=False):
     timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
     with wave.open(timing['complete_audio_path'], 'rb') as audio:
         count, rate = audio.getnframes(), audio.getframerate()
-    markers = measured_markers(plan, script)
+    from .streaming_audio import ready_candidates
+    stream_records = ready_candidates(plan)
+    markers = measured_markers(plan, script, stream_records=stream_records)
     formulas = _read(plan, 'formula.catalog').get('items', [])
     catalog = {f.get('id', 'formula-'+digest(f)[:16]):f['formula'] for f in formulas}
     result, seen, previous, text_end = [], set(), 0, 0
@@ -152,7 +154,8 @@ def shot_view(plan, shots, *, require_complete=False):
     if require_complete and (previous != count or text_end != len(text)):
         raise ValueError(f'shot_full_coverage_required:text={text_end}/{len(text)},audio={previous}/{count}')
     if require_complete:
-        require_audio_text_correspondence(plan, script, shots, timeline=timeline, words=words)
+        require_audio_text_correspondence(plan, script, shots, timeline=timeline, words=words,
+                                          stream_records=stream_records)
     return result
 
 
@@ -404,7 +407,7 @@ def legacy_checkpoint_identity(plan, checkpoint: str, targets: list[str] | None 
     return digest(value)
 
 
-def require_audio_text_correspondence(plan, script, shots, *, timeline, words):
+def require_audio_text_correspondence(plan, script, shots, *, timeline, words, stream_records=None):
     """Require content evidence in each shot, independently of listening approval.
 
     ASR spelling differences remain tolerable; a long unrecognized passage is
@@ -497,7 +500,8 @@ def require_audio_text_correspondence(plan, script, shots, *, timeline, words):
     stream_shots = {}
     if not (getattr(plan,'production_context',None) or {}).get('stream_candidate') and timing.get('stream_recording'):
         from .streaming_audio import ready_candidates
-        for record in ready_candidates(plan):
+        records = ready_candidates(plan) if stream_records is None else stream_records
+        for record in records:
             for shot in record['board']['shots']:
                 stream_shots[shot['shot_id']] = (shot, record['words'])
     for block in script['script_outline']:
