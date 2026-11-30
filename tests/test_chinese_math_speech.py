@@ -233,3 +233,20 @@ def test_analysis_policy_change_reuses_the_existing_take(plan, monkeypatch):
     finally:
         plan.production_context = None
     assert calls == [timing['complete_audio_sha256']] and wav.read_bytes() == original
+
+
+@pytest.mark.parametrize('tokens', [
+    'capital N is greater than or equal to x'.split(),
+    list('大写')+['N']+list('不小于')+['x'],
+])
+def test_formula_rate_counts_latin_words_and_han_glyphs_consistently(tmp_path, monkeypatch, tokens):
+    from production_fixtures import write_voice
+    from manimind.audio_quality import check_complete_take
+    separator = ' ' if tokens[0] == 'capital' else ''
+    reading = separator.join(tokens)
+    path = Path(write_voice(tmp_path/'rate.wav', reading, duration=len(tokens)*.5))
+    words = [{'text': token+separator, 'start_seconds': i*.5, 'end_seconds': (i+1)*.5} for i, token in enumerate(tokens)]
+    transcript = {'source':'asr', 'wav_sha256':hashlib.sha256(path.read_bytes()).hexdigest(), 'words':words}
+    monkeypatch.setattr('manimind.audio_quality.measure_loudness', lambda *a, **k: {'integrated_lufs':-18., 'true_peak_dbtp':-3.})
+    report = check_complete_take(path, reading, transcript=transcript, formula_readings=[reading])
+    assert 'dense_formula_pace' not in report['issues']

@@ -316,7 +316,8 @@ def check_production_audio(segments: dict[str, dict], outline: list[dict], *, re
             'human_listening':'pending'}
 
 
-COMPLETE_TAKE_POLICY = {'version':1,'max_prose_units_per_second':6.0,
+COMPLETE_TAKE_POLICY = {'version':2,'rate_unit':'CJK glyph or Latin word or number token; diagnostic only',
+    'max_prose_units_per_second':6.0,
     'max_formula_units_per_second':5.0,'max_adjacent_loudness_lu':3.0,
     'max_true_peak_dbtp':-1.0,'formula_pause_warning_seconds':1.2}
 
@@ -435,8 +436,9 @@ def check_complete_take(path: Path, spoken: str, *, transcript: dict | None = No
         if len(phrase)<4:continue
         for match in re.finditer(re.escape(phrase),actual):
             local=anchors[match.start():match.end()];first,last=local[0]['start_seconds'],local[-1]['end_seconds']
-            if len(phrase)/(last-first)>COMPLETE_TAKE_POLICY['max_formula_units_per_second']:
-                finding('dense_formula_pace',first,last,reading=reading)
+            pace=text_units(reading)/(last-first)
+            if pace>COMPLETE_TAKE_POLICY['max_formula_units_per_second']:
+                finding('dense_formula_pace',first,last,reading=reading,units_per_second=pace)
             if any(b['start_seconds']-a['end_seconds']>COMPLETE_TAKE_POLICY['formula_pause_warning_seconds'] for a,b in zip(local,local[1:])):
                 finding('fragmented_formula_speech',first,last,reading=reading)
     ranges=[];first=0
