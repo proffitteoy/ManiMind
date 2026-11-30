@@ -24,6 +24,18 @@ Manifest segments are initial planning hints. Their estimated duration is not
 an audio measurement or a production approval. Formal storyboarding happens
 after the full recording and measured timing are available.
 
+For local Windows VibeVoice production, the root launcher delegates to the existing
+speech launcher and requires an explicit manifest. Running `./start.ps1` alone only
+prints usage; it never resumes the previous video. Start with an offline check:
+
+```powershell
+./start.ps1 -Manifest configs/my-video.local.json -ReferenceAudio inputs/my-voice.wav -CheckOnly
+```
+
+Remove `-CheckOnly` to open the production console when the project brief and
+environment are ready. Local `*.local.json` manifests and archived media stay out
+of Git. See the [repository cleanup and archive record](仓库整理与成片归档-2026-11-30.md).
+
 ## 2. Configure model services
 
 The Python CLI does **not** load `.env`. Export variables in the process that
@@ -31,8 +43,8 @@ runs it. [.env.example](../.env.example) lists configurable fields; the optional
 local-speech launcher explicitly reads `.env`.
 
 Configure all three routes: primary text, independent review, and worker.
-Choose model IDs supported by your endpoint; the review model must accept
-images for visual review. For example, in PowerShell:
+Choose model IDs supported by your endpoint. Independent review checks text and
+mathematics; media delivery uses local integrity checks. For example, in PowerShell:
 
 ```powershell
 $env:MANIMIND_MODEL_PROVIDER = 'openai'
@@ -40,7 +52,7 @@ $env:MANIMIND_MODEL_BASE_URL = 'https://api.openai.com/v1'
 $env:MANIMIND_MODEL_WIRE_API = 'responses'
 $env:MANIMIND_MODEL = '<text-model-id>'
 $env:OPENAI_API_KEY = '<your API key>'
-$env:MANIMIND_REVIEW_MODEL = '<image-review-model-id>'
+$env:MANIMIND_REVIEW_MODEL = '<text-review-model-id>'
 $env:MANIMIND_WORKER_MODEL = '<worker-model-id>'
 $env:MANIMIND_WORKER_API_KEY = $env:OPENAI_API_KEY
 ```

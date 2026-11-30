@@ -20,6 +20,15 @@ build/
 # Environment
 .env
 docs/测试.md
+.claude/settings.local.json
+
+# Private production inputs and local manifests; public examples stay tracked.
+/inputs/speech-topology/
+/inputs/next-video/
+/inputs/*.pdf
+/inputs/演讲稿.md
+/configs/speech-topology-fresh-20261125.json
+/configs/*.local.json
 
 # Runtime artifacts
 runtime/cache/*
@@ -32,6 +41,7 @@ runtime/bootstrap-report.json
 runtime/doctor-report.json
 runtime/performance-profile.json
 runtime/engineering/
+runtime/inputs/
 runtime/pytest*/
 runtime/renderer-smoke/
 runtime/thirdparty-sync-report.json
@@ -52,6 +62,8 @@ logs/*
 .vscode/
 .idea/
 .worktrees/
+/.tmp/
+/.uv-python/
 *.swp
 *.swo
 *.tmp

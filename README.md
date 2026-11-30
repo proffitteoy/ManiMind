@@ -24,7 +24,7 @@ no model image judgement or automatic visual rework blocks delivery. Set
 Set `MANIMIND_STREAM_AUDIO=1` to overlap local VibeVoice narration with visual production. One continuous generation publishes finite PCM snapshots; measured ASR paragraphs can be planned and rendered while the rest of the take is still running. TTS, ASR and rendering share resource admission. After full-take listening, matching candidates are verified and reused; subtitles retain their measured timing checks, and final delivery uses local technical integrity checks. This mode is off by default. See [configuration](.env.example) and [implementation and validation](docs/运行性能优化-2026-11-29.md#整稿配音与画面重叠实施2026-11-30).
 
 **Early-stage software.** Narration supports Chinese, English and mixed text,
-with mathematical notation read in English. Production currently targets local
+with mathematical notation read according to the project's Chinese or historical English policy. Production currently targets local
 Windows workflows. Offline CI runs on Windows and Linux; complete media
 production on other platforms has not been validated. Model access, speech and
 rendering tools require configuration.
