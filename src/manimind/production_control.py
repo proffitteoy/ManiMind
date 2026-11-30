@@ -154,7 +154,11 @@ def _work_bindings(plan,action: str) -> dict:
                   root/'src/manimind/runtime_store.py',root/'src/manimind/task_board.py']
         if os.environ.get('MANIMIND_TTS_PROVIDER')=='vibevoice':
             from .performance import profile_path
-            paths.append(profile_path())
+            from .streaming_audio import enabled
+            if not enabled():
+                paths.append(profile_path())
+            else:
+                paths.append(root/'src/manimind/streaming_audio.py')
             paths.append(root/'src/manimind/local_speech.py')
             for name in ('MANIMIND_LOCAL_TTS_MODEL_DIR','MANIMIND_LOCAL_ASR_MODEL_DIR'):
                 if os.environ.get(name): paths.append(Path(os.environ[name])/'manimind-model.json')
@@ -191,6 +195,10 @@ def _work_bindings(plan,action: str) -> dict:
     bindings={**_sources(plan),**{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}}
     if action=='audio' and os.environ.get('MANIMIND_TTS_PROVIDER')=='vibevoice':
         bindings['local_speech_configuration']=work_input_sha256('local_speech_configuration')
+        from .streaming_audio import enabled
+        if enabled():
+            bindings['stream_speech_settings']=work_input_sha256('stream_speech_settings')
+            bindings.update(_visual_bindings())
     if action in {'storyboard','batch','samples','repair','final'}:
         bindings.update(_visual_bindings())
     return bindings
@@ -444,6 +452,19 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
                         for k in ('max_sends','max_input_bytes','max_output_tokens','max_images','estimated_sends')},
               'pricing':{'known_cost_upper':known,'unknown_cost_sends':unknown,'budget':policy.get('budget'),
                          'basis':'Only explicit finite limits yield an upper bound; estimated_sends is a planning estimate, not an enforced limit.'}}
+    if action=='audio' and os.environ.get('MANIMIND_TTS_PROVIDER')=='vibevoice':
+        from .streaming_audio import enabled
+        if enabled():
+            result['stream_candidates'] = {'enabled':True, 'scope':'measured complete paragraphs of this take',
+                'operations':'existing storyboard and worker tasks; exact lists frozen before dispatch',
+                'limits':'shared project ledger, budget, policy and stop signal',
+                'approval':'candidate only; full recording listening and final review remain required'}
+            estimate = len(_read(plan,'narration.script').get('script_outline',[]))*3*(1+corrections)
+            result['stream_candidates']['estimated_sends'] = estimate
+            result['stream_candidates']['cost_basis'] = 'physical shot count is discovered by measured planning; upper bound unknown'
+            result['totals'].update({key:None for key in ('max_sends','max_input_bytes','max_output_tokens','max_images')})
+            result['totals']['estimated_sends'] += estimate
+            result['pricing']['unknown_cost_sends'] += estimate
     result['work_id'] = digest({'work':result, 'revision':state['revisions'], 'sources':_sources(plan)})
     return result
 
@@ -783,6 +804,12 @@ def commit_storyboard(plan, session_id, master, previous, source_manifest):
         if (task.stage==PipelineStage.DISPATCH and task.id.split('.')[1] in changed
                 or task.stage in {PipelineStage.REVIEW,PipelineStage.POST_PRODUCE,PipelineStage.PACKAGE}):
             task.status=TaskStatus.PENDING
+    if master.get('stream_adoptions'):
+        from .streaming_audio import ready_candidates, adopt_media
+        records = [r for r in ready_candidates(plan) if r['reference'] in master['stream_adoptions']]
+        if len(records)!=len(master['stream_adoptions']):
+            raise ValueError('stream_adoption_evidence_changed')
+        adopt_media(plan,session_id,records)
     persist_plan_snapshot(plan=plan,session_id=session_id,source_manifest=source_manifest)
 
 

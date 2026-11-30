@@ -308,6 +308,9 @@ def _controlled_worker(function):
                 'formulas': shared.get('formula_catalog'), 'revision': [load_control(plan).get('revisions',{}).get(segment.id,0),load_control(plan).get('revisions',{}).get(target,0)],
                 'timing': timing.get('segments', {}).get(segment.id),
                 'rules': hashlib.sha256((Path(__file__).resolve().parents[2] / 'configs/visual-style.json').read_bytes()).hexdigest()}
+        if (plan.production_context or {}).get('stream_candidate'):
+            from .streaming_audio import require_candidate
+            deps['stream_candidate'] = require_candidate(plan)
         with request_task(plan, kwargs['session_id'], task_id=task.id, stage='dispatch',
                           profile=task.owner_role.removesuffix('_worker'), target=target,
                           dependencies=deps, recipe='render'):

@@ -135,6 +135,8 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
     import subprocess
     import threading
     from collections import deque
+    if stop_path is None and current_task() is not None:
+        stop_path = current_task()['root']/'stop-requested'
     started, last = time.monotonic(), time.monotonic()
     messages, lines = queue.Queue(maxsize=2048), deque(maxlen=16000)
     flags = subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
@@ -289,7 +291,12 @@ def work_input_sha256(name: str) -> str | None:
             'MANIMIND_LOCAL_SPEECH_PYTHON','MANIMIND_LOCAL_TTS_MODEL_DIR','MANIMIND_LOCAL_ASR_MODEL_DIR',
             'MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO','MANIMIND_AUDIO_TRANSCRIPT_COMMAND','MANIMIND_LOCAL_SPEECH_TIMEOUT',
             'MANIMIND_TTS_CPU_THREADS','MANIMIND_ASR_CPU_THREADS','MANIMIND_TTS_ATTENTION',
-            'MANIMIND_PERFORMANCE_PROFILE')})
+            'MANIMIND_PERFORMANCE_PROFILE','MANIMIND_STREAM_AUDIO',
+            'MANIMIND_STREAM_WINDOW_SECONDS','MANIMIND_STREAM_OVERLAP_SECONDS',
+            'MANIMIND_STREAM_STEP_SECONDS','MANIMIND_STREAM_TTS_MEMORY_MB','MANIMIND_STREAM_ASR_MEMORY_MB')})
+    if name == 'stream_speech_settings':
+        from .streaming_audio import settings
+        return digest(settings())
     path = Path(name)
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
@@ -347,6 +354,9 @@ def controlled_role(function):
                 'candidate': payload.get('candidate_sha256'),
                 'operation_key':payload.get('operation_key'),
                 'segments': [(s.id, s.narration, s.formulas) for s in plan.segments]}
+        if (plan.production_context or {}).get('stream_candidate'):
+            from .streaming_audio import require_candidate
+            deps['stream_candidate'] = require_candidate(plan)
         if plan.source_bundle.creative_brief:
             deps['creative_brief'] = plan.source_bundle.creative_brief
             deps['narrative'] = (plan.production_context or {}).get('versions', {}).get('narrative')
@@ -382,6 +392,9 @@ def request_task(plan, session_id: str, *, task_id: str, stage: str,
                  profile: str, dependencies: Any, target: str = '', recipe: str = '',
                  partition: dict | None = None):
     root = Path(plan.runtime_layout.project_context_dir)
+    if (getattr(plan,'production_context',None) or {}).get('stream_candidate'):
+        from .streaming_audio import require_candidate
+        root = Path(require_candidate(plan)['parent_project_dir'])
     if (root/'stop-requested').exists():
         raise RequestBlocked('execution_stop_requested')
     policy_path = root / 'execution-policy.json'

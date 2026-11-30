@@ -15,6 +15,12 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
     from ..audio_timeline import validate_timeline, measured_audio_words
     from ..production_assets import shot_view, require_audio_text_correspondence
     from ..swiss_production import validate_shot_plan
+    from ..streaming_audio import require_candidate, ready_candidates
+    candidate_context = (plan.production_context or {}).get('stream_candidate')
+    if candidate_context:
+        require_candidate(plan)
+    records = ready_candidates(plan)
+    locked = [shot for record in records for shot in record['board']['shots']]
     # Full-storyboard planning requires measured paragraph ranges, but does not
     # require confirmed sentence subtitles or repeat the listening approval.
     words=measured_audio_words(plan)
@@ -35,8 +41,18 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
         '所有媒介的单个视觉节拍最长45秒，长Manim镜头必须有多个实测锚点和具体动作。',
         'JSON包含shots数组、storyboard_master、handoff_notes。每镜包含shot_id、text_spans=[{start_char,end_char}]（Unicode半开区间）、'
         'start_sample、end_sample（完整WAV半开采样范围）、renderer=html|manim|svg、title、reason、formula_refs、visual_beats、worker_instructions。')
+    if candidate_context:
+        recipe.focus = '为整稿生成期间已实测的当前段落制作候选分镜'
+        recipe.extra_rules.append('当前是显式 audio_prefix_candidate：输入只有一个已定位完整段落，'
+            '范围覆盖当前有限WAV与当前正文视图，采样和字符均从0开始。尚未整体试听，不声称批准；'
+            'shot_id 必须使用 candidate_scope.shot_prefix。完整录音及试听后由原Graph核验采纳。')
     def validate(value):
         try:
+            if candidate_context and any(not shot.get('shot_id','').startswith(candidate_context['shot_prefix'])
+                                         for shot in value.get('shots',[])):
+                raise ValueError('stream_shot_prefix_required:'+candidate_context['shot_prefix'])
+            if any(shot not in value.get('shots',[]) for shot in locked):
+                raise ValueError('verified_stream_shots_must_be_preserved')
             shot_view(plan,value.get('shots'),require_complete=True)
             if value.get('handoff_notes',{}).get('blocking_issues'):
                 raise ValueError('storyboard_blocking_issues:'+json.dumps(value['handoff_notes']['blocking_issues'],ensure_ascii=False))
@@ -48,6 +64,9 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
         payload={'full_text':text,'blocks':script['script_outline'],'formula_catalog':formulas,
                  'audio_timeline':timeline,'measured_sample_markers':markers,
                  'measured_audio_words':measured_audio_words(plan),
+                 **({'candidate_scope':{'shot_prefix':candidate_context['shot_prefix']}} if candidate_context else {}),
+                 **({'locked_shots':locked,
+                     'locked_shots_instruction':'原样保留已核验镜头，仅补齐其余正文和采样区间。'} if locked else {}),
                  'previous_shots':previous.get('shots',[]),'research_summary':read_project_output(plan,'research.summary')},
         prompt_cache=PromptSectionCache(),validate=validate)
     validate(reply)
@@ -57,7 +76,9 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
     master={**reply,'script_outline':outline,'media_choices':choices,
             'planner_brief':{**script.get('planner_brief',{}),'segment_priorities':[{'segment_id':c['segment_id'],
                 'primary_worker_path':c['renderer']} for c in choices]}}
-    html=[r for r in outline if r['modality']=='html']
+    saved_html = [s for record in records for s in record['board'].get('swiss_shots',[])]
+    saved_ids = {s['segment_id'] for s in saved_html}
+    html=[r for r in outline if r['modality']=='html' and r['segment_id'] not in saved_ids]
     if html:
         def validate_html(value):
             value['swiss_shots']=validate_shot_plan(value.get('swiss_shots'),html,normalize=True)
@@ -67,4 +88,9 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
             payload={'entries':html,'visual_references':visual_reference_context()},
             prompt_cache=PromptSectionCache(),validate=validate_html)
         validate_html(value);master['swiss_shots']=value['swiss_shots']
+    if saved_html:
+        master['swiss_shots'] = saved_html+master.get('swiss_shots',[])
+        validate_shot_plan(master['swiss_shots'],[r for r in outline if r['modality']=='html'])
+    if records:
+        master['stream_adoptions'] = [r['reference'] for r in records]
     return master

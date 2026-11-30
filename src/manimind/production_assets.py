@@ -497,6 +497,12 @@ def require_audio_text_correspondence(plan, script, shots, *, timeline, words):
     alignment = (json.loads(receipt.read_text(encoding='utf-8')).get('alignment')
                  if not words and receipt.is_file() else None)
     confirmed, offset = [], 0
+    stream_shots = {}
+    if not (getattr(plan,'production_context',None) or {}).get('stream_candidate') and timing.get('stream_recording'):
+        from .streaming_audio import ready_candidates
+        for record in ready_candidates(plan):
+            for shot in record['board']['shots']:
+                stream_shots[shot['shot_id']] = (shot, record['words'])
     for block in script['script_outline']:
         span = timeline['segments'].get(block['segment_id'], {})
         position = offset
@@ -528,7 +534,12 @@ def require_audio_text_correspondence(plan, script, shots, *, timeline, words):
         if not expected:
             continue
         expected_units,expected_spans=comparison_units(''.join(spoken[index] for index,_,_ in selected))
-        actual_units,_=comparison_units(' '.join(w['text'] for w in words
+        measured = stream_shots.get(shot['shot_id'])
+        # Frozen window words measure the same final PCM for this exact shot;
+        # complete-take ASR and subtitle measurements retain their own source.
+        local_words = measured[1] if measured and all(shot.get(k)==measured[0].get(k)
+            for k in ('start_sample','end_sample','text_spans')) else words
+        actual_units,_=comparison_units(' '.join(w['text'] for w in local_words
                          if first <= w['start_sample'] < w['end_sample'] <= last))
         matched = set()
         for match in SequenceMatcher(None, expected_units, actual_units, autojunk=False).get_matching_blocks():

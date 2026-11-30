@@ -83,8 +83,12 @@ def run_dispatch_stage(
 ) -> dict[str, Any]:
     from ..production_quality import require_preproduction,require_audio_timing
     script_payload = require_output_payload(plan, session_id, f"{plan.project_id}.narration.script")
-    require_preproduction(script_payload,plan)
-    require_audio_timing(plan,script_payload)
+    if (plan.production_context or {}).get('stream_candidate'):
+        from ..streaming_audio import require_candidate
+        require_candidate(plan)
+    else:
+        require_preproduction(script_payload,plan)
+        require_audio_timing(plan,script_payload)
     summarize_context = load_summarize_context(plan, session_id)
     plan_context = load_plan_context(plan, session_id)
     planner_brief = plan_context["planner_brief"]
