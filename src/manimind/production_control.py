@@ -775,6 +775,12 @@ def begin_stage(plan, state):
 
 def commit_storyboard(plan, session_id, master, previous, source_manifest):
     """Commit a verified storyboard and apply the existing route invalidation."""
+    records = []
+    if master.get('stream_adoptions'):
+        from .streaming_audio import ready_candidates, adopt_media
+        records = [r for r in ready_candidates(plan) if r['reference'] in master['stream_adoptions']]
+        if len(records)!=len(master['stream_adoptions']):
+            raise ValueError('stream_adoption_evidence_changed')
     # Save only the fully verified view; manuscript approval stays independent.
     _write(plan,'storyboard.master',master)
     sync_routes(plan)
@@ -783,11 +789,7 @@ def commit_storyboard(plan, session_id, master, previous, source_manifest):
         if (task.stage==PipelineStage.DISPATCH and task.id.split('.')[1] in changed
                 or task.stage in {PipelineStage.REVIEW,PipelineStage.POST_PRODUCE,PipelineStage.PACKAGE}):
             task.status=TaskStatus.PENDING
-    if master.get('stream_adoptions'):
-        from .streaming_audio import ready_candidates, adopt_media
-        records = [r for r in ready_candidates(plan) if r['reference'] in master['stream_adoptions']]
-        if len(records)!=len(master['stream_adoptions']):
-            raise ValueError('stream_adoption_evidence_changed')
+    if records:
         adopt_media(plan,session_id,records)
     persist_plan_snapshot(plan=plan,session_id=session_id,source_manifest=source_manifest)
 
