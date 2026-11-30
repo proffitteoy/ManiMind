@@ -182,13 +182,13 @@ def test_worker_uses_actual_context_and_preserves_truncated_candidate(tmp_path,m
         with wave.open(str(path),'wb') as current:
             current.setnchannels(1);current.setsampwidth(2);current.setframerate(rate)
             current.writeframes(np.rint(values*32768).astype('<i2').tobytes())
-    monkeypatch.setitem(sys.modules,'torch',SimpleNamespace(set_num_threads=lambda _:None,
+    monkeypatch.setitem(sys.modules,'torch',SimpleNamespace(set_num_threads=lambda _:None,set_num_interop_threads=lambda _:None,
         float32='fp32',inference_mode=nullcontext))
     monkeypatch.setitem(sys.modules,'soundfile',SimpleNamespace(write=save))
     monkeypatch.setitem(sys.modules,'transformers',SimpleNamespace(set_seed=lambda _:None,
         AutoProcessor=SimpleNamespace(from_pretrained=lambda *a,**kw:processor),
         AutoModelForTextToWaveform=SimpleNamespace(from_pretrained=lambda *a,**kw:(
-            pytest.fail('VibeVoice audio tokenizer requires eager attention') if kw.get('attn_implementation')!='eager' else model))))
+            pytest.fail('VibeVoice audio tokenizer requires eager attention') if kw.get('attn_implementation')!={'':'eager','text_config':'sdpa'} else model))))
     output=tmp_path/'complete.wav'
     if eos:
         local_speech.synthesize(tmp_path,tmp_path/'ref.wav',text,output,23)

@@ -19,6 +19,46 @@ import sqlite3
 import time
 from typing import Any, Callable
 from functools import wraps
+from threading import RLock
+
+
+PART_LABELS = {
+    'facts': '资料研究', 'narrative': '叙事路线选择', 'script': '讲稿编写与复核',
+    'audio': '配音与实测对齐', 'storyboard': '镜头规划', 'samples': '代表样片制作',
+    'batch': '画面批量制作', 'repair': '局部返工', 'captions': '字幕制作',
+    'final': '全片独立审核', 'delivery': '成片交付',
+    'spoken-reading': '数学读法转换', 'spoken-reading-audit': '数学读法独立审核',
+    'prosody': '配音断句与停顿', 'prosody-audit': '断句独立审核',
+    'explorer-findings': '读取资料', 'lead-summary': '汇总研究', 'planner-brief': '讲解规划',
+    'narrative-options': '拟定叙事路线', 'continuous-script': '撰写完整讲稿',
+    'humanizer-editorial': '讲稿语言编辑', 'script-preflight': '讲稿独立审核',
+    'script-repair': '讲稿定向修订', 'coordinator-storyboard': '讲稿结构整理',
+    'approved-visual-plan': '视觉规划', 'audio-visual-plan': '按实测录音规划镜头',
+    'swiss-shot-plan': '卡片墙镜头设计', 'review-draft': '汇总全片审核',
+    'visual-unit-review': '镜头图片独立审核', 'html-worker': 'HTML 画面制作',
+    'svg-worker': 'SVG 画面制作', 'manim-generate': 'Manim 动画制作',
+    'manim-repair': 'Manim 动画修复', 'ingest': '导入资料', 'humanizer': '核对原文证据',
+    'run-to-review': '推进制作',
+}
+_progress_lock = RLock()
+
+
+def progress_event(kind, task, label, *, state='progress', **data):
+    """Ephemeral display events only; checkpoints and the ledger own all state."""
+    if os.environ.get('MANIMIND_PROGRESS_LOG', '1').lower() in {'0', 'false', 'off', 'no'}:
+        return
+    row = {'kind': kind, 'task': task, 'label': label, 'state': state, **data}
+    with _progress_lock:
+        if os.environ.get('MANIMIND_PROGRESS_EVENTS') == '1':
+            print('[manimind-progress] ' + json.dumps(row, ensure_ascii=False), flush=True)
+        else:
+            counts = (f" {data['completed']:g}/{data['total']:g}{data.get('unit', '项')}"
+                      if data.get('total') else '')
+            detail = (' · ' + str(data['detail'])) if data.get('detail') else ''
+            if kind=='resources':
+                detail = f" · 运行 {data.get('active',0)}/{data.get('workers',0)} · 排队 {data.get('queued',0)}"
+            verb = {'started': '开始', 'completed': '完成', 'failed': '失败'}.get(state, '进行中')
+            print(f'[manimind] {verb} · {label}{counts}{detail}', flush=True)
 
 
 def worker_limit(name: str, default: int = 3) -> int:
@@ -28,11 +68,29 @@ def worker_limit(name: str, default: int = 3) -> int:
         return default
 
 
-def bounded_map(function, items, *, max_workers: int = 3) -> list:
+def bounded_map(function, items, *, max_workers: int = 3, progress_label=None) -> list:
     """Keep input order, with only one in-flight item per worker."""
     items = list(items)
+    completed = 0
+    def report(state='progress', active=0):
+        if progress_label:
+            progress_event('group', progress_label, progress_label, state=state,
+                completed=completed, total=len(items), active=active,
+                workers=min(max_workers, len(items)))
+    report('started')
     if max_workers <= 1 or len(items) <= 1:
-        return [function(item) for item in items]
+        results = []
+        try:
+            for item in items:
+                report(active=1)
+                results.append(function(item))
+                completed += 1
+                report(active=0)
+        except BaseException:
+            report('failed')
+            raise
+        report('completed')
+        return results
     results = [None] * len(items)
     remaining = iter(enumerate(items))
     with ThreadPoolExecutor(max_workers=min(max_workers, len(items))) as pool:
@@ -41,19 +99,24 @@ def bounded_map(function, items, *, max_workers: int = 3) -> list:
             for _ in range(min(max_workers, len(items))):
                 index, item = next(remaining)
                 pending[pool.submit(function, item)] = index
+            report(active=len(pending))
             while pending:
                 done, _ = wait(pending, return_when=FIRST_COMPLETED)
                 for future in done:
                     results[pending.pop(future)] = future.result()
+                    completed += 1
                 for _ in done:
                     entry = next(remaining, None)
                     if entry is not None:
                         index, item = entry
                         pending[pool.submit(function, item)] = index
+                report(active=len(pending))
         except BaseException:
             for future in pending:
                 future.cancel()
+            report('failed')
             raise
+    report('completed')
     return results
 
 
@@ -65,7 +128,8 @@ def redact_log(text: str) -> str:
     return re.sub(r'(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+', r'\1<redacted>', text)
 
 
-def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_path=None):
+def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_path=None,
+                       stdin_path=None, cwd=None, progress_label=None, on_output=None, progress_task=None):
     """Stream diagnostics to disk; show real progress and a 15 second heartbeat."""
     import queue
     import subprocess
@@ -99,9 +163,26 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
         finally:
             messages.put(None)
     threading.Thread(target=collect,daemon=True).start()
+    peak_memory, last_memory = 0, 0
+    try:
+        import psutil
+    except ImportError:
+        observed_process = None
+    else:
+        try:
+            observed_process = psutil.Process(child.pid)
+        except psutil.Error:
+            observed_process = None
     try:
         finished = False
         while not finished:
+            if observed_process is not None and time.monotonic()-last_memory >= .5:
+                last_memory = time.monotonic()
+                try:
+                    peak_memory = max(peak_memory, sum(process.memory_info().rss for process in
+                        [observed_process, *observed_process.children(recursive=True)] if process.is_running()))
+                except (psutil.Error, OSError):
+                    pass
             if timeout and time.monotonic()-started>timeout:
                 raise subprocess.TimeoutExpired(command,timeout)
             try:
@@ -115,9 +196,25 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
                 lines.append(safe)
                 if handle:
                     handle.write(safe); handle.flush()
-                if safe.startswith('[manimind]'):
+                handled = on_output(safe) if on_output else False
+                if progress_task and not safe.startswith('[manimind-progress]'):
+                    import re
+                    match = re.search(r'(\d+)\s*/\s*(\d+)', safe)
+                    if match and ('Animation ' in safe or 'frame ' in safe):
+                        progress_event('task', progress_task, progress_label or '渲染',
+                            detail=safe.strip()[:180])
+                if not handled and safe.startswith('[manimind-progress] '):
+                    if os.environ.get('MANIMIND_PROGRESS_EVENTS')=='1':
+                        print(safe.rstrip(),flush=True)
+                    else:
+                        try:
+                            event=json.loads(safe[len('[manimind-progress] '):])
+                            progress_event(**event)
+                        except (ValueError,TypeError,KeyError):
+                            pass
+                elif not handled and safe.startswith('[manimind]'):
                     print(safe.rstrip(),flush=True)
-                elif safe.startswith('{'):
+                elif not handled and safe.startswith('{'):
                     try:
                         row = json.loads(safe)
                         if 'chunk' in row and 'quality' in row:
@@ -125,10 +222,17 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
                                   +('通过' if row['quality']['status']=='pass' else '自动返修'),flush=True)
                     except (ValueError,KeyError,TypeError):
                         pass
-            if time.monotonic()-last>=15:
-                print(f'[manimind] 仍在处理，已用时 {int(time.monotonic()-started)} 秒',flush=True)
+            if on_output:
+                on_output(None)
+            if not finished and child.poll() is None and time.monotonic()-last>=15:
+                elapsed=int(time.monotonic()-started)
+                clock=f'{elapsed//3600:02d}:{elapsed//60%60:02d}:{elapsed%60:02d}'
+                if not on_output:
+                    print(f'[manimind][{progress_label or "外部任务"}] 仍在处理，已用时 {clock}',flush=True)
                 last=time.monotonic()
-        return subprocess.CompletedProcess(command,child.wait(),''.join(lines),'')
+        result = subprocess.CompletedProcess(command,child.wait(),''.join(lines),'')
+        result.metrics = {'elapsed_seconds':time.monotonic()-started, 'peak_memory_bytes':peak_memory}
+        return result
     except BaseException:
         if stop_path:
             Path(stop_path).write_text('stop',encoding='utf-8')
@@ -180,7 +284,9 @@ def work_input_sha256(name: str) -> str | None:
     if name == 'local_speech_configuration':
         return digest({key:os.environ.get(key) for key in (
             'MANIMIND_LOCAL_SPEECH_PYTHON','MANIMIND_LOCAL_TTS_MODEL_DIR','MANIMIND_LOCAL_ASR_MODEL_DIR',
-            'MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO','MANIMIND_AUDIO_TRANSCRIPT_COMMAND','MANIMIND_LOCAL_SPEECH_TIMEOUT')})
+            'MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO','MANIMIND_AUDIO_TRANSCRIPT_COMMAND','MANIMIND_LOCAL_SPEECH_TIMEOUT',
+            'MANIMIND_TTS_CPU_THREADS','MANIMIND_ASR_CPU_THREADS','MANIMIND_TTS_ATTENTION',
+            'MANIMIND_PERFORMANCE_PROFILE')})
     path = Path(name)
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
@@ -655,7 +761,9 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
         db.execute('UPDATE operations SET sends=sends+1 WHERE id=?', (operation,))
         db.commit()
         try:
+            progress_event('task',scope['identity']['task_id'],'模型请求',state='waiting_model',detail='等待 '+route+' 返回')
             response = send()
+            progress_event('task',scope['identity']['task_id'],'模型请求',detail='模型已返回，校验响应与当前版本')
         except BaseException as exc:
             # Only a received, explicit rejection is known not to have produced
             # an answer. Other failures remain ambiguous across process death.

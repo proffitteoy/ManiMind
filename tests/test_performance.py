@@ -1,0 +1,143 @@
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from manimind import performance as perf
+
+
+@pytest.fixture
+def host(tmp_path,monkeypatch):
+    hardware={'cpu_count':8,'memory_total_bytes':16*1024**3,'memory_available_bytes':8*1024**3,
+              'machine':'fixture','processor':'fixture'}
+    monkeypatch.setattr(perf,'available_resources',lambda:dict(hardware))
+    monkeypatch.setattr(perf,'renderer_identity',lambda:'renderer-fixture')
+    monkeypatch.setenv('MANIMIND_PERFORMANCE_PROFILE',str(tmp_path/'performance.json'))
+    for key in ('MANIMIND_RENDER_MAX_WORKERS','MANIMIND_DISPATCH_MAX_WORKERS','MANIMIND_RENDER_THREADS',
+                'MANIMIND_RENDER_WORKER_MEMORY_MB','MANIMIND_TTS_CPU_THREADS','MANIMIND_ASR_CPU_THREADS'):
+        monkeypatch.delenv(key,raising=False)
+    return hardware
+
+
+def test_allocation_uses_observed_memory_and_host_changes(host):
+    assert perf.render_allocation(20)['workers']==2
+    host['cpu_count']=64
+    assert perf.render_allocation(20)['workers']==8
+    data={'version':1,'hardware':perf._identity(host),'renderer_identity':'renderer-fixture',
+          'render':{'capacity':12,'peak_memory_bytes':4*1024**3}}
+    perf.profile_path().write_text(json.dumps(data),encoding='utf-8')
+    assert perf.render_allocation(20)['workers']==2
+    host['cpu_count']=2
+    assert not perf.load_profile()
+    assert perf.render_allocation(20)['workers']<=2
+
+
+def test_model_agents_do_not_hold_render_slots_and_threads_fit_host(host,monkeypatch):
+    monkeypatch.setenv('MANIMIND_RENDER_MAX_WORKERS','2')
+    scheduler=perf.RenderScheduler(4)
+    assert scheduler.agent_workers==4
+    ready=threading.Barrier(4,timeout=3)
+    entered=threading.Event();release=threading.Event()
+    lock=threading.Lock();active=0;peak=0;thread_budget=0
+    def job(index):
+        nonlocal active,peak,thread_budget
+        ready.wait()
+        with scheduler.slot('html',str(index)) as threads:
+            with lock:
+                active+=1;thread_budget+=threads;peak=max(peak,active)
+                assert thread_budget<=host['cpu_count']
+                if active==2:entered.set()
+            assert release.wait(3)
+            with lock:active-=1;thread_budget-=threads
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures=[pool.submit(job,index) for index in range(4)]
+        assert entered.wait(3)
+        release.set()
+        for future in futures:future.result()
+    assert peak==2 and not scheduler.active and not scheduler.waiting
+
+
+def test_ready_long_path_gets_priority_without_preempting_active_work(host,monkeypatch):
+    monkeypatch.setenv('MANIMIND_RENDER_MAX_WORKERS','1')
+    scheduler=perf.RenderScheduler(3)
+    started=threading.Event();release=threading.Event();order=[]
+    def first():
+        with scheduler.slot('html','current'):
+            started.set();assert release.wait(3)
+            order.append('current')
+    def queued(name,priority):
+        with scheduler.slot('html',name,priority=priority):order.append(name)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        current=pool.submit(first);assert started.wait(3)
+        short=pool.submit(queued,'short',1);long=pool.submit(queued,'long',10)
+        for _ in range(100):
+            with scheduler.condition:
+                if len(scheduler.waiting)==2:break
+                scheduler.condition.wait(.01)
+        assert len(scheduler.waiting)==2
+        release.set()
+        for future in (current,short,long):future.result()
+    assert order==['current','long','short']
+
+
+def test_explicit_memory_budget_waits_for_actual_free_memory(host,monkeypatch):
+    monkeypatch.setenv('MANIMIND_RENDER_WORKER_MEMORY_MB','1024')
+    host['memory_available_bytes']=512*1024**2
+    scheduler=perf.RenderScheduler(2)
+    entered=threading.Event()
+    def job():
+        with scheduler.slot('html','heavy-scene'):
+            entered.set()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending=pool.submit(job)
+        try:
+            assert not entered.wait(.05)
+            with scheduler.condition:
+                assert len(scheduler.waiting)==1 and not scheduler.active
+        finally:
+            host['memory_available_bytes']=2*1024**3
+            with scheduler.condition:scheduler.condition.notify_all()
+        pending.result(timeout=3)
+    assert entered.is_set() and not scheduler.waiting
+
+
+def test_observed_renderer_metrics_are_separate_from_production_state(host,tmp_path):
+    scheduler=perf.RenderScheduler(6,log_path=tmp_path/'session-performance.jsonl')
+    result=SimpleNamespace(returncode=0,metrics={'elapsed_seconds':2,'peak_memory_bytes':512*1024**2})
+    scheduler.observe(result,kind='html',frames=60)
+    scheduler.observe(result,kind='html',frames=60)
+    data=json.loads(perf.profile_path().read_text(encoding='utf-8'))
+    assert data['render']['peak_memory_bytes']==512*1024**2
+    assert len(data['render']['measurements'])==2 and data['render']['capacity']==3
+    assert scheduler.allocation['workers']==3
+    assert scheduler.allocation['memory_per_worker_bytes']==512*1024**2
+    assert not list(tmp_path.rglob('production-state.sqlite3'))
+
+
+@pytest.mark.parametrize('value',['0','-1','invalid'])
+def test_invalid_thread_settings_stop_before_inference(host,monkeypatch,value):
+    monkeypatch.setenv('MANIMIND_TTS_CPU_THREADS',value)
+    with pytest.raises(ValueError,match='invalid_performance_setting'):
+        perf.speech_threads('TTS')
+
+
+def test_preparation_reuses_only_matching_hardware_model_and_torch(host,tmp_path,monkeypatch):
+    model=tmp_path/'model';model.mkdir()
+    (model/'config.json').write_text(json.dumps({'text_config':{'hidden_size':8}}),encoding='utf-8')
+    calls=[]
+    def benchmark(*args):
+        calls.append(args)
+        return [{'threads':2,'linear_seconds':1,'eager_seconds':2,'sdpa_seconds':1},
+                {'threads':8,'linear_seconds':3,'eager_seconds':4,'sdpa_seconds':3}]
+    monkeypatch.setattr(perf,'benchmark_cpu',benchmark)
+    monkeypatch.setattr('importlib.metadata.version',lambda _:'fixture')
+    output=perf.profile_path()
+    first=perf.prepare_performance(model,output)
+    assert first['tts_threads']==2 and first['text_attention']=='sdpa' and not first['inference_executed']
+    assert perf.prepare_performance(model,output)==first and len(calls)==1
+    host['cpu_count']=4
+    perf.prepare_performance(model,output)
+    assert len(calls)==2

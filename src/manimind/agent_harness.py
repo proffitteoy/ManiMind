@@ -142,6 +142,12 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
             label += ': ' + data['tool']
         if data.get('status'):
             label += ' (' + data['status'] + ')'
+        from .execution_control import progress_event
+        tools = {'read_source':'读取源码','write_source':'写入候选源码','patch_source':'定向修改源码',
+                 'check_source':'源码检查','render_candidate':'渲染候选','inspect_candidate':'检查候选',
+                 'read_evidence':'核对检查证据','submit_candidate':'提交候选'}
+        progress_event('task',scope['identity']['task_id'],tools.get(data.get('tool'),'镜头工具工作'),
+            state='failed' if data.get('status')=='error' else 'progress',detail=label)
         persist_agent_message(scope['plan'], scope['session_id'], EventType.WORKER_PROGRESS,
                               role_id, scope['identity']['stage'],
                               {'progress_label': label, 'agent_work_id': work_id, 'kind': kind,

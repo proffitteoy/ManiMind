@@ -306,7 +306,7 @@ def test_manimgl_command_uses_gl_flags(tmp_path: Path, monkeypatch: pytest.Monke
         captured.update(command=command, **kwargs)
         return SimpleNamespace(returncode=0, stdout="ok", stderr="")
 
-    monkeypatch.setattr("manimind.worker_adapters.subprocess.run", fake_run)
+    monkeypatch.setattr("manimind.execution_control.run_logged_process", fake_run)
     success, _ = _render_scene(manim_bin=str(tmp_path / "manimgl"), scene_file=tmp_path / "scene.py",
                                scene_class="Demo", quality="qh", timeout=10,
                                media_dir=tmp_path / "media", backend="manimgl")
@@ -329,7 +329,7 @@ def test_html_renderer_uses_the_shared_canvas_instead_of_old_default(tmp_path, m
         target.write_bytes(b'fixture video')
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 
-    monkeypatch.setattr('manimind.worker_adapters.subprocess.run', render)
+    monkeypatch.setattr('manimind.execution_control.run_logged_process', render)
     render_html_to_video(tmp_path, target)
     assert captured[captured.index('--width')+1] == '1920'
     assert captured[captured.index('--height')+1] == '1080'
@@ -379,7 +379,10 @@ def test_html_visual_feedback_is_repaired_and_never_bypassed(tmp_path,monkeypatc
     else:
         with pytest.raises(WorkerExecutionError,match='html_render_or_visual_quality_failed'):
             HtmlWorkerAdapter().render(**kwargs)
-    assert len(inspected)==(2 if repair_passes else 4)
+    assert len(inspected)==(3 if repair_passes else 4)
+    if repair_passes:
+        assert 'preflight' in inspected[0].parts and 'preflight' in inspected[1].parts
+        assert 'preflight' not in inspected[-1].parts
 
 
 def test_swiss_browser_errors_return_to_worker_with_failure_evidence(tmp_path,monkeypatch):
@@ -398,8 +401,9 @@ def test_swiss_browser_errors_return_to_worker_with_failure_evidence(tmp_path,mo
     plan=_plan(tmp_path)
     result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
         session_id='session-1',shared_context=_shared_context())
-    assert len(attempts)==2 and result.metadata['attempts']==2
-    assert (attempts[0].parent/'attempt-1.failure.json').is_file()
+    assert len(attempts)==3 and result.metadata['attempts']==2
+    assert all('preflight' in path.parts for path in attempts[:2])
+    assert (attempts[-1].parent/'attempt-1.failure.json').is_file()
 
 
 @pytest.mark.parametrize('kind',['html','svg','manim'])
@@ -440,7 +444,7 @@ def test_real_worker_harness_sends_each_tool_error_back_to_the_worker_model(tmp_
     adapter={'html':HtmlWorkerAdapter,'svg':SvgWorkerAdapter,'manim':ManimWorkerAdapter}[kind]()
     result=adapter.render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.'+kind,kind+'_worker'),
         session_id='offline-errors',shared_context=_shared_context())
-    assert result.metadata['attempts']==3 and len(renders)==3
+    assert result.metadata['attempts']==3 and len(renders)==(4 if kind=='html' else 3)
     assert len(calls)==6
     for index,body in enumerate(calls[3:5],1):
         assert body['model']=='deepseek-flash'
@@ -460,7 +464,7 @@ def test_html_tool_feedback_keeps_stdout_and_full_stderr(tmp_path,monkeypatch):
     secret='private-renderer-key-12345'
     monkeypatch.setenv('MANIMIND_TEST_API_KEY',secret)
     tail='actual root failure at end of stderr'
-    monkeypatch.setattr('manimind.worker_adapters.subprocess.run',lambda *a,**kw:SimpleNamespace(
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',lambda *a,**kw:SimpleNamespace(
         returncode=1,stdout='browser context before error',stderr='x'*1800+secret+tail))
     with pytest.raises(WorkerExecutionError) as failed:render_html_to_video(tmp_path,tmp_path/'scene.mp4')
     assert tail in str(failed.value) and 'browser context before error' in str(failed.value)

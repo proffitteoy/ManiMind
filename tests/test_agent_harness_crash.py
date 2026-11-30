@@ -19,7 +19,7 @@ from manimind.runtime_store import _write_json
 
 def _run_child(root, window, phase):
     """Use synthetic render bytes while leaving agent/checkpointer behavior real."""
-    plan = plan_fixture.__wrapped__(root)
+    plan = plan_fixture.__wrapped__(root, pytest.MonkeyPatch())
     output = Path(plan.runtime_layout.output_dir) / 'manim' / 's2'
     output.mkdir(parents=True, exist_ok=True)
     source, media, report, frame = [output / name for name in (

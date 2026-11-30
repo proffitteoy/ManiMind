@@ -197,6 +197,7 @@ def _render_scene(
     timeout: int,
     media_dir: Path,
     backend: str = "manimce",
+    scheduler=None, task_id=None, priority=0,
 ) -> tuple[bool, str]:
     cmd = [
         manim_bin,
@@ -225,15 +226,16 @@ def _render_scene(
         cmd.extend(["--config_file", str(config)])
         cmd.extend(['--resolution', f'{width}x{height}'])
         environment["PATH"] = str(Path(manim_bin).resolve().parent) + os.pathsep + environment.get("PATH", "")
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        env=environment,
-    )
+    from contextlib import nullcontext
+    from .performance import render_allocation, render_environment
+    from .execution_control import run_logged_process
+    slot = scheduler.slot('manim',task_id or scene_class,priority=priority) if scheduler else nullcontext(render_allocation(1)['threads_per_worker'])
+    with slot as threads:
+        budget = render_environment(threads)
+        budget['PATH'] = environment.get('PATH', budget.get('PATH',''))
+        proc = run_logged_process(cmd,timeout=timeout,env=budget,
+            log_path=scene_file.with_suffix('.process.log'),progress_label='Manim 渲染',progress_task=task_id)
+        if scheduler:scheduler.observe(proc,kind='manim')
     combined_log = f"{proc.stdout}\n{proc.stderr}"
     return proc.returncode == 0, combined_log
 
@@ -474,7 +476,16 @@ class HtmlWorkerAdapter:
                 slots = json.loads(_strip_markdown_fences(html_text))
                 slots_path.write_text(json.dumps(slots,ensure_ascii=False,indent=2),encoding='utf-8')
                 html_path.write_text(compose_shot(slots,shot),encoding='utf-8')
-                render_html_to_video(out_dir,video_path)
+                scheduling = ({'scheduler':shared_context['render_scheduler'],'task_id':task.id,
+                               'priority':segment.estimated_seconds} if shared_context.get('render_scheduler') else {})
+                preflight = video_path.parent/'preflight'/f'attempt-{attempt:03d}'/'scene.mp4'
+                preflight.parent.mkdir(parents=True,exist_ok=True)
+                render_html_to_video(out_dir,preflight,fps=1,sample_fractions=KEY_FRACTIONS,min_chart_area=.55,**scheduling)
+                preflight_report = json.loads(preflight.with_suffix('.render.json').read_text(encoding='utf-8'))
+                if preflight_report.get('errors') != [] or preflight_report.get('chart_area_fraction',0) < .55:
+                    raise WorkerExecutionError('browser_preflight_failed:'+json.dumps(preflight_report,ensure_ascii=False))
+                inspect_video(preflight,key_times=[float(index) for index in range(len(KEY_FRACTIONS))])
+                render_html_to_video(out_dir,video_path,min_chart_area=.55,**scheduling)
                 quality = inspect_video(video_path,key_times=[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS])
                 browser = json.loads(browser_report.read_text(encoding='utf-8'))
                 if browser.get('errors') != [] or browser.get('chart_area_fraction',0) < .55:
@@ -653,7 +664,9 @@ class SvgWorkerAdapter:
                     +"<script>const s=document.querySelector('svg');s.pauseAnimations();window.__timelines={svg:{duration:()=>"
                     +str(float(duration))+",seek:t=>{s.setCurrentTime(t);document.getAnimations().forEach(a=>{a.pause();a.currentTime=t*1000})}}};</script></body></html>")
                 html_path.write_text(wrapper,encoding='utf-8')
-                render_html_to_video(out_dir,video_path)
+                scheduling = ({'scheduler':shared_context['render_scheduler'],'task_id':task.id,
+                               'priority':segment.estimated_seconds} if shared_context.get('render_scheduler') else {})
+                render_html_to_video(out_dir,video_path,**scheduling)
                 checked['quality'] = inspect_video(video_path)
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
                 raise WorkerExecutionError('svg_render_or_visual_quality_failed:'+str(exc)) from exc
@@ -862,7 +875,9 @@ class ManimWorkerAdapter:
                 _validate_scene_code(current_code,scene_class,backend=self.backend)
                 success,render_log = _render_scene(manim_bin=manim_bin,scene_file=attempt_scene,
                     scene_class=scene_class,quality=self.quality,timeout=self.timeout,
-                    media_dir=attempt_media,backend=self.backend)
+                    media_dir=attempt_media,backend=self.backend,
+                    **({'scheduler':shared_context['render_scheduler'],'task_id':task.id,'priority':segment.estimated_seconds}
+                       if shared_context.get('render_scheduler') else {}))
                 if not success:
                     raise WorkerExecutionError(_classify_manim_error(render_log)+'\n'+render_log)
                 source_mp4 = _locate_rendered_video(attempt_media,scene_class)
@@ -993,14 +1008,15 @@ def render_with_worker(
     raise WorkerExecutionError(f"unsupported_worker_role:{task.owner_role}")
 
 
-def render_html_to_video(html_dir: Path, output_path: Path, *, fps: int = 30) -> Path:
+def render_html_to_video(html_dir: Path, output_path: Path, *, fps: int = 30, sample_fractions=None,
+                         min_chart_area=0, scheduler=None, task_id=None, priority=0) -> Path:
     """用 puppeteer-core + ffmpeg 将 HTML composition 渲染为 mp4。
 
     通过 scripts/html_to_video.js 逐帧截取 GSAP timeline 并编码。
     """
     from .bootstrap import repo_root
 
-    fps = int(os.environ.get('MANIMIND_RENDER_FPS',str(fps)))
+    fps = int(os.environ.get('MANIMIND_RENDER_FPS',str(fps))) if sample_fractions is None else fps
     if not 1 <= fps <= 60:
         raise WorkerExecutionError('html_render_fps_out_of_range')
     node_bin = _find_tool("node", "MANIMIND_NODE_PATH") or "node"
@@ -1018,14 +1034,21 @@ def render_html_to_video(html_dir: Path, output_path: Path, *, fps: int = 30) ->
     ]
     profile = json.loads((repo_root()/'configs/visual-style.json').read_text(encoding='utf-8'))
     cmd.extend(['--width', str(profile['canvas']['width']), '--height', str(profile['canvas']['height'])])
-    result = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=int(os.environ.get('MANIMIND_HTML_RENDER_TIMEOUT','1200')),
-    )
+    if sample_fractions is not None:cmd.extend(['--sample-fractions',','.join(str(value) for value in sample_fractions)])
+    if min_chart_area:cmd.extend(['--min-chart-area',str(min_chart_area)])
+    from contextlib import nullcontext
+    from .performance import render_allocation, render_environment
+    from .execution_control import run_logged_process
+    slot = scheduler.slot('html',task_id or output_path.stem,priority=priority) if scheduler else nullcontext(render_allocation(1)['threads_per_worker'])
+    with slot as threads:
+        env = render_environment(threads)
+        if task_id:env['MANIMIND_RENDER_TASK_ID'] = task_id
+        result = run_logged_process(cmd,env=env,log_path=output_path.with_suffix('.process.log'),
+            progress_label='关键帧预检' if sample_fractions else 'HTML 渲染',progress_task=task_id,
+            timeout=int(os.environ.get('MANIMIND_HTML_RENDER_TIMEOUT','1200')))
+        report = output_path.with_suffix('.render.json')
+        frames = json.loads(report.read_text(encoding='utf-8')).get('total_frames',0) if report.is_file() else 0
+        if scheduler:scheduler.observe(result,kind='preflight' if sample_fractions else 'html',frames=frames)
     if result.returncode != 0:
         from .execution_control import redact_log
         raise WorkerExecutionError(

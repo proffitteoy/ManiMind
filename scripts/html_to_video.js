@@ -30,6 +30,8 @@ function parseArgs() {
     if (args[i] === '--fps') opts.fps = parseInt(args[i + 1], 10);
     if (args[i] === '--width') opts.width = parseInt(args[i + 1], 10);
     if (args[i] === '--height') opts.height = parseInt(args[i + 1], 10);
+    if (args[i] === '--sample-fractions') opts.sampleFractions = args[i + 1].split(',').map(Number);
+    if (args[i] === '--min-chart-area') opts.minChartArea = Number(args[i + 1]);
   }
   return opts;
 }
@@ -65,12 +67,13 @@ function spawnFfmpeg(opts, totalFrames) {
 
   const ffmpegArgs = [
     '-y',
-    '-f', 'rawvideo',
-    '-pix_fmt', 'rgba',
-    '-s', `${opts.width}x${opts.height}`,
-    '-r', String(opts.fps),
+    '-f', 'image2pipe',
+    '-vcodec', 'png',
+    '-framerate', String(opts.fps),
+    '-threads', String(Number(process.env.MANIMIND_RENDER_THREADS) || 1),
     '-i', 'pipe:0',
     '-c:v', 'libx264',
+    '-threads', String(Number(process.env.MANIMIND_RENDER_THREADS) || 1),
     '-pix_fmt', 'yuv420p',
     '-preset', 'fast',
     '-crf', '23',
@@ -80,6 +83,13 @@ function spawnFfmpeg(opts, totalFrames) {
   const proc = spawn(FFMPEG_PATH, ffmpegArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
   proc.stderr.on('data', () => {});
   return proc;
+}
+
+function progress(opts, completed, total, state) {
+  const event = {kind: 'task', task: process.env.MANIMIND_RENDER_TASK_ID || opts.output,
+    label: opts.sampleFractions ? '关键帧预检' : 'HTML 渲染', state,
+    completed, total, unit: '帧'};
+  console.log('[manimind-progress] ' + JSON.stringify(event));
 }
 
 async function captureFrames(page, opts, errors) {
@@ -95,7 +105,14 @@ async function captureFrames(page, opts, errors) {
   }
 
   const duration = timelineInfo.duration;
-  const totalFrames = Math.ceil(duration * opts.fps);
+  if (!Number.isFinite(duration) || duration <= 0) throw new Error('Invalid timeline duration');
+  const frameTimes = opts.sampleFractions
+    ? opts.sampleFractions.map(f => duration * f)
+    : Array.from({length: Math.ceil(duration * opts.fps)}, (_, i) => i / opts.fps);
+  const totalFrames = frameTimes.length;
+  if (!totalFrames || frameTimes.some(t => !Number.isFinite(t) || t < 0 || t >= duration)) {
+    throw new Error('Invalid sample frame range');
+  }
   console.error(`Timeline "${timelineInfo.id}": ${duration.toFixed(2)}s, ${totalFrames} frames @ ${opts.fps}fps`);
 
   const ffmpeg = spawnFfmpeg(opts, totalFrames);
@@ -105,30 +122,27 @@ async function captureFrames(page, opts, errors) {
   });
   // Keep a rejection handler attached while screenshots are still being made.
   completed.catch(() => {});
-  const cdp = await page.createCDPSession();
+  progress(opts, 0, totalFrames, 'started');
   try {
   for (let i = 0; i < totalFrames; i++) {
     if (errors.length) throw new Error(`Browser QA failed: ${errors.join('; ')}`);
-    const time = i / opts.fps;
+    const time = frameTimes[i];
     await page.evaluate((t) => {
       const keys = Object.keys(window.__timelines);
       const tl = window.__timelines[keys[0]];
       tl.seek(t, false);
     }, time);
 
-    await cdp.send('Page.startScreencast', { format: 'png', quality: 100 });
-    await cdp.send('Page.stopScreencast');
+    const screenshot = await page.screenshot({ type: 'png', omitBackground: false, optimizeForSpeed: true });
 
-    const screenshot = await page.screenshot({ type: 'png', omitBackground: false });
-    const raw = await pngToRaw(screenshot, opts.width, opts.height);
-
-    const canWrite = ffmpeg.stdin.write(raw);
+    const canWrite = ffmpeg.stdin.write(screenshot);
     if (!canWrite) {
       await new Promise(resolve => ffmpeg.stdin.once('drain', resolve));
     }
 
     if ((i + 1) % opts.fps === 0) {
       console.error(`  frame ${i + 1}/${totalFrames}`);
+      progress(opts, i + 1, totalFrames, 'progress');
     }
   }
 
@@ -142,21 +156,14 @@ async function captureFrames(page, opts, errors) {
   }
 
   console.error(`Output: ${opts.output}`);
-}
-
-async function pngToRaw(pngBuffer, width, height) {
-  const { PNG } = require('pngjs');
-  return new Promise((resolve, reject) => {
-    const png = new PNG();
-    png.parse(pngBuffer, (err, data) => {
-      if (err) return reject(err);
-      resolve(Buffer.from(data.data));
-    });
-  });
+  progress(opts, totalFrames, totalFrames, 'completed');
+  return {total_frames: totalFrames, source_duration_seconds: duration,
+    ...(opts.sampleFractions ? {sample_times: frameTimes, scope: 'preflight_stills_only'} : {scope: 'complete_video'})};
 }
 
 async function main() {
   const opts = parseArgs();
+  fs.mkdirSync(path.dirname(opts.output), {recursive: true});
 
   if (!fs.existsSync(path.join(opts.htmlDir, 'index.html'))) {
     console.error(`Error: ${opts.htmlDir}/index.html not found`);
@@ -176,7 +183,7 @@ async function main() {
       args: [
         '--no-sandbox',
         '--disable-setuid-sandbox',
-        '--disable-gpu',
+        ...(process.env.MANIMIND_CHROME_GPU === 'off' ? ['--disable-gpu'] : []),
         `--window-size=${opts.width},${opts.height}`,
       ],
     });
@@ -210,7 +217,10 @@ async function main() {
       const height = Math.max(0, Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top));
       return width*height/(b.width*b.height);
     });
-    await captureFrames(page, opts, report.errors);
+    if (report.errors.length || (opts.minChartArea && report.chart_area_fraction < opts.minChartArea)) {
+      throw new Error(`Browser preflight failed: chart area ${report.chart_area_fraction}; ${report.errors.join('; ')}`);
+    }
+    Object.assign(report, await captureFrames(page, opts, report.errors));
     console.log(JSON.stringify({ success: true, output: opts.output }));
   } catch (err) {
     console.error(`Capture failed: ${err.message}`);

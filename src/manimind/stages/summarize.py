@@ -130,7 +130,7 @@ def run_summarize_stage(
             stage=PipelineStage.SUMMARIZE,task_id='explore.references',recipe=explorer_recipe(),payload=part,
             prompt_cache=PromptSectionCache())
     scanned = bounded_map(scan_chunk, pending_chunks,
-                          max_workers=worker_limit('MANIMIND_RESEARCH_MAX_WORKERS'))
+                          max_workers=worker_limit('MANIMIND_RESEARCH_MAX_WORKERS'), progress_label='资料读取队列')
     for finding, explorer_meta in scanned:
         findings.append(finding)
     explorer_findings = {key:[item for finding in findings for item in finding.get(key,[])] for key in
@@ -212,7 +212,7 @@ def run_summarize_stage(
                 prompt_cache=PromptSectionCache())
             return result
         findings=bounded_map(merge_group, range(0,len(findings),4),
-                             max_workers=worker_limit('MANIMIND_RESEARCH_MAX_WORKERS'))
+                             max_workers=worker_limit('MANIMIND_RESEARCH_MAX_WORKERS'), progress_label='研究归并队列')
         level+=1
     lead_payload['explorer_findings'] = findings
     lead_payload['documents'] = relevant_documents(plan,{'explorer_findings':findings})

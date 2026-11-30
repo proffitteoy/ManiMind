@@ -11,6 +11,7 @@ license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.11"
 dependencies = [
+  "psutil>=5.9,<8",
   "langchain==1.5.2",
   "langchain-core==1.8.5",
   "langgraph==1.2.24",
