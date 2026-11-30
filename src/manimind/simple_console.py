@@ -399,6 +399,14 @@ class ProgressDisplay:
             TextColumn('{task.fields[counts]}',markup=False,table_column=Column('实测计数',no_wrap=True)),
             TextColumn('{task.fields[timing]}',style='dim',markup=False,table_column=Column('用时 / 剩余',no_wrap=True)),
             console=self.console,auto_refresh=False,expand=True)
+        self.wide_columns = self.progress.columns
+        self.compact_columns = (self.wide_columns[1],*self.wide_columns[2:6])
+        self.narrow_columns = (
+            TextColumn('{task.fields[compact_shot]}',markup=False,
+                table_column=Column('分镜 / 目标',min_width=13,max_width=26,overflow='ellipsis',no_wrap=True)),
+            TextColumn('{task.description}\n{task.fields[compact_status]}',markup=False,
+                table_column=Column('步骤 / 状态',min_width=8,max_width=18,overflow='ellipsis',no_wrap=True)),
+            *self.wide_columns[4:6])
 
     @staticmethod
     def clock(seconds):
@@ -544,6 +552,9 @@ class ProgressDisplay:
         from rich.text import Text
         now=time.monotonic()
         with self.lock:
+            width=self.console.width
+            self.progress.columns = (self.wide_columns if width>=140 else
+                self.compact_columns if width>=90 else self.narrow_columns)
             header=Text.assemble(('ManiMind  ', 'bold cyan'),(self.project,'bold'),
                 f'\nPART {self.part_number():02d} / {len(self.parts):02d}  ',(self.label,'bold white'),
                 f'    已用 {self.clock(now-self.part_started)}')
@@ -576,8 +587,13 @@ class ProgressDisplay:
                     self.progress.reset(task.id,total=None,completed=0)
                 remaining=task.time_remaining if self.known(row) and state not in {'failed','queued','waiting_model'} else None
                 timing=self.clock(row.get('finished_at',now)-row['started'])+(' 余'+self.clock(remaining) if remaining is not None else '')
+                index,total=row.get('shot_index'),row.get('shot_total')
+                compact_shot=(f'{index:02d}/{total:02d} '+row['shot_id']
+                    if row.get('shot_id') and type(index) is int and type(total) is int else row.get('shot_id','整稿 / 全片'))
+                if row.get('shot_title'):compact_shot+='\n'+row['shot_title']
                 self.progress.update(task.id,description=row['label'],visible=task.id in visible,
                     part=f'P{self.part_number(row.get("part")):02d}',shot=self.location(row),
+                    compact_shot=compact_shot,compact_status=text,
                     status=f'[{colour}]{text}[/{colour}]',counts=counts,timing=timing)
             shots=[row for row in rows if row.get('shot_id')]
             stats=Text(f'本轮分镜任务：已提交 {sum(bool(row.get("job_done")) for row in shots)}/{len(shots)}'

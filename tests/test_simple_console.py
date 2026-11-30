@@ -103,7 +103,7 @@ def test_incomplete_or_malformed_progress_cannot_stop_the_production_view(monkey
     assert '100%' not in console.export_text()
 
 
-@pytest.mark.parametrize('width',[60,90,150])
+@pytest.mark.parametrize('width',[60,80,90,110,150])
 def test_panel_right_border_stays_on_one_terminal_column_with_cjk_and_resize(monkeypatch,width):
     import io
     from rich.console import Console
@@ -114,12 +114,17 @@ def test_panel_right_border_stays_on_one_terminal_column_with_cjk_and_resize(mon
     display.update('[manimind-progress] '+json.dumps({'kind':'task','task':'render.shot-05.html',
         'label':'HTML 渲染','state':'progress','shot_id':'shot-05','shot_title':'局部结构与 English 标签',
         'shot_index':5,'shot_total':18,'completed':72,'total':240,'unit':'帧'},ensure_ascii=False))
-    console.width=width
-    lines=console.render_lines(display.renderable(),console.options,pad=False)
-    bordered=[line for line in lines if ''.join(segment.text for segment in line).startswith(('│','╭','╰'))]
-    assert len(bordered)>5
-    assert all(Segment.get_line_length(line)==width for line in bordered)
-    assert all(''.join(segment.text for segment in line).rstrip().endswith(('│','╮','╯')) for line in bordered)
+    for resized_width in (width,150):
+        console.width=resized_width
+        lines=console.render_lines(display.renderable(),console.options,pad=False)
+        bordered=[line for line in lines if ''.join(segment.text for segment in line).startswith(('│','╭','╰'))]
+        assert len(bordered)>5
+        assert all(Segment.get_line_length(line)==resized_width for line in bordered)
+        assert all(''.join(segment.text for segment in line).rstrip().endswith(('│','╮','╯')) for line in bordered)
+        snapshot='\n'.join(''.join(segment.text for segment in line) for line in lines)
+        assert all(value in snapshot for value in ('PART 06 / 09','05/18','shot-05','HTML 渲染','72/240帧 30%'))
+        assert any(segment.style and segment.style.bgcolor and segment.style.bgcolor.name=='cyan'
+                   and Segment.get_line_length([segment])>=2 for line in lines for segment in line)
 
 
 def test_error_panel_exposes_measurements_context_and_recovery_without_credentials(monkeypatch):
