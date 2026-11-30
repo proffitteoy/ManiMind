@@ -1,6 +1,7 @@
 {
   "project_id": "pythagoras-demo",
   "title": "用面积理解勾股定理",
+  "speech_policy": {"math_language": "zh-CN"},
   "source_bundle": {
     "audience": "已学过三角形面积的中学生",
     "creative_brief": {

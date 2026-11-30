@@ -590,6 +590,16 @@ def status(plan) -> dict:
     if (pending or unsettled) and not busy:
         actions.append('reconcile_request')
     script=script_for_editing(plan,state) if state['status']!='running' else {}
+    audio_status={'status':'missing','speech_policy':dict(plan.speech_policy)}
+    if (Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').is_file():
+        from .production_quality import require_audio_timing
+        try:
+            require_audio_timing(plan,_read(plan,'narration.script'))
+        except (ValueError,RuntimeError,OSError,KeyError) as exc:
+            audio_status.update(status='unavailable',detail=str(exc),
+                message='当前口播版本尚无有效音轨；历史录音保留，需在音频阶段建立匹配版本。')
+        else:
+            audio_status['status']='valid'
     if (state['status']!='running' and script.get('full_narration') and script.get('narrative_contract')
             and (state.get('checkpoint')=='script' or state.get('action')=='script'
                  or any(a['checkpoint']=='script' for a in state.get('approvals',[])))):
@@ -619,6 +629,7 @@ def status(plan) -> dict:
             'task_results': [task.to_dict() for task in view.execution_tasks],
             'current_stage': derive_current_stage(view).value, 'rendered_tasks': rendered_tasks,
             'review_status': review_status, 'review_evidence': str(evidence) if evidence.is_file() else None,
+            'audio_status':audio_status,
             'phase': {'facts':'research','batch':'render','samples':'storyboard',
                              'repair':'render'}.get(state.get('action'),state.get('action')),
             'checkpoint_id':checkpoint_id, 'target_version':version_token(state), 'available_actions':actions,
@@ -630,6 +641,8 @@ def status(plan) -> dict:
             'narrative_options': _read(plan, 'narrative.options')
                 if state.get('checkpoint') == 'narrative' and state['status'] == 'waiting_for_human' else None,
             'issues':state.get('warnings',[]) + ([state['failure']] if state.get('failure') else [])
+                     + ([{'message':audio_status['message'],'detail':audio_status['detail']}]
+                        if audio_status['status']=='unavailable' else [])
                      + ([{'message':'当前分镜未通过制作校验，继续时会重做；若缺实测时间，请先重新对齐。',
                           'detail':storyboard_issue}] if storyboard_issue else []),
             'artifacts':state.get('preview',{}), 'links':links,

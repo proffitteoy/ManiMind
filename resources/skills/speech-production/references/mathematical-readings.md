@@ -1,45 +1,73 @@
-# 英文数学口播对照表
+# 数学口播规范（版本 1）
 
-转换与独立审核共用。保留中英文正文，数学表达式统一用英文读法；字母按英语读音，不写汉字音译。以下为结构示例，不是静态替换字典，不授权省略公式、改稿或跳过API审核。
+转换与独立审核共用。有效策略由 ProjectPlan.speech_policy.math_language 决定：新项目 zh-CN；缺字段的历史 manifest 为 en-US。以下示例是数学结构和上下文约束，不是字符串替换字典，不能跳过独立审核。
 
-## 来源与适配范围
+## 来源与适配
 
-- 原中文表实际参考：[MathCAT 中文（繁体）SimpleSpeak_Rules.yaml](https://github.com/daisy/MathCAT/blob/main/Rules/Languages/zh/tw/SimpleSpeak_Rules.yaml)，2026-11-28，Git blob `af8eed96947d4bcfda819fb5d4af769da3ea5bbc`。仅保留其分式、根式及幂需明确作用域的结构经验；该中文文件不作为英文措辞来源。
-- 方法参照：[Speech Rule Engine](https://github.com/Speech-Rule-Engine/speech-rule-engine)按语义树生成数学读法。这里只借鉴结构化处理，不引入或复制引擎实现，不声称执行了SRE或MathCAT英文规则。
-- 2026-11-29按用户要求改为英文读法。下表英文措辞、实空间、区间和同调等均为ManiMind原创项目适配，替换原中文口播例子是为了避免给中英配音继续发送汉字音译规则。仍需当前数学语境和独立审核。
+2026-11-30 依据用户提供的《ManiMind 中文数学口播调研与迁移方案》改造。下列中文范例、对象边界和字母名称表为 ManiMind 项目规则。借鉴 [MathCAT](https://github.com/daisy/MathCAT/tree/d8f1de2e51857480ebcbf057a377225ea13975b8) 按结构及语义 intent 区分读法的做法，不复制规则数据或引擎代码；简体参考固定为 0.7.9-alpha.1 预发行核心，不能声称稳定版 0.7.7 已包含简体规则。原先参考的繁体 SimpleSpeak 结构经验保留，未把引擎输出当作验收答案。首版不增加运行时依赖，MathCAT 仅用于离线核对。
 
-## 结构、推荐读法与易错点
+## 中文结构范例
 
-| 书面式 / 结构 | 推荐英文口播 | 核对重点 |
+| 写法 | zh-CN 推荐口播 | 必须保留 |
 | --- | --- | --- |
-| `a/b`、`\frac{a}{b}` | a divided by b | 分子在前、分母在后，不能颠倒。 |
-| `(a+b)/c` | the sum of a and b divided by c | 整个和为分子，不能读成a plus b divided by c。 |
-| `a/(b+c)` | a divided by the sum of b and c | 整个和为分母，嵌套分式明确内外范围。 |
-| `a²`、`a³`、`a^n` | a squared; a cubed; a to the power of n | 区分幂与乘法、上下标，复合指数明确范围。 |
-| `sqrt(a+b)`、`\sqrt{a+b}` | the square root of the sum of a and b | 根号覆盖整个和。 |
-| `x_i`、`x₁` | x sub i; x sub one | 下标不读成乘法或幂，不残留下标字形。 |
-| `x'`、`f'(t)` | x prime; the derivative of f at t | 仅在求导语境成立时用derivative，否则保留prime身份。 |
-| `sin t`、`cos t` | sine of t; cosine of t | 按英文数学函数读，不使用汉字音译。 |
-| `sin² t` 与 `sin(t²)` | the square of sine of t; sine of the square of t | 前者函数值平方，后者自变量平方；上下文可能有歧义时明确说the square of t。 |
-| `f^{-1}(x)` | the inverse of f evaluated at x | 仅在反函数语境成立；否则核对是否为倒数或其他记号。 |
-| `a≥b`、`a≤b`、`a≠b` | a is greater than or equal to b; a is less than or equal to b; a is not equal to b | 保留比较方向、等号与否定。 |
-| `a∈A`、`A⊆B`、`A∪B`、`A∩B` | a is an element of capital A; capital A is a subset of capital B; capital A union capital B; capital A intersection capital B | 大小写对象需要消歧，不补定义。 |
-| `sum_{i=1}^n a_i`、`\sum_{i=1}^{n}a_i` | the sum of a sub i for i from one to n | 保留求和变量、项和上下限。 |
-| `\int_a^b f(x) dx` | the integral from a to b of f of x with respect to x | 保留上下限与积分变量，复杂项明确范围。 |
-| `3×3`、`3.14`、`15%`、`−2` | three times three; three point one four; fifteen percent; negative two | 数值按语境，连字符不自动是负号。普通正文数字可原样保留。 |
+| x²；(a+b)²；x^(n+1) | x 的平方；a 加 b 所得的和的平方；x 的 n 加一所得的和次方 | 幂的底数和指数范围 |
+| x_i；x₁ | x 下标 i；x 下标一 | 下标身份，首次不省略 |
+| x_i²；x_{i²} | x 下标 i 这一项的平方；x 的下标为 i 的平方 | 幂在主项还是下标内部 |
+| a/b；\frac{a}{b} | a 除以 b | 分子分母不能颠倒 |
+| (a+b)/c | a 加 b 所得的和，除以 c | 整个和为分子 |
+| a/(b+c) | a 除以 b 加 c 所得的和 | 整个和为分母 |
+| \sqrt{a+b}；\sqrt[n]{x} | a 加 b 所得的和的平方根；x 的 n 次方根 | 根号范围、根指数 |
+| sin²t；sin(t²) | t 的正弦值的平方；t 平方的正弦值 | 函数值平方与自变量平方 |
+| f′；f′(t) | f 撇；f 在 t 处的导数值（仅求导语境） | 未定义时不猜导数 |
+| f⁻¹(x)；(f(x))⁻¹ | f 的反函数在 x 处的值（需定义）；f 在 x 处的函数值的倒数 | 反函数与倒数不能混同 |
+| x(t+τ) | 信号 x 在 t 加陶这一时刻的值（x 已定义为信号） | 函数与完整自变量 |
+| a(b+c) | a 与 b 加 c 所得的和的乘积（已明确乘法） | 乘法不能猜成函数 |
+| a≥b；a≠b；a<b≤c | a 不小于 b；a 不等于 b；a 小于 b，且 b 小于等于 c | 方向、等号、否定、链式关系 |
+| N≥(d−1)τ | 大写 N 不小于 d 减一所得的差与陶的乘积 | 右侧整个乘积 |
+| N−(d−1)τ | 大写 N 减去 d 减一所得的差与陶的乘积 | 最外层减法，不是比较 |
+| τ=6T/d | 陶等于六倍大写 T 除以 d | t/T 及对应关系；已明确定义唯一延迟和周期后可用对象名 |
+| x(t+(d−1)τ) | 信号 x 在 t 加上 d 减一所得的差与陶的乘积这一时刻的值 | 嵌套时刻的完整范围 |
+| ℝ⁹；\mathbb R^9 | 九维实坐标空间（已确定实数域） | 数域、维数 |
+| R⁹，R 为普通变量 | 大写 R 的九次方 | 不能套用实空间含义 |
+| (b,d) | 从 b 到 d 的开区间，两端都不包含（已定义区间） | 开闭端点 |
+| (b,d) | 出生时刻 b、死亡时刻 d 组成的有序对（已定义出生死亡对） | 有序对的顺序与身份 |
+| [b,d) | 从 b 到 d 的左闭右开区间，包含 b，不包含 d | 两端开闭不同 |
+| H_1 | 大写 H 下标一（未定义）；第一同调群（已定义） | 同调次数不等于维数或群阶；保留自变量、系数和条件 |
+| β₁；Betti-2 | 贝塔下标一；Betti 二 | 贝塔字母与 Betti 名称不同；仅已定义时称第一 Betti 数 |
+| x∈A；A⊆B；A⊊B | x 属于大写 A；大写 A 包含于大写 B；大写 A 真包含于大写 B | 变量大小写、真包含区别 |
+| A∪B；A∩B；Aᶜ | 大写 A 与大写 B 的并集；交集；大写 A 的补集 | 操作、补集的全集需原定义 |
+| \sum_{i=1}^n a_i | 对 i 从一到 n，将 a 下标 i 求和 | 指标、上下限、求和项 |
+| \int_a^b f(x)\,dx | 从 a 到 b，对 f 在 x 处的值关于 x 积分 | 上下限、被积函数、积分变量 |
+| \lvert x\rvert；\|x−1\| | x 的绝对值；x 减一的范数 | 绝对值与范数不能删除 |
+| |A|；|M| | 集合大写 A 的基数；矩阵大写 M 的行列式（分别需定义） | 竖线角色取决于对象 |
+| n!；5! | n 的阶乘；五的阶乘 | 与普通句末感叹号区分 |
+| 3.14；15%；−2 | 三点一四；百分之十五；负二 | 数字种类；普通年份可保留原样 |
 
-## 本项目语境适配
+普通名称 GRU、Transformer、STFT–CNN16 保留英文，必要时拼读 G R U。名称连字符不是减号。首次讲清作用范围，后续只能在对象对应唯一、结构仍清楚时简读；相同字符串在不同语境可有不同读法。需要越出公式区间改整句时回到讲稿阶段。
 
-| 书面式 | 推荐英文口播 | 适用条件 |
-| --- | --- | --- |
-| `R⁹`、`\mathbb{R}^9` | nine dimensional real space | 当前对象为实向量空间，保留数域及维数。 |
-| `(b,d)` / `[b,d)` | from b to d, excluding both endpoints / from b to d, including b and excluding d | 已确认为区间；若为坐标对，应读坐标。不重复区间外已出现的名称。 |
-| `H_1`、`H1` | first homology; H sub one | 只有原稿已定义为同调时才使用语义读法，否则保留符号身份。 |
-| `β₁` 与 `Betti-2` | beta sub one; Betti two | beta符号与Betti名称不同，命名连字符不读负号。 |
-| `N−(d−1)τ` | N minus the product of the quantity d minus one and tau | 最外层为减法，乘积整体是被减去的对象。 |
-| `N≥(d−1)τ` | N is greater than or equal to the product of the quantity d minus one and tau | 保留整个右侧乘积及比较方向。 |
-| `x(t+(d−1)τ)` | x evaluated at t plus the product of the quantity d minus one and tau | 保留函数和完整自变量，不能只说采样值。 |
-| `d≥2m+1` | d is greater than or equal to two times m plus one | 保留加一和比较方向。 |
-| `τ=6T/d` | tau equals six times capital T divided by d | 与小写t区分；未定义时不推断T是周期。 |
+对象名称已经出现在区间外时，按符号身份读以免重复展开。例如“考察实坐标空间 ℝ⁹”读为“考察实坐标空间 大写双线 R 上标九”；原文没有说明空间名称时，才采用“九维实坐标空间”等对象读法。转换和审核都应核对拼接后的整句话，不能删除区间外的普通正文。
 
-同一公式有t/T或x/X时用lowercase/capital或原稿已定义的对象名称区分。普通英文、专名及模型名保留英文，必要缩写可写作G R U等字母拼读，不译成中文音译或重复展开定义。
+## 字母名称与发音
+
+拉丁变量保留原字母；同段 t/T、x/X 可能混淆时明确“大写”“小写”。不得用“提”“艾克斯”等全局替换变量。声音能否清楚区分 a、I、m、T 须在当前后端试听，文本保留不构成发音保证。
+
+| 希腊字母（含大小写、常见变体） | zh-CN 固定名称 | 希腊字母 | zh-CN 固定名称 |
+| --- | --- | --- | --- |
+| α Α | 阿尔法 | ν Ν | 纽 |
+| β Β | 贝塔 | ξ Ξ | 克西 |
+| γ Γ | 伽马 | ο Ο | 奥密克戎 |
+| δ Δ | 德尔塔 | π Π ϖ | 派 |
+| ε Ε ϵ | 艾普西龙 | ρ Ρ ϱ | 柔 |
+| ζ Ζ | 泽塔 | σ Σ ς | 西格玛 |
+| η Η | 伊塔 | τ Τ | 陶 |
+| θ Θ ϑ | 西塔 | υ Υ | 宇普西龙 |
+| ι Ι | 约塔 | φ Φ ϕ | 斐 |
+| κ Κ ϰ | 卡帕 | χ Χ | 希 |
+| λ Λ | 拉姆达 | ψ Ψ | 普西 |
+| μ Μ | 缪 | ω Ω | 欧米伽 |
+
+这张表固定字母名称，不自动指派数学角色或承诺后端发音。“延迟参数”“周期”“第一 Betti 数”等对象名称只能来自已审核且唯一的定义。多个延迟同时存在时不能都简读成同一个对象名。音素、拼读和专用词典仅在后端明确支持后单独实现，不混入书写公式。
+
+## 历史英文策略
+
+en-US 保留英文数学读法与英文变量身份，例如 x squared、x sub i、the sum of a and b divided by c、a divided by the sum of b and c、the square of the sine of t、the sine of the square of t、x evaluated at t plus tau。大小写用 capital/lowercase，Greek 使用英文名称，未知 H_1 用 H sub one。实空间、反函数、区间、同调与对象名称仍须相同定义证据，不能因历史规则而猜补语义。普通中英文正文和专名始终保留。

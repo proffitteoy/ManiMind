@@ -149,7 +149,7 @@
       "y": 260,
       "width": 340,
       "height": 400,
-      "text": "# context_assembly.py + prompt_system.py\n\n- RECIPE_SKILLS按具体任务加载完整操作说明\n- 主分镜audio-visual-plan接入；模型图片审核已退役\n- 相关skill绑定请求/逐镜缓存；音轨复用核对口播instruction_sha256\n- 口播转换/审核加载声音skill与专用提示词\n- skill规则进入现有版本指纹，不新增模型任务\n- 稳定规则在前，动态反馈在后\n- 原文按哈希缓存、分块覆盖\n- 数学复核按偏移取相关窗口\n- build_worker_context裁剪目标段落/公式/实测镜头时间窗\n- 交付技术检查不发送模型图片请求\n- 长短期上下文分离\n- source-findings按覆盖/配方身份恢复未审候选；汇总按实际输入容量合并\n写稿/编辑/返修：获批路线 + 选中内容/条件/引文\n独立审核保留研究与可追溯原文回查",
+      "text": "# context_assembly.py + prompt_system.py\n\n- RECIPE_SKILLS按具体任务加载完整操作说明\n- 主分镜audio-visual-plan接入；模型图片审核已退役\n- 相关skill绑定请求/逐镜缓存；音轨复用核对口播instruction_sha256\n- spoken_reading_input为转换/审核共用策略、段落、已审公式与术语\n- ProjectPlan.speech_policy独立于SourceBundle：新建zh-CN，旧manifest缺项en-US\n- 口播策略版本/context SHA/实际指令SHA绑定音轨及下游；历史英文不能满足中文目标\n- skill规则进入现有版本指纹，不新增模型任务\n- 稳定规则在前，动态反馈在后\n- 原文按哈希缓存、分块覆盖\n- 数学复核按偏移取相关窗口\n- build_worker_context裁剪目标段落/公式/实测镜头时间窗\n- 交付技术检查不发送模型图片请求\n- 长短期上下文分离\n- source-findings按覆盖/配方身份恢复未审候选；汇总按实际输入容量合并\n写稿/编辑/返修：获批路线 + 选中内容/条件/引文\n独立审核保留研究与可追溯原文回查",
       "color": "5"
     },
     {

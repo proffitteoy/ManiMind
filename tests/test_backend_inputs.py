@@ -82,11 +82,25 @@ def test_multipart_create_rejects_duplicate_id_without_overwriting_existing_sour
     manifest_path = tmp_path / first.json()['manifest_path']
     manifest = manifest_path.read_bytes()
     assert first.json()['manifest']['source_bundle']['documents'][0]['title'] == 'Source'
+    assert first.json()['manifest']['speech_policy'] == {'math_language': 'zh-CN'}
 
     second = create_with_input(client, b'mistaken replacement')
     assert second.status_code == 409
     assert manifest_path.read_bytes() == manifest
     assert (tmp_path / 'runtime/inputs/example/notes.txt').read_bytes() == b'original source'
+
+
+@pytest.mark.parametrize('policy', [None, {'math_language': 'unknown'}])
+def test_multipart_invalid_speech_policy_does_not_claim_project_or_publish_sources(client, tmp_path, policy):
+    body = {'project_id': 'invalid-speech', 'title': 'Example', 'speech_policy': policy,
+            'creative_brief': {'central_question': 'What is continuity?', 'communication_goal': 'Understand continuity'},
+            'documents': [{'role': 'raw_material', 'title': 'Source'}]}
+    response = client.post('/api/projects/create-with-inputs',
+        data={'project': json.dumps(body)}, files=[('files', ('notes.txt', b'new source', 'text/plain'))])
+    assert response.status_code == 400 and 'invalid_speech_policy' in response.text
+    assert not (tmp_path/'configs/invalid-speech.json').exists()
+    assert not (tmp_path/'runtime/projects/invalid-speech').exists()
+    assert not (tmp_path/'runtime/inputs/invalid-speech').exists()
 
 
 def test_multipart_create_keeps_preexisting_input_draft(client, tmp_path):

@@ -972,7 +972,7 @@ def test_timing_uses_canonical_narration_instead_of_handoff_draft(tmp_path, monk
         return write_voice(job.output_path,'声音有结构。')
 
     monkeypatch.setattr("manimind.tts.build_tts_adapter", lambda *_: SimpleNamespace(synthesize=synthesize))
-    plan = SimpleNamespace(project_id="demo", runtime_layout=SimpleNamespace(
+    plan = SimpleNamespace(project_id="demo", speech_policy={'math_language': 'en-US'}, runtime_layout=SimpleNamespace(
         output_dir=str(tmp_path / "output"), project_context_dir=str(tmp_path / "context"),
         session_context_root=str(tmp_path/'sessions')))
     timing = synthesize_and_build_timing(plan=plan, session_id="test", cfg=object(),

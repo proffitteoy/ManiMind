@@ -208,6 +208,7 @@ def _create_project(body: dict[str, Any], uploaded: list[tuple[Path, bytes, dict
     manifest = {
         "project_id": safe_id,
         "title": title,
+        "speech_policy": body.get("speech_policy", {"math_language": "zh-CN"}),
         "source_bundle": {
             "paper_path": paper_path,
             "note_paths": [],
@@ -219,6 +220,11 @@ def _create_project(body: dict[str, Any], uploaded: list[tuple[Path, bytes, dict
         "segments": segments,
     }
 
+    from manimind.workflow import build_project_plan_from_manifest
+    try:
+        build_project_plan_from_manifest(manifest)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     project_dir.parent.mkdir(parents=True, exist_ok=True)
     try:
         project_dir.mkdir()  # Cross-process claim; config publication is the commit point.

@@ -234,15 +234,18 @@ def install_voice(monkeypatch):
     monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["offline-fixture", "{audio}", "{output}"]')
     def prepare(plan,session_id,outline,cfg=None):
         from manimind.tts import pocket_spoken_text
-        from manimind.prompt_system import spoken_reading_instructions
+        from manimind.prompt_system import spoken_reading_instructions, spoken_reading_input
         from manimind.execution_control import digest
         readings=json.loads((Path(__file__).resolve().parents[1]/'configs/speech-pronunciation.json').read_text(encoding='utf-8'))
         result=[{**row,'spoken_text':pocket_spoken_text(row['narration'],readings)} for row in outline]
         candidate={'full_spoken_text':''.join(row['spoken_text'] for row in result)}
+        inputs=spoken_reading_input(plan,outline)
         path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
         path.parent.mkdir(parents=True,exist_ok=True)
         path.write_text(json.dumps({'status':'pass','source_sha256':hashlib.sha256(''.join(r['narration'] for r in outline).encode()).hexdigest(),
             'instruction_sha256':digest(list(spoken_reading_instructions())),
+            'speech_policy':dict(plan.speech_policy),'reading_policy_version':inputs['reading_policy_version'],
+            'context_sha256':digest(inputs['math_context']),
             'candidate':candidate,'candidate_sha256':fingerprint(candidate),
             'audit':{'status':'pass','candidate_sha256':fingerprint(candidate)}}),encoding='utf-8')
         return result

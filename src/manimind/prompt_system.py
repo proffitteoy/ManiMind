@@ -59,6 +59,41 @@ def spoken_reading_instructions() -> tuple[str, str]:
                  for name in ('spoken-reading.md', 'spoken-reading-audit.md'))
 
 
+def spoken_reading_input(plan: ProjectPlan, outline: list[dict]) -> dict:
+    """Bind both reading requests to the same manuscript, policy and definitions."""
+    import hashlib
+    import re
+    import unicodedata
+    from .artifact_store import read_project_output
+    source = ''.join(row['narration'] for row in outline)
+    spans, boundaries, paragraphs, offset = [], [], [], 0
+    pattern = (r"[A-Za-z0-9\\$^_%⁰¹²³⁴⁵⁶⁷⁸⁹\u2070-\u209f\u1d2c-\u1d6a\u1d9b-\u1dbf\u0370-\u03ff\u2100-\u22ff"
+               r"\U0001d400-\U0001d7ff\uff01-\uff5e()\[\]{},.;:=+*/<>×÷√−﹣‐‑‒–—′″'|!‖ \t-]+")
+    for index, row in enumerate(outline):
+        text = row['narration']
+        for match in re.finditer(pattern, text):
+            # Fullwidth punctuation may be internal to a formula, but ordinary
+            # sentence separators must stay outside its replacement range.
+            written = match.group().strip(' \t，；：')
+            normalized = unicodedata.normalize('NFKC', written)
+            if not (re.search(r'[A-Za-z0-9\\$^_%\u0370-\u03ff]', normalized)
+                    or any(unicodedata.category(c) == 'Sm' for c in normalized)):
+                continue
+            start = offset + match.start() + len(match.group()) - len(match.group().lstrip(' \t，；：'))
+            spans.append({'start_char': start, 'end_char': start + len(written), 'written': written})
+        paragraphs.append({'segment_id': row['segment_id'], 'start_char': offset,
+            'end_char': offset + len(text), 'narration': text, 'formulas': row.get('formulas', [])})
+        offset += len(text)
+        if index + 1 < len(outline):
+            boundaries.append(offset)
+    return {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'full_narration': source,
+        'speech_policy': dict(plan.speech_policy), 'reading_policy_version': 1,
+        'math_context': {'paragraphs': paragraphs,
+            'formula_catalog': read_project_output(plan, 'formula.catalog'),
+            'glossary': read_project_output(plan, 'glossary')},
+        'source_spans': spans, 'paragraph_boundaries': boundaries}
+
+
 def narration_prosody_instructions() -> tuple[str, str]:
     rules = (SHARED_PROMPT_DIR/'narration-prosody.md').read_text(encoding='utf-8')
     return ('你负责断句规划，只输出规划契约，不自行审核。\n\n' + rules,

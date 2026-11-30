@@ -537,6 +537,7 @@ def build_project_plan(
     title: str,
     source_bundle: SourceBundle,
     segments: list[SegmentSpec],
+    speech_policy: dict[str, str] | None = None,
 ) -> ProjectPlan:
     tasks: list[WorkerTask] = []
     for segment in segments:
@@ -554,11 +555,14 @@ def build_project_plan(
         agent_profiles=build_agent_profiles(project_id, tasks),
         execution_tasks=build_execution_tasks(project_id, tasks),
         runtime_layout=build_runtime_layout(project_id),
+        **({"speech_policy": speech_policy} if speech_policy is not None else {}),
     )
 
 
 def build_project_plan_from_manifest(payload: dict) -> ProjectPlan:
     """从 manifest 或旧计划快照构建定义，不恢复制作状态。"""
+    if 'speech_policy' in payload and not isinstance(payload['speech_policy'], dict):
+        raise ValueError('invalid_speech_policy:expected an object')
     source_bundle = SourceBundle(**payload["source_bundle"])
     segments = [
         SegmentSpec(
@@ -579,6 +583,8 @@ def build_project_plan_from_manifest(payload: dict) -> ProjectPlan:
         title=payload["title"],
         source_bundle=source_bundle,
         segments=segments,
+        # Missing fields identify manifests written before Chinese math speech.
+        speech_policy=payload.get("speech_policy", {"math_language": "en-US"}),
     )
 
 

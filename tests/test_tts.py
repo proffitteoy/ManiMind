@@ -135,7 +135,13 @@ def elevenlabs_response(monkeypatch: pytest.MonkeyPatch):
     from production_fixtures import install_prosody
     install_prosody(monkeypatch)
     monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND','["offline-fixture", "{audio}", "{output}"]')
-    monkeypatch.setattr('manimind.stages.audio.prepare_spoken_narration',lambda p,s,rows,cfg=None:[{**r,'spoken_text':r['narration']} for r in rows])
+    def prepare(plan, session_id, rows, cfg=None):
+        from manimind.artifact_store import write_json
+        result = [{**row, 'spoken_text': row['narration']} for row in rows]
+        write_json(Path(plan.runtime_layout.project_context_dir) / 'spoken-narration.json',
+                   {'status': 'pass', 'candidate': {'full_spoken_text': ''.join(row['spoken_text'] for row in result)}})
+        return result
+    monkeypatch.setattr('manimind.stages.audio.prepare_spoken_narration', prepare)
     state = {"requests": [], "data": b"\0\0" * 240, "content_type": "audio/pcm"}
     monkeypatch.setenv("ELEVENLABS_API_KEY", "test-elevenlabs-key")
     monkeypatch.setenv("ELEVENLABS_VOICE_ID", "testNarrator")

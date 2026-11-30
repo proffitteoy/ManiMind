@@ -417,15 +417,27 @@ def require_audio_timing(plan, script: dict, *, allow_historical_spoken: bool = 
     if (not reading_path.is_file() or hashlib.sha256(reading_path.read_bytes()).hexdigest()!=timing.get('spoken_narration_sha256')):
         raise ValueError('spoken_narration_changed:recheck_audio')
     reading=json.loads(reading_path.read_text(encoding='utf-8'))
-    from .prompt_system import spoken_reading_instructions
+    from .prompt_system import spoken_reading_instructions, spoken_reading_input
     from .execution_control import digest
+    current=spoken_reading_input(plan,script['script_outline'])
+    chinese=current['speech_policy']['math_language']=='zh-CN'
+    # This check precedes *all* historical compatibility. An approved English
+    # take can be viewed in history but cannot satisfy a Chinese target.
+    if reading.get('speech_policy',{'math_language':'en-US'})!=current['speech_policy']:
+        raise ValueError('spoken_narration_policy_changed:math_language:recheck_audio')
+    if (chinese or 'context_sha256' in reading) and (
+            reading.get('context_sha256')!=digest(current['math_context'])
+            or reading.get('reading_policy_version')!=current['reading_policy_version']):
+        raise ValueError('spoken_narration_context_changed:recheck_audio')
+    if timing.get('speech_policy',reading.get('speech_policy',{'math_language':'en-US'}))!=current['speech_policy']:
+        raise ValueError('spoken_narration_policy_changed:recording:recheck_audio')
     if reading.get('instruction_sha256') != digest(list(spoken_reading_instructions())):
         from .production_control import load_control
         historical=load_control(plan).get('legacy_recording',{})
         exact=(historical.get('wav_sha256')==timing['complete_audio_sha256']
                and historical.get('spoken_sha256')==hashlib.sha256(reading_path.read_bytes()).hexdigest()
                and historical.get('text_sha256')==hashlib.sha256(''.join(r['narration'] for r in script['script_outline']).encode()).hexdigest())
-        if not reading.get('instruction_sha256') or not (allow_historical_spoken or exact):
+        if chinese or not reading.get('instruction_sha256') or not (allow_historical_spoken or exact):
             raise ValueError('spoken_narration_policy_changed:recheck_audio')
     candidate=reading.get('candidate',{})
     source=''.join(row['narration'] for row in script['script_outline'])
