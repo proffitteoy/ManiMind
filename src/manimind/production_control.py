@@ -817,6 +817,7 @@ def _record_failure(plan, state, exc):
     from .execution_control import redact_log
     import traceback
     summary = failure_summary(exc)
+    summary['context'].setdefault('part',state['action'])
     path = (Path(plan.runtime_layout.session_context_root)/sanitize_identifier(state['session_id'])/
             'failures'/f'{digest([now(),str(exc)])[:20]}.json')
     _write_json(path, {'exception':type(exc).__name__,'detail':redact_log(str(exc)),

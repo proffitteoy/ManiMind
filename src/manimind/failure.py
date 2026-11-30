@@ -32,6 +32,12 @@ def failure_feedback(error: Exception) -> dict[str, Any]:
                 if isinstance(value,bytes):value = value.decode('utf-8',errors='replace')
                 result[key] = redact_log(str(value))
         if result:tool_results.append(result)
+        metadata=getattr(current,'metadata',{})
+        saved = metadata.get('failure_feedback',{}) if isinstance(metadata,dict) else {}
+        if isinstance(saved,dict):
+            for diagnostic in redact_value(saved.get('quality_diagnostics',[])):
+                if isinstance(diagnostic,dict) and diagnostic not in quality_diagnostics:quality_diagnostics.append(diagnostic)
+            tool_results.extend(redact_value(saved.get('tool_results',[])))
         current = current.__cause__ or current.__context__
     if tool_results:feedback['tool_results'] = tool_results
     if quality_diagnostics:feedback['quality_diagnostics'] = quality_diagnostics
@@ -73,7 +79,8 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
     if any(part in lowered for part in ('schema_validation_failed','humanizer_annotation','humanizer_review_',
                                        'coordinator_segment_coverage','review_protocol:')):
         return FailureCategory.SCHEMA_VALIDATION_FAILED
-    if "html_render_failed" in lowered:
+    if any(value in lowered for value in ('html_render_failed','html_render_or_visual_quality_failed',
+                                          'visual_quality_failed','too_much_screen_text','too_many_small_labels')):
         return FailureCategory.HTML_RENDER_FAILED
     if "manim_render_failed" in lowered and "latex_error" in lowered:
         return FailureCategory.MANIM_LATEX_ERROR
@@ -91,9 +98,22 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
 
 
 def failure_summary(reason: str | BaseException) -> dict[str, Any]:
-    """Small UI result; full source, traceback and request data stay in logs."""
+    """Actionable bounded UI details; full traceback and source stay in logs."""
+    from .execution_control import redact_log
     category=classify_failure(reason if isinstance(reason,Exception) else str(reason))
-    text=str(reason).lower()
+    chain, context, seen, current = [], {}, set(), reason
+    saved = {}
+    while isinstance(current,BaseException) and id(current) not in seen:
+        seen.add(id(current))
+        chain.append({'type':type(current).__name__,'message':redact_log(str(current))})
+        if isinstance(getattr(current,'failure_context',None),dict):context.update(current.failure_context)
+        metadata=getattr(current,'metadata',{})
+        if isinstance(metadata,dict) and isinstance(metadata.get('failure_feedback'),dict):
+            saved=metadata['failure_feedback']
+        current=current.__cause__ or current.__context__
+    detail=redact_log(str(saved.get('message') or (chain[-1]['message'] if chain else str(reason))))
+    text=' '.join([str(reason),detail,*(row['message'] for row in chain)]).lower()
+    if category==FailureCategory.UNKNOWN:category=classify_failure(text)
     messages={
         FailureCategory.REQUEST_LIMIT:'当前任务达到请求或输入容量上限；保留已返回结果，等待修复后复用。',
         FailureCategory.REQUEST_BUDGET:'达到项目费用限制，已停止新增请求。',
@@ -126,7 +146,37 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         message='数学与英文口播转换未通过校验或独立审核，已停在配音前，原稿保留。'
     if 'complete_audio_actual_transcript_required' in text:
         message='尚未配置完整音轨的实际转写命令，已停止；TTS返回的文字时间戳不能替代对声音的转写检查。'
-    return {'category':category.value,'message':message,
+    if 'local_speech_setup_required' in text:
+        message='本地语音环境尚未准备好，请核对下方缺失项。'
+    if any(code in text for code in ('visual_quality_failed','too_much_screen_text','too_many_small_labels')):
+        message='镜头画面质量检查未通过。下面列出失败位置、实测值和阈值，完整报告保留具体画面与文字。'
+    feedback=failure_feedback(reason) if isinstance(reason,Exception) else {}
+    checks, reports, issue_count = [], [], 0
+    for diagnostic in feedback.get('quality_diagnostics',[]):
+        count=diagnostic.get('issue_count')
+        issue_count+=count if type(count) is int and count>=0 else len(diagnostic.get('issues',[]))
+        for key in ('report_path','video_path'):
+            path=diagnostic.get(key)
+            if path and path not in reports:reports.append(path)
+        for issue in diagnostic.get('issues',[]):
+            if isinstance(issue,dict) and issue not in checks:checks.append(issue)
+    for key in ('agent_work_dir','log_path','response_path','prepared_request_path'):
+        path=getattr(reason,'metadata',{}).get(key) if isinstance(getattr(reason,'metadata',None),dict) else None
+        if path and path not in reports:reports.append(redact_log(str(path)))
+    if checks:detail=f'画面检测共 {issue_count} 处问题；以下列出 {min(len(checks),6)} 处，各项实测值与要求见下表。'
+    next_step = ('核对供应商记录并执行请求对账；确认结果前不要重复发送。'
+        if category in {FailureCategory.REQUEST_UNKNOWN,FailureCategory.TIMEOUT} else
+        '核对原工具回执和产物，明确需要重做时仅退回该镜头。' if 'tool_result_unknown' in text else
+        '核对当前模型路由和认证配置后继续。' if category==FailureCategory.REQUEST_AUTH else
+        '运行 scripts/setup-local-speech.ps1 准备语音环境，检查权重和参考音频后继续。' if 'local_speech_setup_required' in text else
+        '等待相关代码修改完成后重新预检；保留现有账本、响应和已批准产物。' if 'work_inputs_changed' in text else
+        '按下表修正目标镜头，输入继续执行当前校验；其他合格镜头和录音保留。' if checks else
+        '根据具体原因修复后输入继续；完整异常链、请求与工具输出见诊断文件。')
+    return {'category':category.value,'message':message,'error_type':type(reason).__name__,
+            'reason':redact_log(detail if len(detail)<=2200 else detail[:300]+'\n…\n'+detail[-1800:]),
+            'context':{key:redact_log(str(value)) if isinstance(value,str) else value for key,value in context.items()},
+            'causes':[{'type':row['type'],'message':row['message'][:1000]} for row in chain[-3:]],
+            'checks':checks[:6], 'reports':reports,'next_step':next_step,
             'retry_mode':'inspect_tool_result' if 'tool_result_unknown' in text else
                 'reconcile_request' if category in {FailureCategory.REQUEST_UNKNOWN,FailureCategory.TIMEOUT}
                 else 'local_replay' if 'send_limit' in text else 'resume_after_fix'}

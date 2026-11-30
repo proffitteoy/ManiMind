@@ -497,7 +497,7 @@ class HtmlWorkerAdapter:
                 if report.is_file():
                     feedback['actual_frame_checks'] = json.loads(report.read_text(encoding='utf-8')).get('issues',[])
                 (out_dir/f'attempt-{attempt}.failure.json').write_text(json.dumps(feedback,ensure_ascii=False),encoding='utf-8')
-                raise WorkerExecutionError('html_render_or_visual_quality_failed:'+json.dumps(feedback,ensure_ascii=False)) from exc
+                raise WorkerExecutionError('html_render_or_visual_quality_failed:'+str(exc)) from exc
             checked['quality'] = quality
             return html_text
         try:

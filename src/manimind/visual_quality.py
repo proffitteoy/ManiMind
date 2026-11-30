@@ -115,6 +115,9 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
         sample['small_word_count']=len(tiny)
         if units>MAX_SCREEN_UNITS:
             issues.append({**evidence,'reason':'too_much_screen_text','units':units,
+                           'excess_units':units-MAX_SCREEN_UNITS,
+                           'ocr_lines':[{'text':line['text'],'units':text_units(line['text'])}
+                                        for line in sample['lines']],
                            'metrics':[{'metric':'text_units','actual':units,
                                        'threshold':MAX_SCREEN_UNITS,'comparison':'<='}]})
         if len(tiny)>3:
@@ -130,7 +133,10 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
     report['report_path']=str(path.resolve())
     path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     if issues:
-        error=RuntimeError(f'visual_quality_failed:{path}:{json.dumps(issues[:5],ensure_ascii=False)}')
+        summary='; '.join(f"{item['reason']}@{item['time_seconds']:.3f}s: "+', '.join(
+            f"{metric['metric']}={metric['actual']}, expected{metric['comparison']}{metric['threshold']}"
+            for metric in item['metrics']) for item in issues[:3])
+        error=RuntimeError(f'visual_quality_failed:{path}:{len(issues)} issues:{summary}')
         error.quality_diagnostic={'stage':'visual_quality','status':'block',
             'video_path':str(video.resolve()),'video_sha256':report['video_sha256'],
             'report_path':str(path.resolve()),'report_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
