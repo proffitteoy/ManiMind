@@ -63,8 +63,11 @@ def _render_environment_key(backend, *, quality=None, executable=None):
     else:
         files += [Path(os.environ.get('MANIMIND_MANIMGL_CONFIG', str(root/'manimgl.yml'))), root/'manim.cfg']
         if executable:
-            site = Path(executable).resolve().parent.parent/'Lib/site-packages'
-            files += [*site.glob('manim*.dist-info/METADATA'), *site.glob('manimpango*.dist-info/METADATA')]
+            prefix = Path(executable).resolve().parent.parent
+            sites = [prefix/'Lib/site-packages', *prefix.glob('lib/python*/site-packages'),
+                     *prefix.glob('lib64/python*/site-packages'), *prefix.glob('lib/python*/dist-packages')]
+            for site in sites:
+                files += [*site.glob('manim*.dist-info/METADATA'), *site.glob('manimpango*.dist-info/METADATA')]
     tools = [executable] if executable else [
         os.environ.get('MANIMIND_CHROME_PATH', 'C:/Program Files/Google/Chrome/Application/chrome.exe'),
         _find_tool('node', 'MANIMIND_NODE_PATH')]
