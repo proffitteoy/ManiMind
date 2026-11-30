@@ -129,7 +129,7 @@
       "y": 40,
       "width": 320,
       "height": 260,
-      "text": "# 角色与工作循环\n\nlead / explorer / planner / coordinator\nHTML / SVG / Manim：agent_harness\nLangChain create_agent → 受限候选工具\n读写 / 修改 / 检查 / 渲染 / 提交\n图像路由可读取 SHA 绑定的 QA 帧\n提交后仍须独立 reviewer 与人工确认\nworker_adapters._controlled_worker：起始源码冻结 / 媒体QA / 工具缓存\n同任务最近候选恢复，不复制验证/提交；未知副作用仍阻断\n源码逐次SHA写入；版本冲突独立有界计数\n检查点每线程/namespace保留最新3个，保留完整消息与待执行写入",
+      "text": "# 角色与工作循环\n\nlead / explorer / planner / coordinator\nHTML / SVG / Manim：agent_harness\nLangChain create_agent → 受限候选工具\n读写 / 修改 / 检查 / 渲染 / 提交\n图像路由可读取 SHA 绑定的 QA 帧\n提交后仍须独立 reviewer 与人工确认\nworker_adapters._controlled_worker：起始源码冻结 / 媒体QA / 工具缓存\n同任务最近候选恢复，不复制验证/提交；未知副作用仍阻断\n源码逐次SHA写入；版本冲突独立有界计数\n检查点每线程/namespace保留最新3个，保留完整消息与待执行写入\n写入/补丁内联检查 → 渲染诊断 → 提交；顺利路径3次工具\n文本证据ID/游标；保留按SHA实际读图与独立审核",
       "color": "2"
     },
     {
@@ -198,7 +198,7 @@
       "y": -320,
       "width": 360,
       "height": 220,
-      "text": "# Session Runtime\n\n原会话 agent-work/<slot_id>/<work_id>/\n消息 SQLite / 候选 / 工具回执 / 请求正文\nframe-evidence.json 登记当前 QA 帧\n槽位冻结返工起始源码 initial-source.json\nrequest-reconciliations 保存对账依据原件\n项目保存 SHA 引用，进度重建保留时间字段"
+      "text": "# Session Runtime\n\n原会话 agent-work/<slot_id>/<work_id>/\n消息 SQLite / 候选 / 工具回执 / 请求正文\nframe-evidence.json 登记当前 QA 帧\n槽位冻结返工起始源码 initial-source.json\nrequest-reconciliations 保存对账依据原件\n项目保存 SHA 引用，进度重建保留时间字段\n冻结diagnostics/与evidence/<sha>；evidence.json登记ID/游标\n工具关联work / invocation / parent / attempt / receipt / execution"
     },
     {
       "id": "node-outputs",
@@ -227,7 +227,7 @@
       "y": -300,
       "width": 320,
       "height": 540,
-      "text": "# 外部与可选执行能力\n\n- `pdf/SKILL.md` 原创说明 -> ingest / 可选 pypdf 文本摄取（无 OCR / 表单脚本）\n- `resources/skills/html-animation/`\n- `resources/skills/manim/SKILL.md` 原创 worker 说明（外部 Manim 渲染）\n- 隔离 ManimGL -> worker_adapters\n- 独立 GPU speech_service -> tts\n- ElevenLabs 官方 HTTPS TTS -> tts.py\n- 旧Pocket音轨/回执仅兼容复查；环境与权重退役\n- VibeVoice HF整稿 + 独立CPU worker -> local_speech.py\n- TTS退出后独立Whisper ASR -> 整轨检查 -> 唯一实测词边界\n- setup-local-speech只安装/下载，start-local-speech离线准入\n- 新整稿仅做只读测量；旧Pocket增益记录只作历史证据\n- 旧Pocket分组诊断仅兼容读取，不再安装或启动旧模型\n- 本地参考音频 + 文件指纹 -> 音频缓存\n- WAV + 回执 -> timing / review / finalize\n- HTTPS 或维护者已有私有隧道\n\n只调用外部引擎；凭据、主机与权重不入仓库\n\nHyperFrames 参考已退役；固定 HTML / SVG 继续由项目桥接、浏览器和 FFmpeg 导出。\n- Manim components.py + 组件skill示例 → 现有worker场景；无新增渲染路径",
+      "text": "# 外部与可选执行能力\n\n- `pdf/SKILL.md` 原创说明 -> ingest / 可选 pypdf 文本摄取（无 OCR / 表单脚本）\n- `resources/skills/html-animation/`\n- `resources/skills/manim/SKILL.md` 原创 worker 说明（外部 Manim 渲染）\n- 隔离 ManimGL -> worker_adapters\n- 独立 GPU speech_service -> tts\n- ElevenLabs 官方 HTTPS TTS -> tts.py\n- 旧Pocket音轨/回执仅兼容复查；环境与权重退役\n- VibeVoice HF整稿 + 独立CPU worker -> local_speech.py\n- TTS退出后独立Whisper ASR -> 整轨检查 -> 唯一实测词边界\n- setup-local-speech只安装/下载，start-local-speech离线准入\n- 新整稿仅做只读测量；旧Pocket增益记录只作历史证据\n- 旧Pocket分组诊断仅兼容读取，不再安装或启动旧模型\n- 本地参考音频 + 文件指纹 -> 音频缓存\n- WAV + 回执 -> timing / review / finalize\n- HTTPS 或维护者已有私有隧道\n\n只调用外部引擎；凭据、主机与权重不入仓库\n\nHyperFrames 参考已退役；固定 HTML / SVG 继续由项目桥接、浏览器和 FFmpeg 导出。\n- Manim components.py + 组件skill示例 → 现有worker场景；无新增渲染路径\nworker_adapters分开渲染/QA缓存；QA一次select抽原帧与RGB\nManim稳定内部缓存+镜头锁；attempt源码/日志/视频/QA冻结",
       "color": "5"
     },
     {
@@ -278,7 +278,7 @@
       "width": 800,
       "height": 240,
       "color": "1",
-      "text": "# execution_control.py + llm_client.py\n\nrequest_task准入 / ControlledChatModel → 原 HTTP 请求账本\n两协议保留推理续接；工具结果齐全后发送图片\n未知结果阻断；人工对账认领响应或明确处置\n执行决定不可变，账单可独立追加，原费用保留\n回执绑定 AI 轮次、参数与实际图片观察\nLangChain 1.5.2 / core 1.8.5 / Graph 1.2.24 / SQLite 3.1.3\nperformance.py：环境画像/工具级资源准入/独立Agent与渲染名额\nCPU预算+实测子进程树内存；图形和编码共享资源\nperformance-profile.json为可重建提示，performance.jsonl为会话测量\n只调整后续准入，不抢占活跃任务；主线制作与账本状态不变"
+      "text": "# execution_control.py + llm_client.py\n\nrequest_task准入 / ControlledChatModel → 原 HTTP 请求账本\n两协议保留推理续接；工具结果齐全后发送图片\n未知结果阻断；人工对账认领响应或明确处置\n执行决定不可变，账单可独立追加，原费用保留\n回执绑定 AI 轮次、参数与实际图片观察\nLangChain 1.5.2 / core 1.8.5 / Graph 1.2.24 / SQLite 3.1.3\nperformance.py：环境画像/工具级资源准入/独立Agent与渲染名额\nCPU预算+实测子进程树内存；图形和编码共享资源\nperformance-profile.json为可重建提示，performance.jsonl为会话测量\n只调整后续准入，不抢占活跃任务；主线制作与账本状态不变\n响应头立即记录request ID；断连保留阶段/字节\n不可变发送计时；按工作聚合用量，缓存本轮new_sends=0"
     },
     {
       "id": "node-streaming-audio",
