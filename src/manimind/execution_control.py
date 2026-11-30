@@ -26,7 +26,7 @@ PART_LABELS = {
     'facts': '资料研究', 'narrative': '叙事路线选择', 'script': '讲稿编写与复核',
     'audio': '配音与实测对齐', 'storyboard': '镜头规划', 'samples': '代表样片制作',
     'batch': '画面批量制作', 'repair': '局部返工', 'captions': '字幕制作',
-    'final': '全片独立审核', 'delivery': '成片交付',
+    'final': '交付准备', 'delivery': '成片交付',
     'spoken-reading': '数学读法转换', 'spoken-reading-audit': '数学读法独立审核',
     'prosody': '配音断句与停顿', 'prosody-audit': '断句独立审核',
     'explorer-findings': '读取资料', 'lead-summary': '汇总研究', 'planner-brief': '讲解规划',

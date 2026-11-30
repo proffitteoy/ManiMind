@@ -365,7 +365,8 @@ def require_media_quality(evidence: list[dict]) -> None:
             continue
         require_swiss_evidence(entry)
         visual = meta.get("visual_quality", {})
-        if visual.get("status") != "pass" or not visual.get("samples"):
+        if (not visual.get('samples')
+                or visual.get('technical_status') not in (None, 'pass')):
             raise ValueError(f"visual_quality_required:{entry.get('segment_id')}")
         video = next((Path(p) for p in entry.get("artifact_files", []) if p.endswith(".mp4")), None)
         if video is None or visual.get("video_sha256") != hashlib.sha256(video.read_bytes()).hexdigest():

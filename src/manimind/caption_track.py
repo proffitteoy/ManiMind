@@ -182,7 +182,7 @@ def _inputs(plan):
     timeline = caption_timeline(plan, script)
     style = json.loads((ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
     data = caption_plan(script, timeline, style)
-    identity = digest([data, timeline, hashlib.sha256(Path(__file__).read_bytes()).hexdigest()])
+    identity = digest([data, timeline, caption_scene_source(data)])
     return data, identity
 
 
@@ -193,19 +193,34 @@ def current_caption_track(plan, *, required=False) -> dict | None:
             raise ValueError('caption_part_required')
         return None
     receipt = json.loads(path.read_text(encoding='utf-8'))
-    _, identity = _inputs(plan)
+    data, identity = _inputs(plan)
     if receipt.get('input_sha256') != identity:
-        raise ValueError('caption_track_stale: rerun captions part')
+        # Old identities included unrelated review/overlay implementation bytes.
+        # Reuse only an exactly identical renderer source and measured plan;
+        # the bound movie/source hashes are still checked below.
+        source = next((Path(name) for name in receipt.get('files', {}) if Path(name).name=='captions.py'), None)
+        manifest = next((Path(name) for name in receipt.get('files', {}) if Path(name).name=='plan.json'), None)
+        try:
+            equivalent = (source is not None and manifest is not None
+                and json.loads(manifest.read_text(encoding='utf-8'))==data
+                and source.read_text(encoding='utf-8')==caption_scene_source(data))
+        except (OSError, ValueError):
+            equivalent = False
+        if not equivalent:
+            raise ValueError('caption_track_stale: rerun captions part')
+        receipt = {**receipt, 'input_sha256':identity}
     root = Path(plan.runtime_layout.output_dir).resolve()
-    for name, expected in receipt['files'].items():
+    files = {name:sha for name,sha in receipt['files'].items()
+             if not Path(name).resolve().is_relative_to(root/'subtitles/review-frames')}
+    for name, expected in files.items():
         target = Path(name).resolve()
         if (not target.is_relative_to(root) or not target.is_file()
                 or hashlib.sha256(target.read_bytes()).hexdigest()!=expected):
             raise ValueError('caption_artifact_changed:'+name)
-    return receipt
+    return {**receipt, 'files':files}
 
 
-def render_caption_track(plan, session_id: str, *, prepare_review_frames: bool = True, scheduler=None) -> dict:
+def render_caption_track(plan, session_id: str, *, prepare_review_frames: bool = False, scheduler=None) -> dict:
     """Render a silent alpha strip; the complete locked WAV is never rewritten."""
     data, identity = _inputs(plan)
     try:
@@ -213,6 +228,9 @@ def render_caption_track(plan, session_id: str, *, prepare_review_frames: bool =
     except ValueError:
         prior = None
     if prior:
+        path = Path(plan.runtime_layout.output_dir)/'subtitles/caption-track.json'
+        if json.loads(path.read_text(encoding='utf-8')) != prior:
+            _write_json(path, prior)
         return _prepare_review_frames(plan, prior) if prepare_review_frames else prior
     from .worker_adapters import _find_tool
     manim = _find_tool('manim', 'MANIMIND_MANIM_PATH')

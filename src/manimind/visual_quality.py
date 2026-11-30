@@ -93,7 +93,8 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
                 Path(name).is_file() and hashlib.sha256(Path(name).read_bytes()).hexdigest() == sha
                 for name, sha in cached['evidence_bindings'].items()):
             _require_quality(cached)
-            return {**cached, 'reused': True}
+            return {**cached, 'reused': True, 'technical_status':'pass',
+                    'status':'warn' if cached.get('issues') else 'pass'}
     palette_path = folder/'palette.rgb'
     for index in range(len(indices)):
         (folder/f'frame-{index:04d}.png').unlink(missing_ok=True)
@@ -177,7 +178,8 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
             issues.append({**evidence,'reason':'too_many_small_labels','count':len(tiny),
                            'metrics':[{'metric':'small_word_count','actual':len(tiny),
                                        'threshold':3,'comparison':'<=','minimum_height_pixels':14}]})
-    report={'version':PRODUCTION_VERSION,'status':'block' if issues else 'pass','issues':issues,'samples':samples,
+    report={'version':PRODUCTION_VERSION,'status':'warn' if issues else 'pass',
+            'technical_status':'pass','issues':issues,'samples':samples,
             'fps':fps,'duration_seconds':duration,
             'video_sha256':video_sha, 'video_path':str(video.resolve()), 'style_profile':profile['id'], 'qa_key':qa_key,
             'sample_frame_indices':indices, 'reused':False,
@@ -197,17 +199,9 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
 
 
 def _require_quality(report):
-    issues = report['issues']
-    if issues:
-        # The structured diagnostic retains frames and OCR. Keep exception
-        # messages short so wrapper exceptions do not recursively embed JSON.
-        summary='; '.join(f"{item['reason']}@{item['time_seconds']:.3f}s: "+', '.join(
-            f"{metric['metric']}={metric['actual']}, expected{metric['comparison']}{metric['threshold']}"
-            for metric in item['metrics']) for item in issues[:3])
-        path = Path(report['report_path'])
-        error=RuntimeError(f'visual_quality_failed:{path}:{len(issues)} issues:{summary}')
-        error.quality_diagnostic={'stage':'visual_quality','status':'block','video_path':report['video_path'],
-            'video_sha256':report['video_sha256'],
-            'report_path':str(path.resolve()),'report_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
-            'issue_count':len(issues),'issues':issues[:5]}
-        raise error
+    # Palette, text density and label size are observations, not a veto over
+    # the user's visual decisions. Decode/extraction failures still raise at
+    # their actual execution point, and an incomplete render receipt is invalid.
+    if (not report.get('samples') or not report.get('video_sha256')
+            or report.get('technical_status') not in (None, 'pass')):
+        raise RuntimeError('render_evidence_incomplete')

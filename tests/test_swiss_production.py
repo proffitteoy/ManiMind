@@ -299,3 +299,75 @@ def test_independent_shot_normalization_cannot_hide_missing_or_changed_evidence(
         assert detail['shot_id']=='shot-known' and detail['expected_start_seconds']==0
         assert detail['duration_seconds']==20
     assert shots==original
+
+
+@pytest.mark.parametrize('tamper', [None, 'color', 'chassis'])
+def test_legacy_full_style_payload_keeps_exact_template_validation(tmp_path,monkeypatch,tamper):
+    import hashlib
+    from test_worker_adapters import _plan,_task,_shared_context,_install_text_stub
+    from manimind.worker_adapters import HtmlWorkerAdapter
+    _install_text_stub(monkeypatch)
+    plan=_plan(tmp_path)
+    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
+        session_id='legacy-style-test',shared_context=_shared_context())
+    record=result.metadata['swiss_production']['shots'][0]
+    html_path=Path(record['html_path'])
+    style_text=(SKILL.parents[2]/'configs/visual-style.json').read_text(encoding='utf-8')
+    style=json.loads(style_text)
+    marker='const exportProfile='+json.dumps({key:style[key] for key in ('colors','sizes_px')},ensure_ascii=False)+';'
+    page=html_path.read_text(encoding='utf-8')
+    assert page.count(marker)==1
+    legacy=page.replace(marker,'const exportProfile='+style_text+';',1)
+    if tamper=='color':
+        legacy=legacy.replace('"paper": "#F0E5C8"','"paper": "#000000"',1)
+    elif tamper=='chassis':
+        legacy=legacy.replace('</body>','<div>unapproved chassis change</div></body>',1)
+    html_path.write_text(legacy,encoding='utf-8')
+    browser_path=Path(record['browser_report'])
+    browser=json.loads(browser_path.read_text(encoding='utf-8'))
+    browser['source_sha256']=hashlib.sha256(html_path.read_bytes()).hexdigest()
+    browser_path.write_text(json.dumps(browser),encoding='utf-8')
+    for path in (html_path,browser_path):
+        record['bindings'][str(path.resolve())]=hashlib.sha256(path.read_bytes()).hexdigest()
+    evidence={'worker_role':'html_worker','metadata':result.metadata}
+    if tamper:
+        with pytest.raises(ValueError,match='swiss_template_bypassed'):
+            require_swiss_evidence(evidence)
+    else:
+        require_swiss_evidence(evidence)
+
+
+@pytest.mark.parametrize('fraction',[0.0,0.1])
+def test_chart_size_is_not_a_visual_veto(tmp_path,monkeypatch,fraction):
+    import hashlib
+    from test_worker_adapters import _plan,_task,_shared_context,_install_text_stub
+    from manimind.worker_adapters import HtmlWorkerAdapter
+    _install_text_stub(monkeypatch)
+    plan=_plan(tmp_path)
+    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
+        session_id='small-chart',shared_context=_shared_context())
+    record=result.metadata['swiss_production']['shots'][0]
+    browser_path=Path(record['browser_report'])
+    browser=json.loads(browser_path.read_text(encoding='utf-8'))
+    browser['chart_area_fraction']=fraction
+    browser_path.write_text(json.dumps(browser),encoding='utf-8')
+    record['bindings'][str(browser_path.resolve())]=hashlib.sha256(browser_path.read_bytes()).hexdigest()
+    require_swiss_evidence({'worker_role':'html_worker','metadata':result.metadata})
+
+
+def test_composed_shots_have_no_corner_overlays_and_keep_source_metadata():
+    from html.parser import HTMLParser
+    class Elements(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.ids=[]
+        def handle_starttag(self, tag, attrs):
+            self.ids.extend(value for key,value in attrs if key=='id')
+    shot=shot_plan_reply([entry(18)])['swiss_shots'][0]
+    shot['source']='只保存在元数据里的来源'
+    original=copy.deepcopy(shot)
+    page=compose_shot(swiss_slots(),shot)
+    elements=Elements();elements.feed(page)
+    assert 'chap' not in elements.ids and 'src' not in elements.ids
+    assert {'head','chart','shot-content'} <= set(elements.ids)
+    assert shot['source'] not in page and shot==original
