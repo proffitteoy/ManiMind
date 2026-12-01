@@ -43,12 +43,20 @@ def _safe_id(value: str) -> str:
     return re.sub(r"[^0-9A-Za-z_-]+", "-", value).strip("-").lower() or "segment"
 
 
-def _inspect_video(path, shared_context, **kwargs):
+def _inspect_video(path, shared_context, *, include_storyboard_events=True, **kwargs):
     from .performance import render_event, render_measurement
     scheduler = shared_context.get('render_scheduler')
     entry = shared_context.get('_swiss_shot') or next(iter(shared_context.get('storyboard_outline', [])), {})
     if entry.get('key_times'):
         kwargs['key_times'] = list(dict.fromkeys([*kwargs.get('key_times', []), *entry['key_times']]))
+    if include_storyboard_events:
+        board = next(iter(shared_context.get('storyboard_outline', [])), {})
+        duration = (entry['end_seconds']-entry['start_seconds'] if 'end_seconds' in entry else
+                    board.get('duration_seconds', board.get('estimated_seconds', 0)))
+        events = [duration*beat['end_fraction'] for beat in board.get('visual_beats', [])
+                  if isinstance(beat.get('end_fraction'), (int,float)) and 0<=beat['end_fraction']<=1]
+        if events:
+            kwargs['key_times'] = sorted(set(events))
     with render_measurement(phase='qa'):
         with scheduler.slot('qa', str(path)) if scheduler else nullcontext():
             quality = inspect_video(path, **kwargs)
@@ -628,7 +636,8 @@ class HtmlWorkerAdapter:
                             'issues':preflight_report.get('errors',[]),'chart_area_fraction':preflight_report.get('chart_area_fraction'),
                             'minimum_chart_area_fraction':.55}
                         raise error
-                    _inspect_video(preflight,shared_context,key_times=[float(index) for index in range(len(KEY_FRACTIONS))])
+                    _inspect_video(preflight,shared_context,include_storyboard_events=False,
+                                   key_times=[float(index) for index in range(len(KEY_FRACTIONS))])
                     checked['render_started'] = True
                     render_html_to_video(out_dir,video_path,min_chart_area=0,**scheduling)
                 browser = json.loads(browser_report.read_text(encoding='utf-8'))
