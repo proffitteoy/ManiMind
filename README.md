@@ -24,7 +24,7 @@ advance automatically. Visual content and delivery remain the user’s decision;
 no model image judgement or automatic visual rework blocks delivery. Set
 `MANIMIND_HUMAN_REVIEW=stepwise` for intermediate sample and batch reviews.
 
-Set `MANIMIND_STREAM_AUDIO=1` to overlap local VibeVoice narration with visual production. One continuous generation publishes finite PCM snapshots; measured ASR paragraphs can be planned and rendered while the rest of the take is still running. TTS, ASR and rendering share resource admission. After full-take listening, matching candidates are verified and reused; subtitles retain their measured timing checks, and final delivery uses local technical integrity checks. This mode is off by default. See [configuration](.env.example) and [implementation and validation](docs/运行性能优化-2026-11-29.md#整稿配音与画面重叠实施2026-11-30).
+Narration now overlaps remote visual preparation by default (`MANIMIND_VISUAL_PREPARATION=1`): untimed plans, code drafts and SVG assets use the existing model route and request ledger. Local ASR starts after TTS exits; browser, Manim, FFmpeg and media checks share one local slot by default. Formal shots still require measured audio and full-take listening. Human manuscripts remain authoritative. Set preparation to `0` to disable it. The former `MANIMIND_STREAM_AUDIO` mode no longer starts prefix ASR or rendering for new takes; completed historical candidates remain recoverable. See [configuration](.env.example) and [architecture](docs/通用项目架构模板.md#配音期间的远程画面准备2026-11-30).
 
 **Early-stage software.** Narration supports Chinese, English and mixed text,
 with mathematical notation read according to the project's Chinese or historical English policy. Production currently targets local
@@ -53,9 +53,11 @@ Caption timing can use verified ASR word boundaries without inventing human
 confirmation. See the [incremental fixes and validation scope](docs/完整流程调试与增量修复-2026-11-30.md).
 
 Media workers inline static checks after source edits and return actionable render summaries.
-The successful path can use three tool calls: write, render and submit. Evidence uses IDs and
+New media work follows write, render, inspect and submit, binding technical evidence to the current candidate. Evidence uses IDs and
 bounded cursors; request timing and whole-work usage come from the ledger. Batched QA and
 separate render/QA caches retain technical integrity checks. See the [implementation and measured scope](docs/运行性能优化-2026-11-29.md#媒体-worker-工具循环计量与渲染验证2026-11-30).
+
+Targeted batch returns and optional transitions within measured pauses preserve the recording, captions and absolute shot timing. See the [workflow](docs/制作质量流程.md#用户逐镜返修与转场2026-12-01).
 
 ## What it gives you
 
