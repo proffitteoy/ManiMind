@@ -391,3 +391,17 @@ def test_composed_shots_have_no_corner_overlays_and_keep_source_metadata():
     assert 'chap' not in elements.ids and 'src' not in elements.ids
     assert {'head','chart','shot-content'} <= set(elements.ids)
     assert shot['source'] not in page and shot==original
+@pytest.mark.parametrize('changes', [{'title':'明确新标题'}, {'title':'标题', 'markup':'不能改正文'}])
+def test_title_only_repair_checks_parent_and_exact_fields(changes):
+    import hashlib
+    from manimind.swiss_production import title_only_slots
+    parent = json.dumps({'css':'css','markup':'原标题也在正文中','cue_code':'动画原件'}, ensure_ascii=False).encode()
+    repair = {'kind':'title_only','shot_id':'shot-05',
+              'base_candidate_sha256':hashlib.sha256(parent).hexdigest(), 'changes':changes}
+    if len(changes)>1:
+        with pytest.raises(ValueError, match='fields_invalid'):
+            title_only_slots(repair, parent)
+    else:
+        assert title_only_slots(repair, parent)==parent.decode()
+        with pytest.raises(ValueError, match='parent_changed'):
+            title_only_slots(repair, parent+b' ')

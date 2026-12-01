@@ -912,10 +912,18 @@ def rework_preview(plan, checkpoint: str, segment_id: str | None = None, shot_id
     visual=checkpoint in {'batch','final'}
     if repairs is not None:
         if (not visual or segment_id or shot_id or not isinstance(repairs,list) or not repairs
-                or any(not isinstance(row,dict) or set(row)!={'shot_id','reason'}
-                       or not isinstance(row['shot_id'],str) or not isinstance(row['reason'],str)
-                       or not row['reason'].strip() for row in repairs)):
+                or any(not isinstance(row,dict) or (row.get('kind') != 'title_only' and
+                       (set(row)!={'shot_id','reason'} or not isinstance(row['shot_id'],str)
+                        or not isinstance(row['reason'],str) or not row['reason'].strip())) for row in repairs)):
             raise ValueError('visual_repairs_required:shot_id_and_reason_per_target')
+        for repair in repairs:
+            if repair.get('kind') == 'title_only':
+                from .swiss_production import title_only_slots
+                source = Path(plan.runtime_layout.output_dir)/'html'/str(repair.get('shot_id', ''))/str(repair.get('shot_id', ''))/'slots.json'
+                if not any(row.get('shot_id')==repair.get('shot_id') and row.get('renderer')=='html'
+                           for row in board.get('shots', [])):
+                    raise ValueError('title_only_requires_html_shot')
+                title_only_slots(repair, source.read_bytes())
         if len({row['shot_id'] for row in repairs})!=len(repairs):
             raise ValueError('duplicate_visual_repair_target')
         if not board.get('shots'):
@@ -1082,6 +1090,16 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
         if state.get('facts_binding'):available.add('facts')
         if checkpoint not in available:
             raise ValueError('checkpoint_not_available:'+checkpoint)
+        title_edits = {r['shot_id']: r['changes']['title'] for r in repairs or [] if r.get('kind')=='title_only'}
+        if title_edits:
+            board = _read(plan, 'storyboard.master')
+            for key in ('shots', 'swiss_shots', 'storyboard_outline'):
+                for row in board.get(key, []):
+                    identity = row.get('shot_id', row.get('segment_id'))
+                    if identity in title_edits:
+                        row['title'] = title_edits[identity]
+            _write(plan, 'storyboard.master', board)
+            sync_routes(plan)
         if checkpoint=='audio' and timing_only:
             state['alignment_requested']=True
             return state

@@ -9,6 +9,34 @@ from manimind.execution_control import PROFILES
 from manimind.runtime_store import _write_json
 
 
+def test_structured_title_repair_does_not_load_or_call_a_model(tmp_path, monkeypatch):
+    from test_worker_adapters import _plan, _task, _shared_context, _install_text_stub
+    from manimind.execution_control import ledger_summary
+    _install_text_stub(monkeypatch)
+    plan = _plan(tmp_path)
+    context = _shared_context()
+    shot = context['swiss_shots'][0]
+    task = _task('render.seg-1.html', 'html_worker')
+    adapter = HtmlWorkerAdapter()
+    original = adapter.render(plan=plan, segment=plan.segments[0], task=task, session_id='parent', shared_context=context)
+    record = original.metadata['swiss_production']['shots'][0]
+    parent = Path(record['slots_path']).read_bytes()
+    repair = {'kind':'title_only', 'shot_id':shot['shot_id'],
+              'base_candidate_sha256':hashlib.sha256(parent).hexdigest(), 'changes':{'title':'新的明确标题'}}
+    _write_json(Path(plan.runtime_layout.project_context_dir)/'production-control.json',
+                {'version':1, 'revisions':{shot['shot_id']:1}, 'feedback':[]})
+    monkeypatch.setattr('manimind.production_control.active_feedback', lambda _: [{'repairs':[repair]}])
+    def forbidden():
+        raise AssertionError('title edit must not load model credentials')
+    monkeypatch.setattr('manimind.worker_adapters.load_llm_runtime_config', forbidden)
+    sends = ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends']
+    result = adapter.render(plan=plan, segment=plan.segments[0], task=task, session_id='title', shared_context=context)
+    changed = result.metadata['swiss_production']['shots'][0]
+    assert json.loads(Path(changed['slots_path']).read_text(encoding='utf-8')) == json.loads(parent)
+    assert '新的明确标题' in Path(changed['html_path']).read_text(encoding='utf-8')
+    assert ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends']==sends
+
+
 def test_one_html_shot_rework_preserves_sibling_bytes_and_waveform(tmp_path,monkeypatch):
     from test_worker_adapters import _plan,_task,_shared_context,_install_text_stub,_worker_tool_reply
     from test_execution_control import Response

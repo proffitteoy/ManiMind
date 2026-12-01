@@ -73,13 +73,16 @@ def worker(plan):
             'source': source, 'media': media, 'report': report, 'frame': frame}
 
 
-def run(worker, *, session='origin', validate=None, source_check=None, limit=None, visual_checkpoint=False):
+def run(worker, *, session='origin', validate=None, source_check=None, limit=None, visual_checkpoint=False, programmatic=None):
     plan = worker['plan']
     with request_task(plan, session, task_id='render.s2.manim', stage='dispatch', profile='manim',
                       target='s2', dependencies='fixed-input', recipe='render'):
         if visual_checkpoint:
             from manimind.execution_control import current_task
             current_task()['work'] = {'visual_checkpoint':{'enabled':True}}
+        if programmatic is not None:
+            from manimind.execution_control import current_task
+            current_task()['programmatic_source'] = programmatic
         return harness.run_worker_agent(cfg=config(), role_id='manim_worker', instructions='fixed rules',
             prompt='fixed task', validate=validate or worker['validate'],
             validation=lambda: dict(worker['checked']), artifacts=worker['artifacts'],
@@ -90,6 +93,15 @@ def install(monkeypatch, replies):
     model = ScriptedModel(replies=replies)
     monkeypatch.setattr(harness, 'ControlledChatModel', lambda **kwargs: model)
     return model
+
+
+def test_programmatic_candidate_uses_the_same_validation_without_model(worker, monkeypatch):
+    model = install(monkeypatch, [])
+    text, meta = run(worker, programmatic='unchanged slots', visual_checkpoint=True)
+    assert text=='unchanged slots' and not model.seen and worker['renders']==[text]
+    assert meta['execution_kind']=='title_only' and meta['request']['new_sends']==0
+    run(worker, programmatic=text, visual_checkpoint=True)
+    assert worker['renders']==[text] and not model.seen
 
 
 def happy(text='good'):
