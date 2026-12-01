@@ -188,6 +188,16 @@ def test_error_panel_exposes_measurements_context_and_recovery_without_credentia
     assert secret not in snapshot
 
 
+def test_local_tool_timeout_and_missing_file_do_not_recommend_provider_reconciliation():
+    import subprocess
+    from manimind.failure import failure_summary
+    summary=failure_summary(subprocess.TimeoutExpired(['ffmpeg','-i','clip.mp4'],30))
+    assert summary['category']=='timeout' and summary['retry_mode']=='resume_after_fix'
+    assert '本地工具' in summary['message'] and '供应商' not in summary['next_step']
+    summary=failure_summary(FileNotFoundError('receipt.json'))
+    assert summary['category']=='input_missing' and '路径' in summary['next_step']
+
+
 def mount(plan, tmp_path, monkeypatch):
     manifest = tmp_path/'manifest.json'
     manifest.write_text('{}', encoding='utf-8')
@@ -616,7 +626,8 @@ def test_blocked_console_and_reader_show_detailed_error_once_without_changing_st
     ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=lambda _:None,
                    run_part=lambda *_:pytest.fail('viewing diagnostics must not execute production'))
     output=capsys.readouterr().out
-    assert output.count('具体错误：')==output.count('完整诊断：')==1
+    assert output.count('错误分类：')==output.count('具体原因：')==1
+    assert '数据契约校验失败' in output and 'schema_validation_failed' in output
     assert 'missing_segment_ids' in output and 'visual-2' in output and 'source-block' in output
     assert str(failure) in output
     page=ui.review_page(plan,current).read_text(encoding='utf-8')
@@ -644,10 +655,10 @@ def test_audio_checkpoint_hints_match_next_stage_and_do_not_repeat_on_empty_inpu
         run_part=lambda *args:pytest.fail('empty input must not approve or restart audio'))
     output=capsys.readouterr().out
     assert output.count('输入“继续”确认后进入分镜制作。')==1
-    assert output.count('可亲自修改讲稿：')==1
+    assert '可亲自修改讲稿：' not in output
     assert output.count('只更新时间，保留录音。')==1
     assert '讲稿确认后输入“继续”开始配音。' not in output
-    assert '已有录音保留，但后续需要重新配音' in output
+    assert '已有录音保留，但后续需要重新配音' not in output
     assert '执行程序已停止' not in output
     assert len(opened)==1
     assert (state_path(plan).read_bytes(),audio.read_bytes())==before

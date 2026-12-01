@@ -7,6 +7,20 @@ from typing import Any
 from .models import FailureCategory
 
 
+FAILURE_LABELS = {
+    'request_limit':'请求容量或次数限制', 'request_budget':'费用限制',
+    'request_auth':'服务认证失败', 'request_unknown':'请求结果未确认',
+    'output_truncated':'模型回答被截断', 'rate_limited':'服务限流',
+    'input_missing':'输入文件缺失', 'pdf_extract_failed':'PDF 提取失败',
+    'llm_json_invalid':'模型响应格式错误', 'schema_validation_failed':'数据契约校验失败',
+    'worker_output_invalid':'制作产物无效', 'html_render_failed':'HTML 渲染失败',
+    'manim_latex_error':'Manim 公式编译失败', 'manim_syntax_error':'Manim 代码错误',
+    'ffmpeg_merge_failed':'视频合成失败', 'audio_video_duration_mismatch':'音画时长不匹配',
+    'review_not_completed':'审核未完成', 'missing_required_outputs':'必要产物缺失',
+    'tts_synthesis_failed':'语音合成失败', 'timeout':'执行超时', 'unknown':'未归类异常',
+}
+
+
 def failure_feedback(error: Exception) -> dict[str, Any]:
     """Keep the actual exception chain available to the repairing role."""
     import traceback
@@ -47,6 +61,8 @@ def failure_feedback(error: Exception) -> dict[str, Any]:
 def classify_failure(reason: str | Exception | None) -> FailureCategory:
     if reason is None:
         return FailureCategory.UNKNOWN
+    if isinstance(reason,FileNotFoundError):
+        return FailureCategory.INPUT_MISSING
     if isinstance(reason, Exception):
         text = f"{type(reason).__name__}:{reason}"
     else:
@@ -134,10 +150,14 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         FailureCategory.LLM_JSON_INVALID:'模型输出仍无法解析；原始响应与修复记录已保存。',
         FailureCategory.RATE_LIMITED:'模型服务限流，当前结果和请求次数已保留。',
         FailureCategory.TIMEOUT:'请求超时，结果尚未确认，已停止自动重发。',
+        FailureCategory.INPUT_MISSING:'输入文件不存在，请检查路径后重新提交操作。',
         FailureCategory.TTS_SYNTHESIS_FAILED:'本地配音遇到运行故障，已保留合格块与返修位置。',
     }
     stopped=isinstance(reason,KeyboardInterrupt) or 'stop_requested' in text or 'execution_stop' in text
     message='已停止本轮执行，合格缓存和检查点已保留。' if stopped else messages.get(category,'这一部分未完成，已保存诊断和可复用结果。')
+    local_timeout=(category==FailureCategory.TIMEOUT and 'codex_cli_timeout' not in text
+                   and any(row['type']=='TimeoutExpired' for row in chain))
+    if local_timeout:message='本地工具执行超时，已停止本轮执行；请核对工具日志和已有产物。'
     if 'interrupted_run' in text:
         message='上次执行已中断；输入继续可恢复，未确认的付费请求不会自动重发。'
     if 'tool_result_unknown' in text:
@@ -198,6 +218,8 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         if path and path not in reports:reports.append(redact_log(str(path)))
     if checks:detail=f'画面检测共 {issue_count} 处问题；以下列出 {min(len(checks),6)} 处，各项实测值与要求见下表。'
     next_step = ('核对原工具回执和产物，明确需要重做时仅退回该镜头。' if 'tool_result_unknown' in text else
+        '检查本地工具日志、资源占用和超时设置，再恢复当前步骤。' if local_timeout else
+        '核对文件是否存在、路径和扩展名是否正确，再重新输入命令。' if category==FailureCategory.INPUT_MISSING else
         '核对供应商记录并执行请求对账；确认结果前不要重复发送。'
         if category in {FailureCategory.REQUEST_UNKNOWN,FailureCategory.TIMEOUT} else
         '核对当前模型路由和认证配置后继续。' if category==FailureCategory.REQUEST_AUTH else
@@ -211,5 +233,6 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
             'causes':[{'type':row['type'],'message':row['message'][:1000]} for row in chain[-3:]],
             'checks':checks[:6], 'reports':reports,'next_step':next_step,
             'retry_mode':'inspect_tool_result' if 'tool_result_unknown' in text else
+                'resume_after_fix' if local_timeout else
                 'reconcile_request' if category in {FailureCategory.REQUEST_UNKNOWN,FailureCategory.TIMEOUT}
                 else 'local_replay' if 'send_limit' in text else 'resume_after_fix'}

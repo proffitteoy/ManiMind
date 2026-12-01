@@ -425,3 +425,117 @@ def test_terminal_operator_reconciliation_does_not_implicitly_continue(plan, tmp
     assert not control.pending_requests(plan)
     assert control.ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends'] == 1
     assert '没有发送新请求或批准制作' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('choice,extra,status', [
+    ('2', [], 'not_executed'),
+    ('3', ['接受重复费用'], 'retry_authorized'),
+    ('4', ['0.25', 'CNY'], 'unknown'),
+    ('1', ['response_file'], 'succeeded'),
+])
+def test_terminal_interactive_reconciliation_uses_original_identity_without_sending(
+        plan, tmp_path, monkeypatch, capsys, choice, extra, status):
+    from manimind import simple_console as ui
+    pending=unknown(plan)
+    response_file=tmp_path/'provider-response.json'
+    response_file.write_text(json.dumps(provider_response()),encoding='utf-8')
+    manifest=tmp_path/'manifest.json'
+    manifest.write_text('{}',encoding='utf-8')
+    monkeypatch.setattr(ui,'load_project_plan',lambda _:plan)
+    answers=iter(['请求对账 '+str(pending['attempt_id']),choice,
+                  *(str(response_file) if value=='response_file' else value for value in extra),
+                  'Checked provider record 123; explicit operator decision.', '退出'])
+    ui.run_console(manifest,'operator',read=lambda _:next(answers),open_file=lambda _:None,
+                   run_part=lambda *_:pytest.fail('reconciliation must not run production'))
+    recorded=rows(plan)
+    assert len(recorded)==1 and recorded[0]['status']==status
+    assert all(recorded[0][key]==pending[key] for key in ('operation_id','request_hash'))
+    assert '没有发送新请求或批准制作' in capsys.readouterr().out
+    assert not production.status(plan)['approvals']
+    if choice=='4':
+        assert recorded[0]['cost']==0.25 and control.pending_requests(plan)
+        with pytest.raises(control.RequestBlocked,match='request_result_unknown'):
+            send_request(plan,lambda:pytest.fail('cost-only settlement must still block sending'))
+    if choice=='1':
+        result=send_request(plan,lambda:pytest.fail('claimed response must be reused'))
+        assert result['_control']['new_sends']==0
+
+
+@pytest.mark.parametrize('answers', [[], ['3','继续'], ['2','返回'], ['返回']])
+def test_terminal_cancel_or_missing_duplicate_confirmation_preserves_pending(plan, answers):
+    from manimind import simple_console as ui
+    unknown(plan)
+    current=production.status(plan)
+    before=rows(plan)
+    supplied=iter(answers)
+    ui._reconcile_interactive(plan,current,'operator',lambda _:next(supplied,'返回'))
+    assert rows(plan)==before
+
+
+def test_terminal_reconciliation_rechecks_checkpoint_after_operator_input(plan):
+    from manimind import simple_console as ui
+    from manimind.production_graph import update
+    unknown(plan)
+    production.ensure_control(plan)
+    current=production.status(plan)
+    before=rows(plan)
+    answers=iter(['2','Checked provider record.'])
+    def read(_):
+        answer=next(answers)
+        if answer=='Checked provider record.':
+            state=production.load_control(plan)
+            state['batch_size']+=1
+            with production.project_lock(plan):update(plan,state)
+        return answer
+    with pytest.raises(ValueError,match='stale_production_checkpoint_or_version'):
+        ui._reconcile_interactive(plan,current,'operator',read)
+    assert rows(plan)==before
+
+
+def test_terminal_history_notice_does_not_repeat_or_claim_current_task_is_blocked(plan,tmp_path,monkeypatch,capsys):
+    from manimind import simple_console as ui
+    pending=unknown(plan)
+    manifest=tmp_path/'manifest.json'
+    manifest.write_text('{}',encoding='utf-8')
+    monkeypatch.setattr(ui,'load_project_plan',lambda _:plan)
+    answers=iter(['','','请求列表','退出'])
+    before=rows(plan)
+    ui.run_console(manifest,'operator',read=lambda _:next(answers),open_file=lambda _:None,
+                   run_part=lambda *_:pytest.fail('viewing history must not run production'))
+    output=capsys.readouterr().out
+    assert output.count('账本另有待核对记录')==1
+    assert output.count(f"请求 {pending['attempt_id']} · 结果未确认")==2
+    assert '继续不会自动重发' not in output and pending['operation_id'] not in output
+    assert rows(plan)==before
+
+
+def test_pending_request_details_expose_only_whitelisted_transport_evidence(plan):
+    pending=unknown(plan)
+    path=Path(plan.runtime_layout.project_context_dir)/'request-ledger.sqlite3'
+    with sqlite3.connect(path) as db:
+        meta=json.loads(db.execute('SELECT metadata FROM attempts WHERE id=?',(pending['attempt_id'],)).fetchone()[0])
+        meta.update(phase='response_body',http_status=200,response_bytes_received=0,
+                    request_id='provider-id-123',authorization='fixture-private-value')
+        db.execute('UPDATE attempts SET metadata=? WHERE id=?',(json.dumps(meta),pending['attempt_id']))
+    transport=control.pending_requests(plan)[0]['transport']
+    assert transport['http_status']==200 and transport['response_bytes_received']==0
+    assert transport['request_id']=='provider-id-123' and 'authorization' not in transport
+
+
+def test_delivered_terminal_can_inspect_history_without_exporting_again(plan,tmp_path,monkeypatch,capsys):
+    from manimind import simple_console as ui
+    pending=unknown(plan)
+    current=production.status(plan)
+    current.update(status='complete',action='delivery',checkpoint='final')
+    next(task for task in current['task_results'] if task['id']=='package.delivery')['status']='completed'
+    manifest=tmp_path/'manifest.json'
+    manifest.write_text('{}',encoding='utf-8')
+    monkeypatch.setattr(ui,'load_project_plan',lambda _:plan)
+    monkeypatch.setattr(ui,'status',lambda _:current)
+    answers=iter(['继续','请求详情 '+str(pending['attempt_id']),'退出'])
+    before=rows(plan)
+    ui.run_console(manifest,'operator',read=lambda _:next(answers),open_file=lambda _:None,
+                   run_part=lambda *_:pytest.fail('delivered project must not export again'))
+    output=capsys.readouterr().out
+    assert '未影响已完成的交付' in output and pending['operation_id'] in output
+    assert rows(plan)==before
