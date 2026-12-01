@@ -11,6 +11,30 @@ from manimind.production_quality import (fingerprint, validate_script, require_s
 from production_fixtures import coordinator_reply,audit_reply,write_voice
 
 
+def test_harness_evaluation_requires_human_evidence_and_complete_criteria(tmp_path):
+    import hashlib
+    import runpy
+    module=runpy.run_path(str(Path(__file__).resolve().parents[1]/'scripts/evaluate-harness.py'))
+    source=tmp_path/'source.py'
+    source.write_bytes(b'complete source')
+    sha=hashlib.sha256(source.read_bytes()).hexdigest()
+    corpus={'entries':[{'id':'shot-01','source_file':str(source),'source_sha256':sha}]}
+    review={'shot_id':'shot-01','source_sha256':sha,'authority':'advisory','status':'pass'}
+    report=module['evaluate'](corpus,acceptance={'reviews':[review]})
+    assert report['content_success']['accepted_unique_shots']==0
+    assert all(r['content_status']=='unverified' for r in report['candidates'])
+    assert report['cost_per_accepted_shot'] is None
+    review['authority']='human'
+    with pytest.raises(ValueError,match='requires_all_criteria'):
+        module['evaluate'](corpus,acceptance={'reviews':[review]})
+    review['checks']={key:'pass' for key in module['CRITERIA']}
+    assert module['evaluate'](corpus,acceptance={'reviews':[review]})['content_success']['accepted_unique_shots']==1
+    review.update(status='fail',issues=[{}])
+    with pytest.raises(ValueError,match='time_or_object'):
+        module['evaluate'](corpus,acceptance={'reviews':[review]})
+    assert list(tmp_path.iterdir())==[source]
+
+
 def candidate():
     reply=coordinator_reply({'script_outline':[
         {'segment_id':'a','narration':'把同一时刻的两次采样排成一个点。','formulas':['(x(t),x(t+tau))']},

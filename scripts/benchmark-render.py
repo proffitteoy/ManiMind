@@ -20,6 +20,7 @@ from manimind.worker_adapters import render_html_to_video, _render_scene, _manim
 
 def run_batch(entries, folder, workers, threads, *, preflight=False):
     folder.mkdir(parents=True, exist_ok=False)
+    (folder/'project').mkdir()
     os.environ['MANIMIND_RENDER_MAX_WORKERS'] = str(workers)
     os.environ['MANIMIND_RENDER_THREADS'] = str(threads)
     os.environ['MANIMIND_PERFORMANCE_PROFILE'] = str(folder/'profile.json')
