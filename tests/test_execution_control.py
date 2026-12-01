@@ -640,6 +640,24 @@ def test_usage_subsets_are_not_double_billed(plan):
     assert usage['output_tokens']==20 and usage['reasoning_tokens']==15 and usage['cached_tokens']==40
 
 
+def test_price_provenance_and_calculated_bill_are_preserved(plan):
+    prices(plan)
+    path = Path(plan.runtime_layout.project_context_dir)/'execution-policy.json'
+    policy = json.loads(path.read_text(encoding='utf-8'))
+    price = next(iter(policy['prices'].values()))
+    price.update(provider='fixture', source='https://pricing.test/version', version='2026-12-01',
+                 effective_at='2026-12-01T00:00:00Z', image_metering='provider_input_tokens')
+    path.write_text(json.dumps(policy), encoding='utf-8')
+    with scope(plan):
+        response = request(lambda: {'usage':{'prompt_tokens':100,'completion_tokens':20,'prompt_cache_hit_tokens':40}})
+    meta = response['_control']
+    assert meta['cost_basis']=='usage_and_price' and meta['calculated_cost']==meta['cost']
+    assert meta['price_provenance']['version']=='2026-12-01'
+    summary = ledger_summary(Path(plan.runtime_layout.project_context_dir))
+    assert summary['calculated_cost']=={price['currency']:meta['cost']}
+    assert summary['provider_settled_cost']=={} and summary['pending_settlement_attempts']==1
+
+
 def test_parallel_tasks_reserve_budget_before_sending(plan):
     prices(plan,.036)
     sent=threading.Event();release=threading.Event()

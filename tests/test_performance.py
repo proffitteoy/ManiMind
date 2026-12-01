@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from manimind import performance as perf
+from test_execution_control import plan
 
 
 @pytest.fixture
@@ -169,3 +170,24 @@ def test_resource_discovery_failure_does_not_leave_a_ticket_blocking_the_queue(h
     monkeypatch.setattr(perf,'available_resources',available)
     with scheduler.slot('html','next-tool'):
         assert len(scheduler.active)==1
+
+
+def test_process_measurements_bind_queue_process_and_work(host, plan):
+    import sys
+    from manimind.execution_control import current_task, request_task, run_logged_process
+    scheduler = perf.RenderScheduler(1)
+    with request_task(plan, 'measure', task_id='render.s2.html', stage='dispatch',
+                      profile='html', target='s2', dependencies='frozen', recipe='render'):
+        current_task().update(agent_work_id='work', invocation_id='invocation')
+        with perf.render_measurement(tool_call_id='call', render_job_id='job', source_sha256='sha', render_key='key'):
+            with scheduler.slot('html', 'render.s2.html', phase='preflight'):
+                result = run_logged_process([sys.executable, '-c', 'print("measured")'])
+    path = Path(plan.runtime_layout.session_context_root) / 'measure' / 'render-events.jsonl'
+    rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+    assert [row['event'] for row in rows] == ['render_enqueued', 'render_admitted',
+                                             'process_started', 'process_finished', 'slot_finished']
+    assert all(row['work_id']=='work' and row['invocation_id']=='invocation' and row['tool_call_id']=='call'
+               and row['render_job_id']=='job' and row['source_sha256']=='sha' and row['render_key']=='key' for row in rows)
+    assert [row['monotonic_ns'] for row in rows] == sorted(row['monotonic_ns'] for row in rows)
+    assert rows[1]['queue_seconds'] >= 0 and result.metrics['process_seconds'] > 0
+    assert rows[2]['phase']=='preflight' and rows[2]['threads']==8 and result.returncode==0

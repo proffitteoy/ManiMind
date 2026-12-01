@@ -106,6 +106,7 @@ def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation
     scope['agent_work_dir'] = folder
     scope['agent_work_id'] = work_id
     scope['invocation_id'] = uuid.uuid4().hex
+    from .performance import render_event
     limit = repair_limit(plan) if max_repair_rounds is None else min(repair_limit(plan), max_repair_rounds)
     if type(limit) is not int or limit < 0:
         raise ValueError('invalid_repair_limit')
@@ -113,6 +114,7 @@ def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation
     def execute():
         token = _task.set(scope)
         try:
+            render_event('task_eligible', backend=role_id.removesuffix('_worker'))
             with tracing_context(enabled=False), _work_lock(folder):
                 _reclaim_checkpoints(folder)
                 try:
@@ -535,6 +537,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         if not paths or any(not p.is_relative_to(output_root) or not p.is_file() for p in paths):
             raise RequestBlocked('candidate_artifact_outside_output_or_missing')
         result = {'source_sha256': source_sha256, 'checked': checked,
+                  'render_job_id': current_task().get('render_measurement', {}).get('render_job_id'),
                   'bindings': {str(path): _sha(path) for path in paths}}
         _write_json(validation_path, result)
         remember_validated_frames(result)
@@ -644,6 +647,9 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         if visual_checkpoint and not render_receipt(saved, True)['can_submit']:
             raise CandidateRejected('visual_checkpoint_required:inspect_candidate_for_current_source')
         _write_json(submitted_path, {**saved, 'meta': {}})
+        from .performance import render_event
+        render_event('candidate_committed', render_job_id=saved.get('render_job_id'), phase='commit',
+                     source_sha256=source_sha256, render_key=saved['checked'].get('render_key'))
         emit('candidate_submitted', source_sha256=source_sha256)
         return {'status': 'candidate_submitted', 'source_sha256': source_sha256}
 
@@ -687,7 +693,11 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                     raise CandidateRejected('source_edit_requires_its_own_tool_batch:每次写入改变源码哈希；逐次修改并使用上次工具返回的哈希，或一次 write_source 提交完整修改。')
                 if call['name'] == 'submit_candidate' and last_ai and len(last_ai.tool_calls) != 1:
                     raise CandidateRejected('submit_candidate_requires_its_own_tool_batch')
-                result = handler(request)
+                from .performance import render_measurement
+                with render_measurement(tool_call_id=call['id'], render_job_id=key,
+                                        source_sha256=call.get('args', {}).get('source_sha256'),
+                                        backend=role_id.removesuffix('_worker')):
+                    result = handler(request)
             except CandidateRejected as exc:
                 feedback = tool_feedback(exc, call['name'])
                 result = ToolMessage(content=json.dumps(feedback, ensure_ascii=False),

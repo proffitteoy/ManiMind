@@ -44,9 +44,14 @@ def _safe_id(value: str) -> str:
 
 
 def _inspect_video(path, shared_context, **kwargs):
+    from .performance import render_event, render_measurement
     scheduler = shared_context.get('render_scheduler')
-    with scheduler.slot('qa', str(path)) if scheduler else nullcontext():
-        return inspect_video(path, **kwargs)
+    with render_measurement(phase='qa'):
+        with scheduler.slot('qa', str(path)) if scheduler else nullcontext():
+            quality = inspect_video(path, **kwargs)
+            render_event('qa_finished', video_sha256=quality.get('video_sha256'),
+                         qa_key=quality.get('qa_key'), reused=quality.get('reused', False))
+            return quality
 
 
 def _worker_task_payload(task: ExecutionTask) -> dict[str, Any]:
@@ -549,6 +554,8 @@ class HtmlWorkerAdapter:
                 scheduling = ({'scheduler':shared_context['render_scheduler'],'task_id':task.id,
                                'priority':segment.estimated_seconds} if shared_context.get('render_scheduler') else {})
                 render_key = digest([sha(html_path), render_environment])
+                if current_task():
+                    current_task().setdefault('render_measurement', {}).update(render_key=render_key)
                 render_cache = out_dir/'render-cache'/render_key
                 frozen_video, frozen_browser = render_cache/'scene.mp4', render_cache/'scene.render.json'
                 receipt = render_cache/'binding.json'
@@ -965,6 +972,8 @@ class ManimWorkerAdapter:
                 from .execution_control import digest
                 from .runtime_store import _write_json
                 render_key = digest([current_code, environment_key])
+                if current_task():
+                    current_task().setdefault('render_measurement', {}).update(render_key=render_key)
                 cached = media_dir/(render_key+'.json')
                 with _work_lock(out_dir):
                     saved = json.loads(cached.read_text(encoding='utf-8')) if cached.is_file() else {}
@@ -1159,7 +1168,8 @@ def render_html_to_video(html_dir: Path, output_path: Path, *, fps: int = 30, sa
     from contextlib import nullcontext
     from .performance import render_allocation, render_environment
     from .execution_control import run_logged_process
-    slot = scheduler.slot('html',task_id or output_path.stem,priority=priority) if scheduler else nullcontext(render_allocation(1)['threads_per_worker'])
+    slot = scheduler.slot('html',task_id or output_path.stem,priority=priority,
+                          phase='preflight' if sample_fractions else 'render') if scheduler else nullcontext(render_allocation(1)['threads_per_worker'])
     with slot as threads:
         env = render_environment(threads)
         if task_id:env['MANIMIND_RENDER_TASK_ID'] = task_id

@@ -12,6 +12,39 @@ from contextlib import contextmanager
 from threading import Condition, RLock, get_ident
 
 
+@contextmanager
+def render_measurement(**bindings):
+    """Bind local measurements to one tool; never change production state."""
+    from .execution_control import _task, current_task
+    scope = current_task()
+    if scope is None:
+        yield
+        return
+    token = _task.set({**scope, 'render_measurement': {**scope.get('render_measurement', {}), **bindings}})
+    try:
+        yield
+    finally:
+        _task.reset(token)
+
+
+def render_event(event, *, log_path=None, **fields):
+    from .execution_control import current_task, now
+    from .runtime_store import _append_jsonl
+    scope = current_task() or {}
+    identity = scope.get('identity', {})
+    if log_path is None and scope:
+        log_path = Path(scope['plan'].runtime_layout.session_context_root) / scope['session_id'] / 'render-events.jsonl'
+    if log_path is None:
+        return
+    row = {key: None for key in ('task_id', 'work_id', 'invocation_id', 'tool_call_id',
+           'render_job_id', 'render_key', 'source_sha256', 'backend', 'phase', 'threads', 'config_version')}
+    row.update(task_id=identity.get('task_id'), work_id=scope.get('agent_work_id'),
+               invocation_id=scope.get('invocation_id'))
+    row.update(scope.get('render_measurement', {}))
+    _append_jsonl(Path(log_path), {**row, **fields, 'event': event, 'at': now(),
+                                 'monotonic_ns': time.monotonic_ns(), 'pid': os.getpid()})
+
+
 def available_resources() -> dict:
     cpus = (os.process_cpu_count() if hasattr(os, 'process_cpu_count') else os.cpu_count()) or 1
     if hasattr(os, 'sched_getaffinity'):
@@ -126,6 +159,8 @@ class RenderScheduler:
         self.memory_capacity = self.allocation.get('memory_available_bytes')
         self.sequence = 0
         self.log_path, self.stop_path = log_path, stop_path
+        self.event_path = Path(log_path).with_name('render-events.jsonl') if log_path else None
+        self.config_version = hashlib.sha256(json.dumps(self.allocation, sort_keys=True).encode()).hexdigest()
         self.observations = []
         self.profile = load_profile()
         self.profile.setdefault('version', 1)
@@ -171,8 +206,12 @@ class RenderScheduler:
                 self.condition.notify_all()
 
     @contextmanager
-    def slot(self, kind, task, *, priority=0):
+    def slot(self, kind, task, *, priority=0, phase=None):
         from .execution_control import progress_event, RequestBlocked
+        phase = phase or ('qa' if kind == 'qa' else 'assembly' if kind == 'ffmpeg' else 'render')
+        enqueued = time.monotonic()
+        render_event('render_enqueued', log_path=self.event_path, backend=kind, phase=phase,
+                     config_version=self.config_version)
         with self.condition:
             self.sequence += 1
             ticket = (float(priority), self.sequence, task)
@@ -205,6 +244,9 @@ class RenderScheduler:
                 _positive_override('MANIMIND_RENDER_THREADS', self.allocation['cpu_count'])))
             self.active[ticket[1]] = {'kind':kind, 'task':task, 'started':time.monotonic(), 'overlap':len(self.active)+1,
                                     'threads':threads, 'thread_id':get_ident(), 'memory_bytes':expected}
+            render_event('render_admitted', log_path=self.event_path, backend=kind, phase=phase,
+                         threads=threads, config_version=self.config_version,
+                         queue_seconds=time.monotonic()-enqueued)
             for row in self.active.values():
                 row['overlap'] = max(row['overlap'], len(self.active))
             progress_event('resources','render.pool','本地渲染资源',active=len(self.active),workers=self.allocation['workers'],queued=len(self.waiting))
@@ -212,11 +254,15 @@ class RenderScheduler:
                            'captions':'字幕渲染', 'qa':'媒体完整性检查', 'ffmpeg':'媒体拼接'}.get(kind, '媒体渲染'),
                            state='started', detail=f'CPU 预算 {threads} 线程 · 本地并行 {len(self.active)}/{self.allocation["workers"]}')
         try:
-            yield threads
+            with render_measurement(backend=kind, phase=phase, threads=threads, config_version=self.config_version):
+                yield threads
         finally:
             with self.condition:
                 row = self.active.pop(ticket[1])
                 row['elapsed_seconds'] = time.monotonic() - row.pop('started')
+                render_event('slot_finished', log_path=self.event_path, backend=kind, phase=phase,
+                             threads=threads, config_version=self.config_version,
+                             elapsed_seconds=row['elapsed_seconds'])
                 self.observations.append(row)
                 progress_event('resources','render.pool','本地渲染资源',active=len(self.active),workers=self.allocation['workers'],queued=len(self.waiting))
                 self.condition.notify_all()
@@ -227,6 +273,11 @@ class RenderScheduler:
         metrics = getattr(result, 'metrics', {})
         row = {'kind':kind, **metrics, 'frames':frames, 'success':result.returncode == 0,
                'threads':self.allocation['threads_per_worker']}
+        from .execution_control import current_task, now
+        scope = current_task() or {}
+        row.update(at=now(), task_id=scope.get('identity', {}).get('task_id'),
+                   work_id=scope.get('agent_work_id'), invocation_id=scope.get('invocation_id'),
+                   **scope.get('render_measurement', {}))
         with self.condition:
             running = next((value for value in self.active.values() if value['thread_id']==get_ident()), {})
             row['overlap'] = running.get('overlap', self.allocation['workers'])
