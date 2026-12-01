@@ -22,6 +22,13 @@ def math_spec():
         'approximation':{'method':'exact','error_bound':0,'justification':'affine construction; binary-exact test inputs'}}
 
 
+def visual_elements(narration):
+    return [{'id':'main-object','locator':'main_object','represents':'declared construction',
+        'source':'math_spec.objects.line','narration_quote':narration,
+        'action':'show the same construction from initial to final state',
+        'conclusion':'the declared relation is preserved','math_object_id':'line'}]
+
+
 def final_review_reply(reply, payload=None):
     reply['overall_quality']='pass'
     reply['script_quality']={key:True for key in ['has_hooks','has_motivation_before_formulas',
@@ -138,7 +145,7 @@ def wrap_role(call):
                     'start_sample':span['source_start_sample'],'end_sample':span['source_end_sample'],
                     'renderer':'manim' if refs else 'html','title':row.get('title','fixture'),
                     'reason':'fixture measured shot','formula_refs':refs,
-                    'worker_instructions':{'math_spec':math_spec()},
+                    'worker_instructions':{'math_spec':math_spec(),'visual_elements':visual_elements(row['narration'])},
                     'visual_beats':[{'action':'fixture','start_fraction':0,'end_fraction':1}]})
                 cursor=end
             return {'shots':shots,'storyboard_master':{'theme':'fixture'},

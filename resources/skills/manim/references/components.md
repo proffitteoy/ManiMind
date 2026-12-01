@@ -12,6 +12,8 @@
 
 coordinator 在已有 worker_instructions 记录所需片段、初态/末态及对应旁白。简单整式变化可直接用原生 TransformMatchingTex；GL 使用对应后端原生 API。这些示例只覆盖 CE。
 
+组件选择须满足 `worker_instructions.visual_elements` 的对象、原句、操作与结论，并用 `math_object_id` 对应数学构造。符号移动不证明等式成立；数组交换必须保持索引位置；路径高亮只能沿给定有向边。locator 使用实际 Python 对象名，便于从帧中问题回到定义和动画语句。不要仅为使用组件增加无含义的框、箭头或计数。
+
 ## 公式符号追踪
 
 ```python
@@ -40,7 +42,7 @@ highlight_path(self, graph, ["A", "B", "C"], run_time=0.8)
 
 返回的都是现有 Manim VDict/DiGraph，不使用新的业务类型。array['values'] 是交换后顺序的数值对象，array['indices'] 固定；graph.vertices 与 graph.edges 使用原生访问方式。示例色板为暖纸上的深墨与红色焦点，实际场景按共享 visual-style.json 调整，底部留出字幕区。
 
-函数内部 play 的 run_time 计入当前镜头总时长；不要重复计算或另外补齐固定尾停。组件不配音、不装字幕、不读取音频，也不负责导出。公式、图和路径的数学正确性与画面质量继续由原有真实帧和独立审核检查。
+函数内部 play 的 run_time 计入当前镜头总时长；不要重复计算或另外补齐固定尾停。组件不配音、不装字幕、不读取音频，也不负责导出。原 worker 用真实计算、源码和实际帧自查实现；组件库、结构校验或技术成功不证明数学/语义正确，不增加独立 AI 画面否决。内容与最终验收由用户决定。
 
 ## 来源与裁剪
 

@@ -1,5 +1,5 @@
 """Actual SQLite graph, offline media tools and durable request accounting."""
-from production_fixtures import install_media_tools, math_spec
+from production_fixtures import install_media_tools, math_spec, visual_elements
 from copy import deepcopy
 import hashlib
 import json
@@ -102,6 +102,7 @@ def confirm_sentences(plan):
 @pytest.mark.parametrize('renderer,fault,expected_calls', [
     ('manim', None, 1), ('html', None, 2), ('html', 'main', 1), ('html', 'html', 2),
     ('manim', 'math_spec', 1),
+    ('manim', 'visual_elements', 1),
 ])
 def test_storyboard_builder_does_not_commit_before_controller(plan, monkeypatch, renderer, fault, expected_calls):
     from manimind.stages.storyboard import build_storyboard
@@ -132,6 +133,8 @@ def test_storyboard_builder_does_not_commit_before_controller(plan, monkeypatch,
                 value['handoff_notes']['blocking_issues'] = ['缺少实测定位']
             elif fault == 'math_spec':
                 value['shots'][0]['worker_instructions'].pop('math_spec')
+            elif fault == 'visual_elements':
+                value['shots'][0]['worker_instructions'].pop('visual_elements')
         elif fault == 'html':
             value['swiss_shots'] = []
         return value, meta
@@ -141,7 +144,8 @@ def test_storyboard_builder_does_not_commit_before_controller(plan, monkeypatch,
                                 script=script, previous=previous, call_role=call)
 
     if fault:
-        expected={'main':'storyboard_blocking_issues','math_spec':'shot_math_spec_invalid'}
+        expected={'main':'storyboard_blocking_issues','math_spec':'shot_math_spec_invalid',
+                  'visual_elements':'shot_visual_elements_invalid'}
         with pytest.raises(ValueError, match=expected.get(fault,'swiss_')):
             build()
     else:
@@ -500,7 +504,7 @@ def test_end_to_end_failure_restart_single_shot_rework_alignment_and_delivery(pl
         chars=[0,2,len(text)-2,len(text)]
         shots=[{'shot_id':f'shot-{i+1}','text_spans':[{'start_char':chars[i],'end_char':chars[i+1]}],
                 'start_sample':cuts[i],'end_sample':cuts[i+1],'renderer':'manim',
-                'worker_instructions':{'math_spec':math_spec()},
+                'worker_instructions':{'math_spec':math_spec(),'visual_elements':visual_elements(text[chars[i]:chars[i+1]])},
                 'title':f'shot {i+1}','reason':'offline measured scene','formula_refs':[]}
                for i in range(3)]
         return {'shots':shots,'storyboard_master':{'theme':'fixture'},'handoff_notes':{}},{}
