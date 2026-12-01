@@ -114,6 +114,33 @@ def test_preflight_percent_does_not_leak_into_next_render_and_unknown_tts_has_no
     assert '4624 令牌' in snapshot and '%' not in snapshot and '余00:' not in snapshot
 
 
+def test_unknown_progress_has_no_bar_and_step_clock_does_not_include_model_wait(monkeypatch):
+    import io
+    from rich.console import Console
+    from rich.text import Text
+    now=[10.0]
+    monkeypatch.setattr(ui.time,'monotonic',lambda:now[0])
+    console=Console(file=io.StringIO(),width=160,record=True)
+    display=ui.ProgressDisplay('画面批量制作',part='batch',console=console,
+                              completed_parts=['script','audio'])
+    def emit(**event):display.update('[manimind-progress] '+json.dumps(event))
+    emit(kind='task',task='render.s1.html',label='模型请求',state='waiting_model')
+    console.print(display.renderable())
+    task=display.progress.tasks[0]
+    assert isinstance(display.wide_columns[4].render(task),Text)
+    assert display.wide_columns[4].render(task).plain=='—'
+    now[0]=70.0
+    emit(kind='task',task='render.s1.html',label='HTML 渲染',state='started')
+    now[0]=72.0
+    emit(kind='task',task='render.s1.html',label='HTML 渲染',completed=2,total=10,unit='帧')
+    console.print(display.renderable())
+    assert display.progress.tasks[0].fields['timing'].startswith('00:00:02')
+    assert display.progress.tasks[0].fields['measured'] is True
+    snapshot=console.export_text()
+    assert '总量未知' in snapshot and '进度条只表示当前子步骤' in snapshot
+    assert '✓ 完整讲稿' in snapshot and '✓ 完整配音' in snapshot
+
+
 def test_redirected_frame_progress_is_throttled_and_still_identifies_the_shot():
     import io
     output=io.StringIO()

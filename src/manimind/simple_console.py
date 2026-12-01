@@ -356,11 +356,16 @@ def _time_feedback(plan, sid, feedback):
 class ProgressDisplay:
     """One child's Rich live screen; all view state expires when it closes."""
 
-    def __init__(self, label, *, stream=None, part=None, shots=(), parts=None, project='', console=None):
+    def __init__(self, label, *, stream=None, part=None, shots=(), parts=None, project='', console=None,
+                 completed_parts=()):
         from rich.console import Console
         from rich.progress import BarColumn, Progress, TextColumn
         from rich.table import Column
+        from rich.text import Text
         from threading import RLock
+        class MeasuredBarColumn(BarColumn):
+            def render(self, task):
+                return super().render(task) if task.fields.get('measured') else Text('—',style='dim')
         self.stream = stream or (console.file if console is not None else sys.stdout)
         self.console = console or Console(file=self.stream)
         self.tty = self.console.is_terminal and not self.console.is_dumb_terminal
@@ -371,7 +376,7 @@ class ProgressDisplay:
         self.catalog = {str(shot['shot_id']):dict(shot) for shot in shots}
         self.notices, self.raw_tail = deque(maxlen=2), deque(maxlen=24)
         self.started = self.part_started = self.last_note = time.monotonic()
-        self.completed_parts, self.live, self._closed = set(), None, False
+        self.completed_parts, self.live, self._closed = set(completed_parts), None, False
         self.lock = RLock()
         self.progress = Progress(
             TextColumn('{task.fields[part]}', style='cyan', markup=False,table_column=Column('PART',no_wrap=True)),
@@ -380,7 +385,7 @@ class ProgressDisplay:
             TextColumn('{task.description}', markup=False,
                        table_column=Column('当前子步骤',min_width=8,max_width=18,overflow='ellipsis',no_wrap=True)),
             TextColumn('{task.fields[status]}',table_column=Column('状态',no_wrap=True)),
-            BarColumn(bar_width=None,style='grey23 on grey23',complete_style='cyan on cyan',
+            MeasuredBarColumn(bar_width=None,style='grey23 on grey23',complete_style='cyan on cyan',
                 finished_style='green on green',pulse_style='yellow on dark_goldenrod',
                 table_column=Column('进度',ratio=1,min_width=10)),
             TextColumn('{task.fields[counts]}',markup=False,table_column=Column('实测计数',no_wrap=True)),
@@ -443,7 +448,10 @@ class ProgressDisplay:
         changed = previous is None or row.get('step')!=step or event.get('attempt',row.get('attempt'))!=row.get('attempt')
         if changed:
             row.pop('completed',None);row.pop('total',None)
+            row.pop('tokens',None);row.pop('detail',None)
+            row['step_started']=time.monotonic()
         row.update(event,step=step)
+        row['updated_at']=time.monotonic()
         row.setdefault('part',self.part)
         if event.get('job_done'):row['job_done']=True
         elif event['state'] not in {'completed','failed'}:row['job_done']=False
@@ -563,7 +571,7 @@ class ProgressDisplay:
                 if type(row.get('attempt')) is int:text+=f' {row["attempt"]}/{row.get("attempt_limit","—")}'
                 counts = (f'{row["completed"]:g}/{row["total"]:g}{row.get("unit","项")} '
                           f'{min(100,max(0,row["completed"]/row["total"]*100)):.0f}%' if self.known(row)
-                          else f'{row["tokens"]} 令牌' if row.get('tokens') is not None else '无固定总量')
+                          else f'{row["tokens"]} 令牌（总量未知）' if row.get('tokens') is not None else '总量未知')
                 if row.get('job_done'):
                     self.progress.update(task.id,total=1,completed=1)
                     counts='已完成'
@@ -573,7 +581,7 @@ class ProgressDisplay:
                 elif not self.known(row) and task.total is not None:
                     self.progress.reset(task.id,total=None,completed=0)
                 remaining=task.time_remaining if self.known(row) and state not in {'failed','queued','waiting_model'} else None
-                timing=self.clock(row.get('finished_at',now)-row['started'])+(' 余'+self.clock(remaining) if remaining is not None else '')
+                timing=self.clock(row.get('finished_at',now)-row.get('step_started',row['started']))+(' 余'+self.clock(remaining) if remaining is not None else '')
                 index,total=row.get('shot_index'),row.get('shot_total')
                 compact_shot=(f'{index:02d}/{total:02d} '+row['shot_id']
                     if row.get('shot_id') and type(index) is int and type(total) is int else row.get('shot_id','整稿 / 全片'))
@@ -581,10 +589,11 @@ class ProgressDisplay:
                 self.progress.update(task.id,description=row['label'],visible=task.id in visible,
                     part=f'P{self.part_number(row.get("part")):02d}',shot=self.location(row),
                     compact_shot=compact_shot,compact_status=text,
-                    status=f'[{colour}]{text}[/{colour}]',counts=counts,timing=timing)
+                    status=f'[{colour}]{text}[/{colour}]',counts=counts,timing=timing,
+                    measured=self.known(row))
             shots=[row for row in rows if row.get('shot_id')]
             stats=Text(f'本轮分镜任务：已提交 {sum(bool(row.get("job_done")) for row in shots)}/{len(shots)}'
-                f'  ·  失败 {sum(row.get("state")=="failed" for row in shots)}',style='bold') if shots else Text('按实际任务推进；模型等待与整稿生成显示活动条',style='dim')
+                f'  ·  失败 {sum(row.get("state")=="failed" for row in shots)}',style='bold') if shots else Text('模型与配音总量未知时显示状态和用时',style='dim')
             if shots:stats.append(f'  ·  全片 {max(row.get("shot_total",0) for row in shots)} 镜')
             stats.append(f'  ·  等模型 {sum(row.get("state")=="waiting_model" for row in rows)}'
                          f'  ·  排队 {sum(row.get("state")=="queued" for row in rows)}')
@@ -595,6 +604,10 @@ class ProgressDisplay:
             table.show_header=True
             table.header_style='bold dim'
             body=[header,trail,Text(''),stats,table]
+            body.append(Text('PART 是流程位置；进度条只表示当前子步骤的实测计数，不代表整片完成率。',style='dim'))
+            if rows:
+                last_update=max(row.get('updated_at',row['started']) for row in rows)
+                body.append(Text('最近任务进展：'+self.clock(now-last_update)+' 前；等待期间不会虚增进度。',style='dim'))
             if len(rows)>limit:body.append(Text(f'另有 {len(rows)-limit} 项；当前显示失败项、活动项及最近完成项，完整过程保存在日志。',style='dim'))
             active=next((row for row in rows if not row.get('job_done') and row.get('state')!='failed' and row.get('detail')),None)
             if active:body.append(Text(self.location(active)+'：'+active['detail'],style='dim',overflow='ellipsis',no_wrap=True))
@@ -674,7 +687,8 @@ def _run_part(plan, manifest, session_id, command):
     parts=['facts','narrative','script','audio','storyboard','batch','captions','final','delivery']
     if not (plan.source_bundle.creative_brief or current.get('narrative_first_required')):parts.remove('narrative')
     display = ProgressDisplay(PARTS.get(current.get('action'),'制作中'),part=current.get('action'),
-        project=plan.title,shots=catalog,parts=parts)
+        project=plan.title,shots=catalog,parts=parts,
+        completed_parts=[row['checkpoint'] for row in current.get('approvals',[])])
     environment = os.environ.copy()
     environment.update(MANIMIND_PROGRESS_EVENTS='1',PYTHONUNBUFFERED='1')
     from .execution_control import run_logged_process
