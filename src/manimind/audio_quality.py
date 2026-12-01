@@ -376,17 +376,45 @@ def check_complete_take(path: Path, spoken: str, *, transcript: dict | None = No
         words=take.get('words',[])
         if take.get('source')!='asr' or take.get('wav_sha256')!=sha or not isinstance(words,list) or not words:
             raise ValueError('complete_audio_actual_transcript_mismatch')
+        def invalid_word(index, previous):
+            failure = ValueError('complete_audio_word_time_invalid')
+            failure.raw_transcript = take
+            failure.audio_diagnostic = {'word_index':index, 'word':words[index],
+                'previous_end_seconds':previous, 'duration_seconds':duration, 'sample_rate':rate}
+            raise failure
         previous=0
-        for word in words:
-            if not isinstance(word,dict):raise ValueError('complete_audio_word_time_invalid')
-            a,b=word.get('start_seconds'),word.get('end_seconds')
-            if (not isinstance(word.get('text'),str) or not word['text'].strip()
+        for index, word in enumerate(words):
+            a,b=(word.get('start_seconds'),word.get('end_seconds')) if isinstance(word,dict) else (None,None)
+            if (not isinstance(word,dict) or not isinstance(word.get('text'),str) or not word['text'].strip()
                     or any(type(t) not in (int,float) or not math.isfinite(t) for t in (a,b))
-                    or a<previous-1/rate or b<=a or b>duration+1/rate):
-                raise ValueError('complete_audio_word_time_invalid')
+                    or a<previous-1/rate or b<a or b>duration+1/rate):
+                invalid_word(index, previous)
             previous=b
+        # Whisper can put punctuation or a tokenizer fragment at one shared
+        # boundary. Keep its text in the adjacent measured group; never create
+        # a duration or an internal cut for a zero-length token.
+        grouped, index = [], 0
+        while index < len(words):
+            word = words[index]
+            if word['end_seconds'] > word['start_seconds']:
+                grouped.append(dict(word)); index += 1
+                continue
+            first, point = index, word['start_seconds']
+            while index < len(words) and words[index]['start_seconds'] == words[index]['end_seconds'] == point:
+                index += 1
+            text = ''.join(item['text'] for item in words[first:index])
+            if index < len(words) and words[index]['start_seconds'] == point and words[index]['end_seconds'] > point:
+                grouped.append({**words[index], 'text':text+words[index]['text']})
+                index += 1
+            elif grouped and grouped[-1]['end_seconds'] == point:
+                grouped[-1]['text'] += text
+            else:
+                invalid_word(first, grouped[-1]['end_seconds'] if grouped else 0)
+        if len(grouped) != len(words):
+            take = {**take, 'words':grouped, 'raw_words':words,
+                    'word_timing_policy':'zero-duration tokens coalesced only at shared measured boundaries'}
         return take
-    if transcript is not None or worker_limit('MANIMIND_AUDIO_ANALYSIS_MAX_WORKERS', 2) == 1:
+    if transcript is not None or worker_limit('MANIMIND_AUDIO_ANALYSIS_MAX_WORKERS', 1) == 1:
         transcript = transcribe_take()
         level = measure_loudness(path)
     else:
@@ -451,7 +479,7 @@ def check_complete_take(path: Path, spoken: str, *, transcript: dict | None = No
             first=index+1
     blocks=bounded_map(lambda span:{'start_seconds':span[0],'end_seconds':span[1],
                                    **measure_loudness(path,*span)}, ranges,
-                       max_workers=worker_limit('MANIMIND_AUDIO_ANALYSIS_MAX_WORKERS', 2), progress_label='局部响度分析队列')
+                       max_workers=worker_limit('MANIMIND_AUDIO_ANALYSIS_MAX_WORKERS', 1), progress_label='局部响度分析队列')
     for a,b in zip(blocks,blocks[1:]):
         if a['integrated_lufs']>-70 and b['integrated_lufs']>-70:
             delta=abs(a['integrated_lufs']-b['integrated_lufs'])

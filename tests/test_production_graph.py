@@ -53,6 +53,35 @@ def test_graph_enforces_approval_before_direct_stage_and_preserves_original_erro
     assert plan.production_context is None
 
 
+def test_audio_waits_for_listening_without_requiring_a_future_storyboard(plan, monkeypatch):
+    _install_executor_stubs(monkeypatch)
+    send(plan, 'continue')
+    send(plan, 'approve')
+    board = output_path_for_key(plan, 'unused', plan.project_id+'.storyboard.master')
+    board.unlink(missing_ok=True)
+    current = send(plan, 'continue')
+    assert current['status'] == 'waiting_for_human' and current['checkpoint'] == 'audio'
+    assert not board.exists()
+    assert next(task for task in current['task_results'] if task['id'] == 'plan.storyboard')['status'] != 'completed'
+    from manimind.stages import audio
+    from production_fixtures import freeze_control
+    timing_path=Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
+    timing=json.loads(timing_path.read_text(encoding='utf-8'))
+    waveform=Path(timing['complete_audio_path'])
+    before=hashlib.sha256(waveform.read_bytes()).hexdigest()
+    timing['audio_quality']['complete_take_review']['status']='unavailable'
+    timing['audio_quality']['complete_take_review'].pop('policy',None)
+    _write_json(timing_path,timing)
+    state=control.load_control(plan)
+    state.update(status='blocked',action='audio')
+    freeze_control(plan,state)
+    monkeypatch.setattr(audio,'synthesize_and_build_timing',lambda **_:pytest.fail('retry must keep the completed take'))
+    monkeypatch.setattr(audio,'analyze_complete_audio',lambda *a,**k:pytest.fail('ordinary retry must keep an unavailable ASR diagnostic'))
+    resumed=send(plan,'continue')
+    assert resumed['checkpoint']=='audio' and resumed.get('error_ref') is None and resumed.get('error_message') is None
+    assert hashlib.sha256(waveform.read_bytes()).hexdigest()==before
+
+
 def prepare_audio(plan,monkeypatch):
     _install_executor_stubs(monkeypatch)
     assert send(plan,'continue')['checkpoint']=='script'
@@ -228,6 +257,27 @@ def test_advisory_audio_and_alignment_remain_separate(plan,monkeypatch):
     assert control.status(plan)['current_versions']['audio']==original_version
     assert audio.read_bytes()==before
     require_audio_timing(plan,control._read(plan,'narration.script'))
+
+
+def test_invalid_asr_evidence_is_saved_without_becoming_measured_timing(plan, monkeypatch):
+    from manimind.audio_timeline import measured_audio_words
+    _install_executor_stubs(monkeypatch)
+    raw = {'source': 'asr', 'words': [{'text': '无定位', 'start_seconds': 0, 'end_seconds': 0}]}
+    diagnostic = {'word_index': 0, 'word': raw['words'][0]}
+    def fail(path, *args, **kwargs):
+        error = ValueError('complete_audio_word_time_invalid')
+        error.raw_transcript = {**raw, 'wav_sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+        error.audio_diagnostic = diagnostic
+        raise error
+    monkeypatch.setattr('manimind.audio_quality.check_complete_take', fail)
+    send(plan, 'continue'); send(plan, 'approve'); current = send(plan, 'continue')
+    assert current['checkpoint'] == 'audio'
+    root = Path(plan.runtime_layout.project_context_dir)
+    timing = json.loads((root/'timing_manifest.json').read_text(encoding='utf-8'))
+    report = json.loads(Path(timing['audio_quality']['complete_take_review']['report_path']).read_text(encoding='utf-8'))
+    assert report['status'] == 'unavailable' and report['raw_transcript']['words'] == raw['words']
+    assert report['audio_diagnostic'] == diagnostic
+    assert measured_audio_words(plan) == []
 
 
 def test_failed_new_alignment_keeps_confirmed_index_and_rejects_overlapping_import(plan,monkeypatch):

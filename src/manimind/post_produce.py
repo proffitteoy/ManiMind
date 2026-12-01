@@ -487,7 +487,14 @@ def _write_subtitle_file(
     entries: list[str] = []
     cursor = 0.0
     index = 1
-    for item in outline:
+    if timeline is not None:
+        from .caption_track import caption_entries
+        measured, _, _ = caption_entries({'script_outline':outline}, timeline)
+        for row in measured:
+            text = row['text'].replace('\r\n', ' ').replace('\n', ' ').replace('\r', ' ')
+            entries.append(f"{index}\n{_format_srt_time(row['start_seconds'])} --> {_format_srt_time(row['end_seconds'])}\n{text}\n")
+            index += 1
+    for item in (outline if timeline is None else []):
         duration = (segment_durations.get(item.get("segment_id"))
                     if segment_durations is not None else item.get("estimated_seconds"))
         if (isinstance(duration, bool) or not isinstance(duration, (int, float))

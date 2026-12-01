@@ -410,6 +410,9 @@ def analyze_complete_audio(plan, session_id, *, storyboard_outline=None, timing=
         from ..failure import failure_feedback
         review={'status':'unavailable','issues':[str(exc)],'wav_sha256':timing['complete_audio_sha256'],
                 'failure':failure_feedback(exc)}
+        for key in ('raw_transcript', 'audio_diagnostic'):
+            if hasattr(exc, key):
+                review[key] = getattr(exc, key)
     transcript=review.get('transcript')
     try:
         segments=split_complete_audio(result,rows,transcript=transcript,allow_partial=True)
@@ -462,7 +465,8 @@ def run_audio_action(plan, state):
     if reuse:
         timing=json.loads(timing_path.read_text(encoding='utf-8'))
         from ..audio_quality import COMPLETE_TAKE_POLICY
-        if timing.get('audio_quality',{}).get('complete_take_review',{}).get('policy')!=COMPLETE_TAKE_POLICY:
+        previous_review=timing.get('audio_quality',{}).get('complete_take_review',{})
+        if previous_review.get('status')!='unavailable' and previous_review.get('policy')!=COMPLETE_TAKE_POLICY:
             timing=analyze_complete_audio(plan,session_id,timing=timing)
     else:
         timing=synthesize_and_build_timing(plan=plan,session_id=session_id,

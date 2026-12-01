@@ -118,7 +118,8 @@ def review_page(plan, current, *, audio_review_error=None):
     correspondence_error = current.get('status')=='blocked' and 'shot_audio_text_correspondence_required' in str(current.get('error') or '')
     instruction = ('审核依据已失效。请回到终端提交音频修改意见，或输入“退出”；“继续”不会批准旧版本。'
                    if audio_review_error else '请先试听疑点范围，核对正文与录音的对应；继续不会补齐缺失语音。'
-                   if correspondence_error else '复查后回到终端：输入“继续”，或直接写修改意见。也可以退出，之后再继续。')
+                   if correspondence_error else '复查后回到终端：直接输入路线 ID，或输入“选择路线 ID”。也可以写修改意见或退出；“继续”不会代选路线。'
+                   if checkpoint == 'narrative' else '复查后回到终端：输入“继续”，或直接写修改意见。也可以退出，之后再继续。')
     body = [f'<h1>{esc(label)}</h1>', '<p>'+instruction+'</p>']
     if checkpoint == 'storyboard':
         for issue in current.get('issues',[]):
@@ -160,7 +161,7 @@ def review_page(plan, current, *, audio_review_error=None):
         body.append('<h2>内容取舍</h2>')
         for item in options.get('content_selection', []):
             body.append(f'<p><strong>{esc(item["decision"])} · {esc(item["title"])}</strong>：{esc(item["reason"])}</p>')
-        body.append('<p>在终端输入“选择路线 ID”；需要调整时使用“导入路线 JSON路径”，或提交修改意见重新规划。</p>')
+        body.append('<p>在终端直接输入路线 ID，或输入“选择路线 ID”；需要调整时使用“导入路线 JSON路径”，或提交修改意见重新规划。</p>')
     elif checkpoint == 'facts':
         def readable(value):
             if isinstance(value, dict):
@@ -676,6 +677,11 @@ def _run_part(plan, manifest, session_id, command):
     from .execution_control import run_logged_process
     stop = Path(plan.runtime_layout.project_context_dir)/'stop-requested'
     try:
+        if stop.is_file():
+            from .production_control import _check_command
+            with project_lock(plan):
+                _check_command(plan, current['checkpoint_id'], current['target_version'])
+                stop.unlink(missing_ok=True)
         display.start()
         result = run_logged_process([sys.executable,'-u','-m','manimind.main',command,str(manifest),
             '--session-id',session_id],log_path=log,stop_path=stop,env=environment,on_output=display.update).returncode
@@ -823,7 +829,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
             if show_hints and waiting and current['checkpoint'] == 'narrative':
                 options = _read(plan, 'narrative.options')
                 print('\n'.join(r['id']+'：'+r['title'] for r in options['routes']))
-                print('输入“选择路线 ID”批准某条路线；或“导入路线 JSON路径”批准修改后的route及可选content_selection。')
+                print('直接输入路线 ID，或输入“选择路线 ID”批准；也可“导入路线 JSON路径”批准修改后的route及可选content_selection。')
             if 'import_script' in current.get('available_actions',[]):
                 manuscript,manuscript_base=_editable_script(plan,current)
                 if show_hints:
@@ -833,13 +839,26 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     else:
                         print('若此时改稿并导入，将返回讲稿确认；已有录音保留，但后续需要重新配音。')
             hints_shown=hints_signature
-            answer = read('继续 / 退出 / 修改意见 > ').strip()
+            answer = read('路线 ID / 退出 / 修改意见 > ' if waiting and current['checkpoint']=='narrative'
+                          else '继续 / 退出 / 修改意见 > ').strip()
             if answer.lower() in EXIT:
                 print('已停在这里。下次运行同一条启动命令即可恢复。')
                 return
             if not answer:
                 continue
             try:
+                if waiting and current['checkpoint'] == 'narrative':
+                    route_ids = [route['id'] for route in _read(plan, 'narrative.options')['routes']]
+                    choice = answer.removeprefix('选择路线').strip() if answer.startswith('选择路线') else answer
+                    matches = [route_id for route_id in route_ids if choice == route_id]
+                    if not matches:
+                        matches = [route_id for route_id in route_ids if choice == re.split(r'[_-]', route_id, maxsplit=1)[0]]
+                    if len(matches) == 1:
+                        answer = '选择路线 ' + matches[0]
+                    elif len(matches) > 1:
+                        raise ValueError('路线 ID 不唯一：'+choice+'；请输入完整 ID：'+'、'.join(matches)+'。')
+                    elif answer.startswith('选择路线') or (re.fullmatch(r'[A-Za-z]\d*', answer) and answer.lower() not in CONTINUE):
+                        raise ValueError('未知路线 ID：'+answer+'；可选：'+'、'.join(route_ids)+'。')
                 if answer.startswith('请求对账 '):
                     from .production_control import command as submit
                     path = Path(answer.removeprefix('请求对账 ').strip().strip(chr(34)))
@@ -848,17 +867,21 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                            **json.loads(path.read_text(encoding='utf-8-sig')))
                     print('对账决定已保存；没有发送新请求或批准制作。输入继续后再恢复。')
                     continue
-                if answer.startswith('选择路线 ') or answer.startswith('导入路线 '):
+                if answer.startswith('选择路线') or answer.startswith('导入路线 '):
                     if not waiting or current['checkpoint'] != 'narrative':
                         raise ValueError('当前不在叙事路线审批点。')
-                    payload = ({'route_id': answer.removeprefix('选择路线 ').strip()}
-                        if answer.startswith('选择路线 ') else json.loads(Path(
+                    payload = ({'route_id': answer.removeprefix('选择路线').strip()}
+                        if answer.startswith('选择路线') else json.loads(Path(
                             answer.removeprefix('导入路线 ').strip().strip(chr(34))).read_text(encoding='utf-8-sig')))
                     if not isinstance(payload, dict) or set(payload) - {'route_id', 'route', 'content_selection'}:
                         raise ValueError('路线文件只接受route_id、route和content_selection。')
                     decide(plan, session_id, decision='approve', **payload)
                     run_part(plan, manifest, session_id, 'run-to-review')
                     continue
+                if answer.lower() in CONTINUE and manuscript is not None and current.get('action') == 'script':
+                    from .production_control import script_for_editing
+                    if manuscript.read_bytes().decode('utf-8-sig') != script_for_editing(plan,current)['full_narration']:
+                        answer = '导入讲稿'
                 if answer=='编辑讲稿' or answer=='导入讲稿' or answer.startswith('导入讲稿 '):
                     if manuscript is None:
                         raise ValueError('当前尚无可编辑的完整讲稿，请等待讲稿停点。')
