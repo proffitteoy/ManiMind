@@ -738,13 +738,20 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                                       tool_call_id=call['id'], name=call['name'], status='error')
                           for call in last.invalid_tool_calls]
                 return {'messages': errors, 'jump_to': 'model'}
-            state['failures'] += 1
-            detail = 'agent_submission_required'
+            detail = last.response_metadata.get('protocol_error') or 'agent_submission_required'
+            key = digest(['model_protocol',last.id,detail])
+            counted = state.setdefault('counted_tool_errors', [])
+            if key not in counted:
+                counted.append(key)
+                state['failures'] += 1
+                counts = state.setdefault('error_counts', {})
+                counts['protocol'] = counts.get('protocol',0)+1
             _write_json(state_path, {**state, 'last_protocol_failure': detail})
             if state['failures'] - initial_failures > limit:
                 raise CandidateRejected(detail, metadata={'correction_rounds': limit, 'agent_work_dir': str(folder)})
             return {'messages': [HumanMessage(content='工具协议未通过：' + detail
-                + '。请使用提供的工具完成并 submit_candidate，不用最终文字代替提交。')], 'jump_to': 'model'}
+                + '。先根据上条失败数据修正本次协议；使用真实且唯一的工具调用ID和JSON对象参数。'
+                  '请使用提供的工具完成并 submit_candidate，不用最终文字代替提交。')], 'jump_to': 'model'}
         return None
 
     tools = [read_source, write_source, patch_source, check_source, render_candidate,

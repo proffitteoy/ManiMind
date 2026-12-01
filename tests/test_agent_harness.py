@@ -73,14 +73,14 @@ def worker(plan):
             'source': source, 'media': media, 'report': report, 'frame': frame}
 
 
-def run(worker, *, session='origin', validate=None, source_check=None, limit=None, visual_checkpoint=False):
+def run(worker, *, session='origin', validate=None, source_check=None, limit=None, visual_checkpoint=False, cfg=None):
     plan = worker['plan']
     with request_task(plan, session, task_id='render.s2.manim', stage='dispatch', profile='manim',
                       target='s2', dependencies='fixed-input', recipe='render'):
         if visual_checkpoint:
             from manimind.execution_control import current_task
             current_task()['work'] = {'visual_checkpoint':{'enabled':True}}
-        return harness.run_worker_agent(cfg=config(), role_id='manim_worker', instructions='fixed rules',
+        return harness.run_worker_agent(cfg=cfg or config(), role_id='manim_worker', instructions='fixed rules',
             prompt='fixed task', validate=validate or worker['validate'],
             validation=lambda: dict(worker['checked']), artifacts=worker['artifacts'],
             repairable=(ValueError,), source_check=source_check, max_repair_rounds=limit)
