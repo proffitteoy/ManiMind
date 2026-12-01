@@ -76,6 +76,21 @@ def test_pending_read_does_not_create_a_ledger_or_graph(plan):
     assert not (root / 'production-state.sqlite3').exists()
 
 
+def test_response_cost_and_provider_settlement_remain_separate(plan):
+    root=Path(plan.runtime_layout.project_context_dir)
+    _write_json(root/'execution-policy.json', {'prices':{ENDPOINT+'|worker|test':{
+        'input_per_million':1,'cached_input_per_million':.1,'output_per_million':2,'currency':'CNY'}}})
+    pending=unknown(plan)
+    reconcile(plan,decision(pending,'response_received',response=provider_response()))
+    calculated=rows(plan)[0]['cost']
+    assert calculated is not None
+    reconcile(plan,decision(pending,'settle_cost',settlement={'cost':.02,'currency':'CNY'}))
+    summary=control.ledger_summary(root)
+    assert summary['calculated_cost']=={'CNY':calculated}
+    assert summary['provider_settled_cost']=={'CNY':.02}
+    assert summary['pending_settlement_attempts']==0 and summary['sends']==1
+
+
 @pytest.mark.parametrize('details', ['input_tokens_details', 'output_tokens_details',
                                   'prompt_tokens_details', 'completion_tokens_details'])
 def test_bad_provider_usage_details_do_not_settle_an_unknown_request(plan, details):

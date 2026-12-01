@@ -234,3 +234,17 @@ def test_preflight_priority_has_a_bounded_burst_and_smaller_budget(host):
         for future in [current,*futures]:
             future.result()
     assert order[2]=='long' and set(order[:2]+order[3:])=={'p1','p2','p3'}
+
+
+@pytest.mark.parametrize('key,reason',[('source','source_changed'),('assets','assets_or_fonts_changed'),
+    ('parameters','render_parameters_changed'),('implementation','render_implementation_changed'),('qa_rules','qa_rules_changed')])
+def test_cache_diagnostics_explain_dependency_and_artifact_misses(tmp_path,key,reason):
+    dependencies = {name:'old' for name in ('source','assets','parameters','implementation','qa_rules')}
+    first = perf.cache_observation(tmp_path,dependencies,layer='render',hit=False)
+    assert first['miss_reason']=='first_generation'
+    hit = perf.cache_observation(tmp_path,dependencies,layer='render',hit=True,artifact_sha256='video-sha')
+    assert hit['hit'] and hit['miss_reason'] is None and hit['reused_artifact_sha256']=='video-sha'
+    missing = perf.cache_observation(tmp_path,dependencies,layer='render',hit=False)
+    assert missing['miss_reason']=='cache_artifact_missing_or_changed'
+    changed = perf.cache_observation(tmp_path,{**dependencies,key:'new'},layer='render',hit=False)
+    assert changed['miss_reasons']==[reason] and not changed['hit']

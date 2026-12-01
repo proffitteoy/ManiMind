@@ -102,17 +102,26 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
     video_sha = hashlib.sha256(video.read_bytes()).hexdigest()
     qa_key = digest({'video_sha256': video_sha, 'frame_indices': indices,
         'environment': _quality_environment_key()})
+    from .performance import cache_observation
+    cache_root = folder
+    dependencies = {'source':video_sha, 'qa_rules':_quality_environment_key(), 'parameters':indices}
     folder = folder/qa_key
     folder.mkdir(exist_ok=True)
     report_path = folder/'report.json'
     if report_path.is_file():
-        cached = json.loads(report_path.read_text(encoding='utf-8'))
+        try:
+            cached = json.loads(report_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            cached = {}
         if cached.get('qa_key') == qa_key and cached.get('evidence_bindings') and all(
                 Path(name).is_file() and hashlib.sha256(Path(name).read_bytes()).hexdigest() == sha
                 for name, sha in cached['evidence_bindings'].items()):
             _require_quality(cached)
             return {**cached, 'reused': True, 'technical_status':'pass',
+                    'cache':cache_observation(cache_root, dependencies, layer='qa', hit=True,
+                        artifact_sha256=hashlib.sha256(report_path.read_bytes()).hexdigest()),
                     'status':'warn' if cached.get('issues') else 'pass'}
+    cache = cache_observation(cache_root, dependencies, layer='qa', hit=False)
     palette_path = folder/'palette.rgb'
     for index in range(len(indices)):
         (folder/f'frame-{index:04d}.png').unlink(missing_ok=True)
@@ -197,6 +206,7 @@ def inspect_video(video: Path, *, key_times: list[float] | None = None) -> dict:
                            'metrics':[{'metric':'small_word_count','actual':len(tiny),
                                        'threshold':3,'comparison':'<=','minimum_height_pixels':14}]})
     report={'version':PRODUCTION_VERSION,'status':'warn' if issues else 'pass',
+            'cache':cache,
             'feedback_times': feedback_times,
             'technical_status':'pass','issues':issues,'samples':samples,
             'fps':fps,'duration_seconds':duration,
