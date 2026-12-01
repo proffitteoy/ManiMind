@@ -2,6 +2,17 @@
 
 初次使用从 [English README](../README.md) / [中文 README](../README.zh-CN.md) 和[配置与制作指南](getting-started.md)开始。贡献方式见 [CONTRIBUTING](../CONTRIBUTING.md)，许可范围见[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
+## 按目标阅读
+
+| 你想做什么 | 入口 |
+| --- | --- |
+| 先看实际效果 | [README 成果展示](../README.zh-CN.md#成果展示)：约 20 秒真实成片，含动图与有声 MP4 |
+| 配好环境并制作第一条视频 | [配置与制作指南](getting-started.md)：资料、模型、配音、渲染及人工停点 |
+| 继续已有项目或排查故障 | [制作与恢复命令](getting-started.md#5-produce-and-review)、[请求对账](getting-started.md#common-problems) |
+| 修改某几个镜头 | [逐镜返修与实测停顿转场](制作质量流程.md#用户逐镜返修与转场2026-12-01) |
+| 修改数学口播语言 | [中文数学口播迁移](中文数学口播迁移-2026-11-30.md)：新项目默认中文，旧配置保留英文策略 |
+| 参与开发或维护展示片段 | [贡献指南](../CONTRIBUTING.md)、[代码组织](代码组织.md) |
+
 ## 当前规范与使用说明
 
 - [强前置条件约束](强前置条件约束.md)
