@@ -49,8 +49,10 @@ def _inspect_video(path, shared_context, **kwargs):
     with render_measurement(phase='qa'):
         with scheduler.slot('qa', str(path)) if scheduler else nullcontext():
             quality = inspect_video(path, **kwargs)
-            render_event('qa_finished', video_sha256=quality.get('video_sha256'),
-                         qa_key=quality.get('qa_key'), reused=quality.get('reused', False))
+            evidence = quality if isinstance(quality,dict) else {}
+            render_event('qa_finished', video_sha256=evidence.get('video_sha256'),
+                         qa_key=evidence.get('qa_key'), reused=evidence.get('reused', False),
+                         technical_status=evidence.get('technical_status'))
             return quality
 
 
