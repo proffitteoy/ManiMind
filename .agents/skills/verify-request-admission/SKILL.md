@@ -7,9 +7,11 @@ description: Recheck ManiMind request-ledger admission after changes to unknown-
 
 性质：一个请求范围已有未处置的 `sent` / `unknown` 尝试时，重复调用、重开会话、改变载荷或依赖、只登记费用，均不能新增发送。有效的精确响应缓存可以零发送复用。错误会让用户为同一未确认工作再次付费。
 
-同步提交：`71e4989fa188cd9223ac53c742ea7b1fffe371af`。覆盖 `src/manimind/execution_control.py` 的 `request_task`、`_execute_request_once`、`reconcile_request`；模型位于 `docs/verification/RequestAdmission.lean`，实际行为与破坏变体验证入口为 `scripts/verify-request-admission.py`。这些符号变化后先核对以下映射，再更新同步提交。
+同步提交：`78dcad184b71d2df59dbc601a2f7a754fc52ff3d`。覆盖 `src/manimind/execution_control.py` 的 `request_task`、`_execute_request_once`、`reconcile_request`；模型位于 `docs/verification/RequestAdmission.lean`，实际行为与破坏变体验证入口为 `scripts/verify-request-admission.py`。这些符号变化后先核对以下映射，再更新同步提交。
 
-2026-11-30 维护结论为 in sync：从 `35560b6` 到上述提交，被覆盖文件的变化仅为公共进程执行与回收，不改变模型的发送准入步骤；模型及性质未放宽。本地 Lean 六个定理、公理核验、真实 SQLite 行为与移除两处未知结果阻断的破坏变体均已重跑。HTTP 拒绝重定向仍沿原失败路径保留 unknown。远程执行权限与本地性质证明分开记录。
+2026-11-30 维护结论为 in sync：从 `35560b6` 到 `71e4989fa188cd9223ac53c742ea7b1fffe371af`，被覆盖文件的变化仅为公共进程执行与回收，不改变模型的发送准入步骤；模型及性质未放宽。本地 Lean 六个定理、公理核验、真实 SQLite 行为与移除两处未知结果阻断的破坏变体均已重跑。HTTP 拒绝重定向仍沿原失败路径保留 unknown。远程执行权限与本地性质证明分开记录。
+
+2026-12-01 维护结论为 in sync：本轮增加缓存诊断、价格来源、计算/结算区分与未知用量统计；发送前持久化、精确响应复用顺序、两个未知结果阻断及仅费用对账不解锁执行的语义不变。已核对上表映射，六个本机Lean定理/公理、真实SQLite、32次重开阻断和破坏变体均通过；报告位于 runtime/engineering/harness-optimization-20261201/request-admission/。不含真实供应商或远程服务验证。
 
 ## 一条命令重跑
 
