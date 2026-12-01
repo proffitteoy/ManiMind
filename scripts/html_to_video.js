@@ -71,6 +71,8 @@ function spawnFfmpeg(opts, totalFrames) {
     '-f', 'image2pipe',
     '-vcodec', 'png',
     '-framerate', String(opts.fps),
+    '-filter_threads', String(Number(process.env.MANIMIND_RENDER_THREADS) || 1),
+    '-filter_complex_threads', String(Number(process.env.MANIMIND_RENDER_THREADS) || 1),
     '-threads', String(Number(process.env.MANIMIND_RENDER_THREADS) || 1),
     '-i', 'pipe:0',
     '-c:v', 'libx264',

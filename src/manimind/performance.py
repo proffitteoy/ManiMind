@@ -32,6 +32,7 @@ def render_event(event, *, log_path=None, **fields):
     from .runtime_store import _append_jsonl
     scope = current_task() or {}
     identity = scope.get('identity', {})
+    log_path = log_path or scope.get('render_event_path')
     if log_path is None and scope:
         log_path = Path(scope['plan'].runtime_layout.session_context_root) / scope['session_id'] / 'render-events.jsonl'
     if log_path is None:
@@ -162,6 +163,7 @@ class RenderScheduler:
         self.event_path = Path(log_path).with_name('render-events.jsonl') if log_path else None
         self.config_version = hashlib.sha256(json.dumps(self.allocation, sort_keys=True).encode()).hexdigest()
         self.observations = []
+        self.preflight_streak = 0
         self.profile = load_profile()
         self.profile.setdefault('version', 1)
         self.profile.setdefault('hardware', _identity(available_resources()))
@@ -214,7 +216,7 @@ class RenderScheduler:
                      config_version=self.config_version)
         with self.condition:
             self.sequence += 1
-            ticket = (float(priority), self.sequence, task)
+            ticket = (float(priority), self.sequence, task, phase, enqueued)
             self.waiting.append(ticket)
             progress_event('task', task, '等待渲染资源', state='queued', detail=kind)
             try:
@@ -227,7 +229,12 @@ class RenderScheduler:
                     capacity = max(self.memory_capacity or 0, free or 0)
                     reserved_threads = sum(row['threads'] for row in self.reserved.values())
                     used_memory = sum(row.get('memory_bytes',0) for row in self.active.values()) + sum(row['memory_bytes'] for row in self.reserved.values())
-                    head = max(self.waiting, key=lambda item: (item[0], -item[1]))
+                    aged = [item for item in self.waiting if time.monotonic()-item[4]>=30]
+                    preflights = [item for item in self.waiting if item[3]=='preflight']
+                    regular = [item for item in self.waiting if item[3]!='preflight']
+                    head = (min(aged,key=lambda item:item[1]) if aged else
+                            min(preflights,key=lambda item:item[1]) if preflights and (not regular or self.preflight_streak<2) else
+                            max(regular,key=lambda item:(item[0],-item[1])))
                     if (head == ticket and len(self.active) < self.allocation['workers']
                             and sum(row['threads'] for row in self.active.values())+reserved_threads < self.allocation['cpu_count']
                             and (not capacity or used_memory+expected <= capacity)
@@ -239,9 +246,10 @@ class RenderScheduler:
                 self.condition.notify_all()
                 raise
             self.waiting.remove(ticket)
-            threads = max(1, min(self.allocation['cpu_count']//self.allocation['workers'],
+            threads = max(1, min(self.allocation['threads_per_worker'],
                 self.allocation['cpu_count']-sum(row['threads'] for row in self.active.values())-reserved_threads,
-                _positive_override('MANIMIND_RENDER_THREADS', self.allocation['cpu_count'])))
+                2 if phase=='preflight' else self.allocation['threads_per_worker']))
+            self.preflight_streak = self.preflight_streak+1 if phase=='preflight' else 0
             self.active[ticket[1]] = {'kind':kind, 'task':task, 'started':time.monotonic(), 'overlap':len(self.active)+1,
                                     'threads':threads, 'thread_id':get_ident(), 'memory_bytes':expected}
             render_event('render_admitted', log_path=self.event_path, backend=kind, phase=phase,
@@ -292,24 +300,12 @@ class RenderScheduler:
                 history = render.setdefault('measurements', [])
                 history.append({**row, 'capacity':self.allocation['workers']})
                 render['measurements'] = history[-64:]
-                # Learn from comparable frame throughput. Probe one extra slot
-                # only at a later admission boundary, never preempt active work.
-                groups = {}
-                for item in history:
-                    if item['kind'] == kind:
-                        groups.setdefault(item['capacity'], []).append(item['frames']/item['elapsed_seconds']*item.get('overlap',1))
-                scores = {level:statistics.median(values) for level,values in groups.items() if len(values)>=2}
-                if scores:
-                    best = max(scores, key=scores.get)
-                    tested = max(scores)
-                    proposed = best + 1 if best == tested else best
-                    render['capacity'] = min(self.allocation['cpu_count'], proposed)
             self.profile.update(writer='environment preparation and measured renderer tools',
                 consumers=['resource admission','local speech'], lifecycle='this host and renderer identity',
                 invalidation='hardware, renderer, style, tool path or explicit calibration change')
             write_json(profile_path(), self.profile)
-            updated = render_allocation(self.demand)
-            self.allocation.update(updated)
+            # A batch uses one immutable configuration. Measurements inform the
+            # next explicit calibration; free-memory probes still protect admission.
             self.condition.notify_all()
 
 
