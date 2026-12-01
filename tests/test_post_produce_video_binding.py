@@ -12,6 +12,90 @@ from test_post_produce_segment_collection import _build_hybrid_plan
 from test_execution_control import plan
 
 
+def archive_inputs(tmp_path):
+    import json
+    plan=_build_hybrid_plan(tmp_path)
+    output=Path(plan.runtime_layout.output_dir)
+    project=Path(plan.runtime_layout.project_context_dir)
+    output.mkdir(parents=True,exist_ok=True)
+    Path(plan.source_bundle.paper_path).write_text('source paper',encoding='utf-8')
+    for kind in ('narration.script','storyboard.master','review.report'):
+        write_output_key(plan=plan,session_id='archive',key=f'{plan.project_id}.{kind}',payload={'kind':kind})
+    project.joinpath('timing_manifest.json').write_text('{}',encoding='utf-8')
+    scene=output/'manim/seg-1/scene.py'
+    scene.parent.mkdir(parents=True)
+    scene.write_text('original scene',encoding='utf-8')
+    assets={name:output/name for name in ('final.mp4','captions.srt','narration.wav')}
+    for name,path in assets.items():path.write_bytes(name.encode())
+    manifest=write_output_key(plan=plan,session_id='archive',key=f'{plan.project_id}.asset.manifest',
+        payload={'approved_records':[{'artifact_files':[str(scene)]}]})
+    return plan,dict(manifest_path=manifest,final_video=str(assets['final.mp4']),
+        subtitle_file=str(assets['captions.srt']),audio_path=str(assets['narration.wav'])),scene
+
+
+def test_delivery_archive_verifies_relative_files_and_preserves_each_finished_version(tmp_path):
+    import json
+    plan,kwargs,scene=archive_inputs(tmp_path)
+    for root in (Path(plan.runtime_layout.output_dir),Path(plan.runtime_layout.project_context_dir)):
+        (root/'.env').write_text('SECRET=must-not-archive',encoding='utf-8')
+    first=post_produce._archive_delivery(plan,'archive',**kwargs)
+    root=Path(first['path'])
+    manifest=json.loads(Path(first['manifest']).read_text(encoding='utf-8'))
+    assert manifest['scope']=='finished product and production evidence; not a portable execution checkpoint'
+    assert 'delivery/final.mp4' in {row['path'] for row in manifest['files']}
+    assert 'shots/manim/seg-1/scene.py' in {row['path'] for row in manifest['files']}
+    for row in manifest['files']:
+        path=root/row['path']
+        assert not Path(row['path']).is_absolute() and path.resolve().is_relative_to(root.resolve())
+        assert hashlib.sha256(path.read_bytes()).hexdigest()==row['sha256']
+        assert '.env' not in row['path']
+    assert post_produce._archive_delivery(plan,'archive',**kwargs)==first
+    previous={p:p.read_bytes() for p in root.rglob('*') if p.is_file()}
+    scene.write_text('revised scene',encoding='utf-8')
+    second=post_produce._archive_delivery(plan,'archive',**kwargs)
+    assert second['path']!=first['path'] and all(p.read_bytes()==raw for p,raw in previous.items())
+
+
+def test_delivery_archive_resumes_an_interrupted_copy_without_publishing_partial_output(tmp_path,monkeypatch):
+    plan,kwargs,_=archive_inputs(tmp_path)
+    copy=post_produce.shutil.copyfile
+    interrupted=[]
+    def fail_once(source,target,*args,**kwargs):
+        if not interrupted:
+            interrupted.append(target)
+            Path(target).write_bytes(b'partial')
+            raise OSError('fixture disk failure')
+        return copy(source,target,*args,**kwargs)
+    monkeypatch.setattr(post_produce.shutil,'copyfile',fail_once)
+    with pytest.raises(OSError,match='fixture disk failure'):
+        post_produce._archive_delivery(plan,'archive',**kwargs)
+    archive_root=Path(plan.runtime_layout.output_dir).parent/'archives'/plan.project_id
+    assert not list(archive_root.glob('*/manifest.json'))
+    result=post_produce._archive_delivery(plan,'archive',**kwargs)
+    assert Path(result['manifest']).is_file()
+
+
+@pytest.mark.parametrize('changed',['delivery/final.mp4','manifest.json'])
+def test_delivery_archive_rejects_changed_published_bytes(tmp_path,changed):
+    plan,kwargs,_=archive_inputs(tmp_path)
+    first=post_produce._archive_delivery(plan,'archive',**kwargs)
+    (Path(first['path'])/changed).write_bytes(b'tampered')
+    with pytest.raises(RuntimeError,match='delivery_archive_changed'):
+        post_produce._archive_delivery(plan,'archive',**kwargs)
+
+
+def test_delivery_archive_detects_source_changes_during_copy(tmp_path,monkeypatch):
+    plan,kwargs,scene=archive_inputs(tmp_path)
+    copy=post_produce.shutil.copyfile
+    def mutate(source,target,*args,**kwargs):
+        result=copy(source,target,*args,**kwargs)
+        if Path(source)==scene:scene.write_text('changed while copying',encoding='utf-8')
+        return result
+    monkeypatch.setattr(post_produce.shutil,'copyfile',mutate)
+    with pytest.raises(RuntimeError,match='delivery_archive_source_changed:shots/'):
+        post_produce._archive_delivery(plan,'archive',**kwargs)
+
+
 @pytest.mark.parametrize('medium', ['html', 'manim', 'svg'])
 def test_collected_approved_video_uses_quality_binding_instead_of_mtime(tmp_path, medium):
     plan = _build_hybrid_plan(tmp_path)
