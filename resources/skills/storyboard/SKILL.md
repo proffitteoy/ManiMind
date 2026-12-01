@@ -20,6 +20,27 @@ description: 在 ManiMind 讲稿已确认后准备画面，音轨锁定后设计
 4. 为每镜写初态和末态。下一镜继续使用相同对象、术语和类别色，避免连续清屏、重新开场或把旁白复制成卡片墙。
 5. 检查同屏标题、图形标签与来源是否能读完。长解释留在旁白，图形应实际承载所讲关系。
 
+## 数学构造先于动画
+
+每个新 Manim 镜头在 `worker_instructions.math_spec` 写入以下对象，正式分镜提交时检查结构。其他媒介承载数学关系时也使用同样的构造原则。不要为了美术布局反向编造数据。
+
+```json
+{
+  "version": 1,
+  "objects": [{"id":"curve","definition":"(sin(theta), sin(theta+pi/2))","source":"明确参数的解析构造例，非语音实测","domain":"theta in [0,2*pi]","units":"dimensionless"}],
+  "parameters": [{"name":"theta","value":"0","domain":"[0,2*pi]","units":"radian"}],
+  "display_map": {"mapping":"origin+s*(x,y)","metric":"equal_units","justification":"x/y 每单位共用 s，圆与欧氏距离比例保持"},
+  "invariants": ["x*x+y*y=1", "左右采样标记与二维点使用同一 theta"],
+  "continuity": "前镜 T=3、tau=0.75；theta=2*pi*t/T，角延迟为 pi/2，不把秒与弧度混用",
+  "checks": [{"id":"unit_norm","object_id":"curve","expression":"max(abs(sin(q)**2+sin(q+pi/2)**2-1) for q in [0,pi/2,pi,3*pi/2,2*pi])","expected":0,"tolerance":1e-12}],
+  "approximation": {"method":"numerical","error_bound":0.001,"justification":"半径1，折线相邻角<=0.05，弦高<=1-cos(0.025)<0.001；浮点核验另用1e-12容差"}
+}
+```
+
+objects、invariants、checks 不得为空；parameters 可为空但须显式给出。对象、参数、核验 ID 各自唯一；checks.object_id 引用已定义对象。checks.expected/tolerance 和 error_bound 为有限数值且容差/误差非负。approximation.method 为 exact 或 numerical；exact 的误差为 0，仅适用于确有精确构造的情况，不能把数值采样称为精确连续曲线。metric 为 equal_units、projection 或 non_metric；projection 交代投影及丢失的信息，non_metric 仅用于距离不参与结论的关系图/公式布局，不能规避圆、角度或距离的尺度要求。
+
+实验量须有原始来源或数据文件；没有实验数据时使用带明确公式、参数和适用范围的构造例，不能标“示意”后随意摆点、造柱长或手排条形码。点云、邻域、距离矩阵、复形和持续图若互相承接，必须由同一输入和同一过滤约定计算。写清阈值指边长 epsilon 还是球半径 r（相交通常比较 2r）；跨镜写清变量换元、单位、对象 ID 以及数据是否复用。checks 是 worker 必须在场景中实际执行的计算计划；结构通过不证明表达式为真。
+
 正式全片分镜要求段落的实测采样范围完整；不要求已确认句级字幕。仅有完整 WAV 两端、段落映射缺失时，先交时间轴流程补测，不能把整片塞进一个 Manim/SVG 镜头来避开 HTML 的时长检查。所有媒介的单个视觉节拍最长45秒；长 Manim 连续镜头可保留，但必须按多个实测锚点安排具体动作。shots 的正文与音频范围须按顺序、不重不漏覆盖全文和原始 WAV。handoff_notes.blocking_issues 非空时，候选仍须修复，不能标成可制作。measured_audio_words 提供已绑定当前 WAV 的实际 ASR 词语及采样范围，供定位长段落内的动作；识别文本不取代已认可正文，也不是已确认字幕。
 
 ## 按当前配方输出
@@ -33,6 +54,6 @@ description: 在 ManiMind 讲稿已确认后准备画面，音轨锁定后设计
 
 ## 例子与返工
 
-旁白说“增加距离阈值后，两组点连在一起”，画面应保留原点云、改变阈值并出现对应连边。只换一张写着“连接”的文字卡不能解释这个变化。没有真实数据时标明示意，不伪造采样或实验曲线。
+旁白说“增加距离阈值后，两组点连在一起”，画面应保留原点云、改变阈值并按实际距离出现对应连边。只换一张写着“连接”的文字卡不能解释这个变化。没有真实数据时给出可复算的构造例及来源边界，不伪造采样或实验曲线。
 
-视觉返工只处理指定镜头及直接依赖，保持认可稿和锁定声音。先经既有代表样片和人工确认，再批量制作；自评不代替 reviewer，也不提交人工批准。
+视觉返工只处理指定镜头及直接依赖，保持认可稿和锁定声音。数学定义、计算、渲染和工程缺陷由原 Agent 在既有修复循环内处理；人类负责内容路线、取舍、整轨试听与最终验收，中间样片人审仅在项目明确启用时执行。自查不提交项目批准。
