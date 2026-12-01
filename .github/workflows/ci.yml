@@ -24,7 +24,8 @@ jobs:
   python:
     name: Python tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # The full Windows suite exceeds 15 minutes; keep every test enabled.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 25 || 15 }}
     strategy:
       fail-fast: false
       matrix:
@@ -44,8 +45,16 @@ jobs:
           node-version: "22"
       - name: Install test dependencies
         run: python -m pip install -e ".[dev,api,console,pdf,quality]"
+      - name: Check Windows process cleanup under repeated runs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($attempt in 1..5) {
+            python -m pytest -q tests/test_execution_control.py -k "owns_descendants_when_parent_exits_immediately or waits_for_job_exit_before_returning"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Run offline tests
-        run: python -m pytest -q -ra
+        run: python -m pytest -q -ra --durations=15
 
   frontend:
     name: Frontend build
