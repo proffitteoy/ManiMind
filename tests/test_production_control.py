@@ -248,6 +248,21 @@ def test_rework_preview_is_local_read_only_and_rejects_unknown_shots(plan):
     assert not list(Path(plan.runtime_layout.session_context_root).rglob('feedback-*.json'))
 
 
+def test_multiple_visual_repairs_resolve_all_targets_before_any_state_write(plan):
+    state_path(plan).unlink()
+    write(plan,'storyboard.master',{'shots':[
+        {'shot_id':'s1','text_spans':[{'start_char':0,'end_char':2}],'renderer':'html'},
+        {'shot_id':'s2','text_spans':[{'start_char':2,'end_char':4}],'renderer':'manim'}]})
+    repairs=[{'shot_id':'s2','reason':'左右点使用同一参数'}, {'shot_id':'s1','reason':'修复标签重叠'}]
+    preview=rework_preview(plan,'final',repairs=repairs)
+    assert preview['shot_targets']==['s1','s2'] and preview['audio_locked']
+    with pytest.raises(ValueError):
+        rework_preview(plan,'final',repairs=[*repairs,{'shot_id':'missing','reason':'不存在'}])
+    with pytest.raises(ValueError,match='duplicate'):
+        rework_preview(plan,'final',repairs=[repairs[0],repairs[0]])
+    assert not state_path(plan).exists()
+
+
 def test_explicit_rework_preview_does_not_count_existing_facts_as_free_reuse(plan):
     for key in ('research.summary','glossary','formula.catalog'):
         write(plan,key,{'value':'candidate'})

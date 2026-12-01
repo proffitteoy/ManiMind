@@ -1179,6 +1179,37 @@ def test_graph_final_does_not_configure_models_or_repair_visuals(plan,monkeypatc
     assert not any(row.get('authority')=='independent_review' for row in control.load_control(plan)['feedback'])
 
 
+def test_visual_edits_preserve_recording_and_only_invalidate_requested_work(plan,monkeypatch):
+    monkeypatch.setenv('MANIMIND_HUMAN_REVIEW','essential')
+    prepare_audio(plan,monkeypatch)
+    install_media_tools(monkeypatch)
+    confirm_sentences(plan)
+    send(plan,'approve',listening_checks={'whole_recording':True})
+    assert send(plan,'continue')['checkpoint']=='final'
+    before=control.load_control(plan)
+    approvals=deepcopy(before['approvals'])
+    recording=Path(before['audio_master']).read_bytes()
+    manuscript=control._read(plan,'narration.script')
+    board=control._read(plan,'storyboard.master')
+    monkeypatch.setattr('manimind.post_produce.transition_plan',lambda *a,**k:
+        {'inputs':{'fixture':'validated separately'},'transitions':k.get('rows',a[1] if len(a)>1 else [])})
+    send(plan,'update_transitions',transitions=[])
+    edited=control.load_control(plan)
+    assert edited['status']=='ready' and edited['action']=='final'
+    assert edited['approvals']==[a for a in approvals if a['checkpoint']!='final']
+    assert edited['media_versions']==before['media_versions']
+    assert control._read(plan,'storyboard.master')==board
+    target=board['shots'][0]['shot_id']
+    send(plan,'return',checkpoint='final',reason='用户逐镜返修',
+         repairs=[{'shot_id':target,'reason':'修复左图重叠'}])
+    repaired=control.load_control(plan)
+    assert repaired['action']=='repair' and repaired['targets']==[target]
+    assert all(repaired['media_versions'][sid]==value for sid,value in before['media_versions'].items() if sid!=target)
+    assert Path(repaired['audio_master']).read_bytes()==recording
+    assert control._read(plan,'narration.script')==manuscript
+    assert next(a for a in repaired['approvals'] if a['checkpoint']=='audio')==next(a for a in approvals if a['checkpoint']=='audio')
+
+
 @pytest.mark.parametrize('running',[False,True])
 def test_old_ai_return_resumes_through_prepare_without_replaying_repair(plan,monkeypatch,running):
     monkeypatch.setenv('MANIMIND_HUMAN_REVIEW','essential')

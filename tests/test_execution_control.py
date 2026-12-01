@@ -270,6 +270,7 @@ def test_parallel_worker_configuration_is_bounded_below(monkeypatch,raw,expected
 def plan(tmp_path, monkeypatch):
     # Legacy tests exercise the optional step-by-step review policy.
     monkeypatch.setenv('MANIMIND_HUMAN_REVIEW','stepwise')
+    monkeypatch.setenv('MANIMIND_VISUAL_PREPARATION','0')  # Legacy-flow fixtures opt out of speculative drafting.
     monkeypatch.setenv('MANIMIND_PERFORMANCE_PROFILE',str(tmp_path/'performance.json'))
     source = tmp_path/'paper.md'; source.write_text('可信事实。',encoding='utf-8')
     result = build_project_plan('control-test','control',SourceBundle(paper_path=str(source)),[

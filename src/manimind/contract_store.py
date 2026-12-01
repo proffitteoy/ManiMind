@@ -53,6 +53,9 @@ def load_contract_for_role(role_id: str, recipe_name: str = '') -> dict[str, Any
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         return None
+    if role_id == 'coordinator' and recipe_name == 'visual-preparation':
+        return {'type': 'object', 'required': ['units'],
+                'properties': {'units': {'type': 'array', 'minItems': 1, 'items': {'type': 'object'}}}}
     if role_id == 'planner' and recipe_name == 'narrative-options':
         return {'type': 'object', 'required': ['content_selection', 'routes'], 'properties': {
             'content_selection': {'type': 'array', 'minItems': 1, 'items': {'type': 'object'}},

@@ -94,7 +94,7 @@ function progress(opts, completed, total, state) {
   console.log('[manimind-progress] ' + JSON.stringify(event));
 }
 
-async function captureFrames(page, opts, errors) {
+async function captureFrames(page, opts, errors, report) {
   const timelineInfo = await page.evaluate(() => {
     const keys = Object.keys(window.__timelines || {});
     if (keys.length === 0) return null;
@@ -141,6 +141,51 @@ async function captureFrames(page, opts, errors) {
       tl.seek(t, false);
     }, time);
     timing.seek_seconds += (performance.now() - tick) / 1000;
+
+    if (opts.sampleFractions || [.02,.5,.75,.96].some(f => i === Math.round((totalFrames-1)*f))) {
+      const layout = await page.evaluate(() => {
+        const root = document.querySelector('#shot-content');
+        if (!root) return null;
+        const heading = root.querySelector('[data-manimind-title]');
+        function visible(node) {
+          for (let el=node; el; el=el.parentElement) {
+            const style=getComputedStyle(el);
+            if (style.display==='none' || style.visibility==='hidden' || Number(style.opacity)===0) return false;
+          }
+          return true;
+        }
+        const title = heading && visible(heading) && heading.getBoundingClientRect().width>0
+          ? heading.textContent.trim() : '';
+        const chart=root.querySelector('#chart'), texts=[];
+        if (chart) {
+          const walker=document.createTreeWalker(chart, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node=walker.nextNode()) && texts.length<180) {
+            if (!node.textContent.trim() || !visible(node.parentElement)) continue;
+            const range=document.createRange(); range.selectNodeContents(node);
+            for (const rect of range.getClientRects()) {
+              if (rect.width>2 && rect.height>2) texts.push({text:node.textContent.trim(),
+                left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom});
+            }
+          }
+        }
+        const overlaps=[];
+        for (let a=0;a<texts.length;a++) for(let b=a+1;b<texts.length;b++) {
+          const p=texts[a],q=texts[b];
+          if(p.text===q.text) continue;
+          const area=Math.max(0,Math.min(p.right,q.right)-Math.max(p.left,q.left))
+            * Math.max(0,Math.min(p.bottom,q.bottom)-Math.max(p.top,q.top));
+          const smaller=Math.min((p.right-p.left)*(p.bottom-p.top),(q.right-q.left)*(q.bottom-q.top));
+          if(area>smaller*.12 && overlaps.length<20) overlaps.push({a:p.text,b:q.text,overlap_fraction:area/smaller});
+        }
+        return {title, title_present:Boolean(title), text_overlap_warnings:overlaps,
+                authority:'local geometry diagnostics; user decides visual content'};
+      });
+      if (layout) {
+        (report.layout_samples ||= []).push({time_seconds:time,...layout});
+        if (!layout.title_present) errors.push('canonical_heading_not_visible');
+      }
+    }
 
     tick = performance.now();
     const screenshot = await page.screenshot({ type: 'png', omitBackground: false, optimizeForSpeed: true });
@@ -249,7 +294,7 @@ async function main() {
       throw new Error(`Browser preflight failed: chart area ${report.chart_area_fraction}; ${report.errors.join('; ')}`);
     }
     report.stage = 'frame_export';
-    Object.assign(report, await captureFrames(page, opts, report.errors));
+    Object.assign(report, await captureFrames(page, opts, report.errors, report));
     report.stage = 'complete';
     console.log(JSON.stringify({ success: true, output: opts.output }));
   } catch (err) {

@@ -34,6 +34,7 @@ PART_LABELS = {
     'humanizer-editorial': '讲稿语言编辑', 'script-preflight': '讲稿独立审核',
     'script-repair': '讲稿定向修订', 'coordinator-storyboard': '讲稿结构整理',
     'approved-visual-plan': '视觉规划', 'audio-visual-plan': '按实测录音规划镜头',
+    'visual-preparation': '画面方案与代码准备',
     'swiss-shot-plan': '卡片墙镜头设计', 'review-draft': '汇总全片审核',
     'visual-unit-review': '镜头图片独立审核', 'html-worker': 'HTML 画面制作',
     'svg-worker': 'SVG 画面制作', 'manim-generate': 'Manim 动画制作',

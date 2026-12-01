@@ -269,6 +269,8 @@ def candidate_take(plan,host,monkeypatch,request):
     monkeypatch.setenv('MANIMIND_STREAM_AUDIO','1');monkeypatch.setenv('MANIMIND_TTS_PROVIDER','vibevoice')
     state=load_control(plan)
     state.update(status='running',action='audio',active_work=work_list(plan,'audio'))
+    # Recover a pre-retirement frozen take; new audio work no longer grants this.
+    state['active_work']['stream_candidates'] = {'enabled': True}
     plan.production_context=state
     def planner(**kwargs):
         if kwargs['recipe'].name=='swiss-shot-plan':
@@ -361,6 +363,9 @@ def test_candidate_isolated_gates_and_formal_adoption_reuses_media(candidate_tak
     assert len(candidate_checks)<=3
     monkeypatch.setattr(stream,'ready_candidates',ready)
     commit_storyboard(plan,'formal',master,previous,'offline')
+    # Match the Graph's post-commit completion; audio no longer owns this task.
+    from manimind.task_board import complete_task
+    complete_task(plan, 'formal', 'plan.storyboard', 'coordinator')
     board=read_project_output(plan,'storyboard.master')
     assert board['stream_adoptions'] and len(board['shots'])==2
     adopted=board['shots'][0]['shot_id']

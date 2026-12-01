@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import nullcontext
 from functools import wraps
 import hashlib
 import json
@@ -40,6 +41,12 @@ def _quality_files(quality: dict[str, Any]) -> list[str]:
 
 def _safe_id(value: str) -> str:
     return re.sub(r"[^0-9A-Za-z_-]+", "-", value).strip("-").lower() or "segment"
+
+
+def _inspect_video(path, shared_context, **kwargs):
+    scheduler = shared_context.get('render_scheduler')
+    with scheduler.slot('qa', str(path)) if scheduler else nullcontext():
+        return inspect_video(path, **kwargs)
 
 
 def _worker_task_payload(task: ExecutionTask) -> dict[str, Any]:
@@ -438,14 +445,16 @@ class HtmlWorkerAdapter:
                     raise WorkerExecutionError('swiss_concat_ffmpeg_required')
                 inputs = out_dir/'shots.concat.txt'
                 inputs.write_text(''.join("file '"+Path(r.metadata['shot_record']['video_path']).resolve().as_posix().replace("'", "'\\''")+"'\n" for r in results), encoding='utf-8')
-                subprocess.run([ffmpeg, '-y', '-f', 'concat', '-safe', '0', '-i', str(inputs), '-c', 'copy', str(video_path)],
-                               capture_output=True, check=True, timeout=180)
+                scheduler = shared_context.get('render_scheduler')
+                with scheduler.slot('ffmpeg', task.id) if scheduler else nullcontext():
+                    subprocess.run([ffmpeg, '-y', '-f', 'concat', '-safe', '0', '-i', str(inputs), '-c', 'copy', str(video_path)],
+                                   capture_output=True, check=True, timeout=180)
             samples = [{**sample, 'shot_id':s['shot_id'], 'time_seconds':sample['time_seconds']+s['start_seconds']}
                        for s, r in zip(shots, results) for sample in r.metadata['visual_quality']['samples']]
             quality = {'version':2, 'status':'pass', 'video_sha256':sha(video_path), 'samples':samples,
                        'method':'each physical shot inspected in its actual MP4; segment assembled in the same order'}
             if len(results) > 1:
-                quality = inspect_video(video_path, key_times=[s['start_seconds']+(s['end_seconds']-s['start_seconds'])*f
+                quality = _inspect_video(video_path, shared_context, key_times=[s['start_seconds']+(s['end_seconds']-s['start_seconds'])*f
                     for s in shots for f in KEY_FRACTIONS])
             quality_path = video_path.with_suffix('.visual-quality.json')
             quality['report_path'] = str(quality_path.resolve())
@@ -562,7 +571,7 @@ class HtmlWorkerAdapter:
                             'issues':preflight_report.get('errors',[]),'chart_area_fraction':preflight_report.get('chart_area_fraction'),
                             'minimum_chart_area_fraction':.55}
                         raise error
-                    inspect_video(preflight,key_times=[float(index) for index in range(len(KEY_FRACTIONS))])
+                    _inspect_video(preflight,shared_context,key_times=[float(index) for index in range(len(KEY_FRACTIONS))])
                     checked['render_started'] = True
                     render_html_to_video(out_dir,video_path,min_chart_area=0,**scheduling)
                 browser = json.loads(browser_report.read_text(encoding='utf-8'))
@@ -575,7 +584,8 @@ class HtmlWorkerAdapter:
                     shutil.copyfile(browser_report,frozen_browser)
                     _write_json(receipt, {'render_key':render_key, 'bindings':{str(p):sha(p) for p in (frozen_video,frozen_browser)}})
                 checked.update(render_key=render_key, render_reused=reused)
-                quality = inspect_video(frozen_video,key_times=[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS])
+                quality = _inspect_video(frozen_video,shared_context,key_times=[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS])
+                quality['layout_diagnostics'] = browser.get('layout_samples', [])
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
                 from .failure import failure_feedback
                 feedback = failure_feedback(exc)
@@ -750,7 +760,7 @@ class SvgWorkerAdapter:
                 scheduling = ({'scheduler':shared_context['render_scheduler'],'task_id':task.id,
                                'priority':segment.estimated_seconds} if shared_context.get('render_scheduler') else {})
                 render_html_to_video(out_dir,video_path,**scheduling)
-                checked['quality'] = inspect_video(video_path)
+                checked['quality'] = _inspect_video(video_path,shared_context)
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
                 raise WorkerExecutionError('svg_render_or_visual_quality_failed:'+str(exc)) from exc
             return svg_text
@@ -991,7 +1001,7 @@ class ManimWorkerAdapter:
                                 for p in (frozen_video,attempt_scene,attempt_log)}})
                     shutil.copyfile(frozen_video,output_mp4)
                 checked.update(render_key=render_key, render_reused=reused)
-                checked['quality'] = inspect_video(frozen_video)
+                checked['quality'] = _inspect_video(frozen_video,shared_context)
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
                 from .failure import failure_feedback
                 feedback = failure_feedback(exc)

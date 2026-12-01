@@ -194,6 +194,11 @@ def compose_shot(slots: dict, shot: dict) -> str:
             raise ValueError('swiss_css_must_be_scoped')
     if re.search(r'\bid=[\"\'](?:stage|cam|hud|introZ|chap|src|shot-content)[\"\']', markup):
         raise ValueError('swiss_reserved_id')
+    # Retain old nodes for existing cue selectors, but give the real heading one
+    # owner. Worker-specific classes, letter reveals or dark text cannot hide it.
+    heading = re.search(r'<[^>]+\bid=[\"\']head[\"\'][^>]*>', markup)
+    title = '<div data-manimind-title role="heading" aria-level="2">'+html.escape(shot['title'])+'</div>'
+    markup = markup[:heading.end()]+title+markup[heading.end():]
     document = (SKILL/'assets/template.html').read_text(encoding='utf-8-sig')
     # 保留所选卡片墙的原始CSS和底盘，只替换原片内容和专用cue。
     document = re.sub(r'<link\b[^>]*>', '', document)
@@ -234,7 +239,14 @@ window.__timelines={scene:{duration:()=>DUR/1000,seek(seconds){
                     'max-width:calc(100% - 520px);white-space:normal;'
                     'line-height:1.3;text-align:right}</style>'
                     if len(shot['source']) > 80 else '')
-    return document.replace('</body>', source_style+'<script>'+contract+'</script></body>')
+    heading_style = ('<style>#shot-content #head{opacity:1!important;visibility:visible!important;'
+        'font-size:0!important;width:max-content!important;max-width:1792px;box-sizing:border-box}'
+        '#shot-content #head>:not([data-manimind-title]){display:none!important}'
+        '#shot-content #head>[data-manimind-title]{display:block!important;opacity:1!important;'
+        'visibility:visible!important;color:#F7ECD2!important;font-family:"ZCOOL KuaiLe","Microsoft YaHei",sans-serif!important;'
+        f'font-size:{profile["sizes_px"]["title"]}px!important;line-height:1.2;letter-spacing:2px;white-space:nowrap'
+        '}</style>')
+    return document.replace('</body>', source_style+heading_style+'<script>'+contract+'</script></body>')
 
 
 def require_swiss_evidence(entry: dict) -> None:

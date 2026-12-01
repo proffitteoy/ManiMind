@@ -227,6 +227,9 @@ def migrate_shots(plan):
 
 def capture_versions(plan, state):
     state.setdefault('versions', {})
+    transitions = _read(plan, 'visual.transitions')
+    if transitions:
+        state['versions']['transitions'] = version(plan, 'transitions', transitions)
     script = _read(plan, 'narration.script')
     if script:
         text = script.get('full_narration') or ''.join(r['narration'] for r in script['script_outline'])

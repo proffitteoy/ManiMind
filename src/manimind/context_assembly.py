@@ -351,6 +351,10 @@ def build_context_packet(
         if database_path(plan).exists() or plan.production_context is not None:
             records=[r for r in active_feedback(plan) if matches(r)]
             payload=records[-1] if records else None
+            if payload and payload.get('repairs') and role_id.endswith('_worker'):
+                repair=next((row for row in payload['repairs'] if row['shot_id']==segment),None)
+                if repair:
+                    payload={**payload,'reason':repair['reason'],'repairs':[repair]}
         else:
             payload=json.loads(latest_return_path.read_text(encoding='utf-8')) if latest_return_path.exists() else None
         if payload is not None:

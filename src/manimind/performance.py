@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import platform
@@ -91,7 +90,7 @@ def render_allocation(count: int, *, background_jobs=0) -> dict:
     render = profile.get('render', {}) if profile.get('renderer_identity') == renderer_identity() else {}
     memory_per_worker = (_positive_override('MANIMIND_RENDER_WORKER_MEMORY_MB', 1) * 1024**2
                          if os.environ.get('MANIMIND_RENDER_WORKER_MEMORY_MB') else render.get('peak_memory_bytes'))
-    capacity = min(cpus, _positive_override('MANIMIND_RENDER_MAX_WORKERS', render.get('capacity', max(1, math.isqrt(cpus)))))
+    capacity = min(cpus, _positive_override('MANIMIND_RENDER_MAX_WORKERS', 1))
     if available and memory_per_worker:
         capacity = min(capacity, max(1, int(available / memory_per_worker)))
     background = min(background_jobs, max(0, capacity - 1))
@@ -102,7 +101,7 @@ def render_allocation(count: int, *, background_jobs=0) -> dict:
     return {**resources, 'workers': workers, 'threads_per_worker': threads,
             'background_jobs': background, 'background_threads': 1 if background else 0,
             'memory_per_worker_bytes': memory_per_worker,
-            'basis': 'host bounds, observed renderer memory/throughput; cold start uses CPU square root until measurements exist'}
+            'basis': 'one local heavy task by default; explicit worker limit remains bounded by host and observed memory'}
 
 
 def renderer_identity():
@@ -209,7 +208,8 @@ class RenderScheduler:
             for row in self.active.values():
                 row['overlap'] = max(row['overlap'], len(self.active))
             progress_event('resources','render.pool','本地渲染资源',active=len(self.active),workers=self.allocation['workers'],queued=len(self.waiting))
-            progress_event('task', task, {'html':'HTML 渲染', 'svg':'SVG 渲染', 'manim':'Manim 渲染', 'captions':'字幕渲染'}.get(kind, '媒体渲染'),
+            progress_event('task', task, {'html':'HTML 渲染', 'svg':'SVG 渲染', 'manim':'Manim 渲染',
+                           'captions':'字幕渲染', 'qa':'媒体完整性检查', 'ffmpeg':'媒体拼接'}.get(kind, '媒体渲染'),
                            state='started', detail=f'CPU 预算 {threads} 线程 · 本地并行 {len(self.active)}/{self.allocation["workers"]}')
         try:
             yield threads
