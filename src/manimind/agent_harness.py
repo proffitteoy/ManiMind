@@ -69,7 +69,8 @@ def _work_lock(folder):
 
 
 def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation,
-                     artifacts, repairable, source_check=None, max_repair_rounds=None):
+                     artifacts, repairable, source_check=None, max_repair_rounds=None,
+                     initial_source=None):
     """Run one version of one worker with scoped tools and a verified submission."""
     from .production_control import resolve_agent_work_reference
 
@@ -100,6 +101,8 @@ def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation
                'tools': _sha(Path(__file__)),
                'renderer': scope.get('render_environment_key'), 'quality': scope.get('quality_environment_key'),
                'worker': _sha(Path(__file__).with_name('worker_adapters.py'))}
+    if initial_source is not None:
+        binding['initial_source_sha256'] = hashlib.sha256(initial_source.encode('utf-8')).hexdigest()
     work_id = digest(binding)
     folder = base / work_id
     folder.mkdir(parents=True, exist_ok=True)
@@ -117,7 +120,7 @@ def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation
                 _reclaim_checkpoints(folder)
                 try:
                     return _run(folder, binding, work_id, scope, cfg, role_id, instructions,
-                                prompt, validate, validation, artifacts, repairable, source_check, limit)
+                                prompt, validate, validation, artifacts, repairable, source_check, limit, initial_source)
                 except BaseException as exc:
                     summary = work_request_summary(scope['root'], work_id)
                     exc.metadata = {**getattr(exc, 'metadata', {}), 'agent_work_dir': str(folder),
@@ -134,7 +137,7 @@ def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation
 
 
 def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
-         validate, validation, artifacts, repairable, source_check, limit):
+         validate, validation, artifacts, repairable, source_check, limit, initial_source):
     bind_path = folder / 'binding.json'
     if bind_path.exists():
         if json.loads(bind_path.read_text(encoding='utf-8')) != binding:
@@ -146,6 +149,15 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
     visual_check_path = folder / 'visual-checkpoint.json'
     visual_checkpoint = (scope.get('work') or {}).get('visual_checkpoint', {}).get('enabled', False)
     _recover_candidate(folder, binding, scope)
+    if (initial_source is not None and not candidate.exists()
+            and not any((folder/name).exists() for name in ('checkpoints.sqlite3','validation.json','submission.json'))):
+        with (folder/'candidate.pending').open('wb') as handle:
+            handle.write(initial_source.encode('utf-8'))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(folder/'candidate.pending', candidate)
+        _append_jsonl(folder/'events.jsonl', {'kind':'candidate_initialized','at':now(),
+            'source_sha256':binding['initial_source_sha256'], 'status':'unverified'})
     frame_path = folder / 'frame-evidence.json'
     state_path = folder / 'work-status.json'
     state = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {'failures': 0}
@@ -332,7 +344,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
             error.quality_diagnostic={'expected_sha256':expected,'source_sha256':actual,
                 'next_step':'先 read_source，再用返回的当前哈希逐次修改；一次工具批次只写一个补丁。'}
             raise error
-        return candidate.read_text(encoding='utf-8')
+        return candidate.read_bytes().decode('utf-8')
 
     def remember_frames(source_sha256, diagnostic):
         """Register only the current render's hash-bound QA report, including failures."""
@@ -437,12 +449,12 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
             meta['request'] = {**work_request_summary(scope['root'], work_id), 'cache_hit': True, 'new_sends': 0}
             meta['invocation_id'] = invocation_id
             meta.update(agent_work_id=work_id, agent_work_dir=str(folder), worker_validation=saved['checked'])
-            return candidate.read_text(encoding='utf-8'), meta
+            return candidate.read_bytes().decode('utf-8'), meta
 
     @tool
     def read_source() -> dict:
         """Read the current candidate and its SHA before editing."""
-        return {'source': candidate.read_text(encoding='utf-8') if candidate.exists() else '',
+        return {'source': candidate.read_bytes().decode('utf-8') if candidate.exists() else '',
                 'source_sha256': _sha(candidate) if candidate.exists() else None}
 
     @tool
@@ -798,7 +810,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                 correction_rounds=state['failures'] - initial_failures,
                 source_conflicts=state.get('source_conflicts',0)-initial_source_conflicts, worker_validation=saved['checked'])
     _write_json(submitted_path, {**saved, 'meta': {k: v for k, v in meta.items() if k != 'worker_validation'}})
-    return candidate.read_text(encoding='utf-8'), meta
+    return candidate.read_bytes().decode('utf-8'), meta
 
 
 def _reclaim_checkpoints(folder):
@@ -881,6 +893,22 @@ def _recover_candidate(folder, binding, scope):
             continue
         try:
             old = json.loads(path.read_text(encoding='utf-8'))
+            if 'initial_source_sha256' in binding and 'initial_source_sha256' not in old:
+                legacy = {key:value for key,value in binding.items() if key!='initial_source_sha256'}
+                if identity(old) != identity(legacy):
+                    continue
+                frozen = path.parent.parent/'initial-source.json'
+                if not frozen.is_file():
+                    frozen = path.parent.parent.parent/'agent-work-inputs'/digest(old['scope'])/'initial-source.json'
+                if not frozen.is_file():
+                    raise RequestBlocked('agent_initial_source_binding_missing')
+                try:
+                    initial = json.loads(frozen.read_text(encoding='utf-8'))['source']
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    raise RequestBlocked('agent_initial_source_changed') from exc
+                if not isinstance(initial,str) or hashlib.sha256(initial.encode('utf-8')).hexdigest() != binding['initial_source_sha256']:
+                    raise RequestBlocked('agent_initial_source_changed')
+                old = {**old, 'initial_source_sha256':binding['initial_source_sha256']}
             if identity(old)==expected:
                 choices.append(source)
         except (OSError,ValueError):
