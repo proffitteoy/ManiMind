@@ -40,8 +40,9 @@ separately from fixture-based checks.
 Read [AGENTS.md](AGENTS.md), the [project constraints](docs/强前置条件约束.md)
 and relevant code before editing. Keep orchestration in `src/manimind/` and
 reuse existing renderers and adapters. Preserve the separation between project
-state and session evidence, and keep independent review and human approval
-mandatory.
+state and session evidence. Preserve independent text/mathematical review and
+the required human stops for route, script, full listening and final viewing.
+Media checks cover technical integrity; visual changes follow user feedback.
 
 Update the appropriate docs and examples when behavior changes. Keep the English
 and Chinese READMEs consistent. Changes to module boundaries, state ownership or
@@ -50,9 +51,36 @@ external capability integration must also update the
 [canvas](docs/architecture.canvas).
 
 Do not commit API keys, private papers, voice recordings, runtime databases,
-logs or generated media. For third-party additions, record the exact source,
+logs or full generated productions. The curated README excerpt documented below
+is the media exception. For third-party additions, record the exact source,
 revision, license and reason for inclusion; retain required notices. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Maintain the README showcase
+
+Both READMEs use `docs/assets/delay-embedding.gif` as a silent, looping preview
+and link to `docs/assets/delay-embedding.mp4` for narration. Relative links keep
+the preview and video on the same branch. GitHub READMEs display the GIF inline;
+the MP4 opens separately. Keep both files small and update both language versions
+together. Full videos, reference voices, source material and runtime evidence
+remain outside Git; `.gitignore` allows only this named MP4.
+
+The current excerpt comes from the December 1, 2026 delivery of
+`speech-topology-20261130`, at **00:52.260–01:12.340**: moving samples on a sine
+wave trace a circle. It preserves the production animation, captions and
+narration, without new synthesis or a speed change. The local source is
+`outputs/speech-topology-20261130/final-with-captions.mp4`; it is not required
+to clone or use the project. To regenerate from that source, with FFmpeg on PATH:
+
+```bash
+ffmpeg -ss 52.26 -i outputs/speech-topology-20261130/final-with-captions.mp4 -t 20.08 -map 0:v:0 -map 0:a:0 -vf "scale=960:-2" -c:v libx264 -preset slow -crf 23 -pix_fmt yuv420p -c:a aac -b:a 96k -movflags +faststart -map_metadata -1 -y docs/assets/delay-embedding.mp4
+ffmpeg -i docs/assets/delay-embedding.mp4 -filter_complex "fps=10,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a" -loop 0 -y docs/assets/delay-embedding.gif
+```
+
+When replacing the excerpt, check that its narration and visible material can
+be shared, record the new source and time range here, and inspect the encoded
+result. Verify duration, video/audio streams and file sizes with `ffprobe`;
+check local Markdown links and `git diff --check` before submitting.
 
 ## Submit a pull request
 

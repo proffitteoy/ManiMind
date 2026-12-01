@@ -58,6 +58,9 @@ logs/*
 *.srt
 *.ass
 
+# Curated README excerpt only; full production media remain ignored.
+!/docs/assets/delay-embedding.mp4
+
 # Editor
 .vscode/
 .idea/
