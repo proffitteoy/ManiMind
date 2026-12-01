@@ -127,6 +127,7 @@ def test_initial_rework_source_needs_a_current_render_before_submission(worker, 
         call('submit_candidate', {'source_sha256':sha('original')}, 'verified')])
     text, _ = run(worker, initial_source='original')
     assert text == 'original' and worker['renders'] == ['original']
+    assert model.seen[0][-2].content == 'fixed task'
     assert json.loads(model.seen[1][-1].content)['source'] == 'original'
     assert 'render_and_quality_required_before_submission' in model.seen[2][-1].content
 

@@ -187,7 +187,10 @@ def _worker_tool_reply(text: str, messages: list[dict]) -> dict:
     source_sha = next((value['source_sha256'] for _, value in reversed(results)
                        if 'source_sha256' in value), None)
     if not results:
-        name, arguments = 'write_source', {'content': text}
+        restored = any(message['role']=='user' and '已恢复未提交候选' in str(message.get('content')) for message in messages)
+        name, arguments = ('read_source', {}) if restored else ('write_source', {'content': text})
+    elif results[-1][0] == 'read_source':
+        name, arguments = 'write_source', {'content': text, 'expected_sha256':source_sha}
     elif results[-1][0] == 'write_source':
         name, arguments = 'check_source', {'source_sha256': source_sha}
     elif results[-1][0] == 'check_source':

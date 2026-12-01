@@ -790,7 +790,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         saved = agent.get_state(config)
         initial = None if saved.next else {'messages': [('user', prompt)]}
         if not saved.values and candidate.is_file():
-            initial = {'messages': [('user', prompt+'\n\n已恢复未提交候选，当前 source_sha256='+_sha(candidate)+
+            initial = {'messages': [('user', prompt), ('user', '已恢复未提交候选，当前 source_sha256='+_sha(candidate)+
                 '。先 read_source 核对当前源码，再按当前工具重新验证并提交。')]}
         if saved.values and not saved.next:
             initial = {'messages': [('user', '继续当前候选：必须通过工具验证并提交，不重复无关工作。')]}
