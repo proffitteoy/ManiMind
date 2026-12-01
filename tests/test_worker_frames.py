@@ -112,7 +112,16 @@ def test_frame_tool_is_only_exposed_to_image_routes(worker, monkeypatch, support
     run(worker, supports_images=supports_images)
     names = {entry['function']['name'] for entry in captured[0]['tools']}
     assert ('read_frame' in names) is supports_images
-    assert not any(images_in(payload, 'chat_completions') for payload in captured)
+    assert bool(images_in(captured[-1], 'chat_completions')) is supports_images
+    assert len(captured)==3
+    if supports_images:
+        import sqlite3
+        with sqlite3.connect(Path(worker['plan'].runtime_layout.project_context_dir)/'request-ledger.sqlite3') as db:
+            metadata = json.loads(db.execute('SELECT metadata FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
+        assert metadata['image_count']==1
+        assert metadata['image_evidence'][0]['source_sha256']==sha('good')
+        assert metadata['image_evidence'][0]['video_sha256']==hashlib.sha256(worker['media'].read_bytes()).hexdigest()
+        assert metadata['image_evidence'][0]['frames'][0]['frame_sha256']==PNG_SHA
 
 
 @pytest.mark.parametrize('wire', ['chat_completions', 'responses'])
@@ -125,8 +134,8 @@ def test_frame_images_obey_explicit_request_image_policy(worker, monkeypatch, wi
     captured = install_wire(monkeypatch, wire, [*initial(), read_frame(worker)])
     with pytest.raises(RequestBlocked, match='request_resource_limit'):
         run(worker, wire=wire)
-    assert len(captured) == 3
-    assert ledger_summary(Path(worker['plan'].runtime_layout.project_context_dir))['sends'] == 3
+    assert len(captured) == 2
+    assert ledger_summary(Path(worker['plan'].runtime_layout.project_context_dir))['sends'] == 2
 
 
 @pytest.mark.parametrize('case,expected', [
@@ -154,7 +163,7 @@ def test_frame_tool_rejects_unbound_or_changed_evidence(worker, monkeypatch, tmp
                             before_reply=mutate)
     with pytest.raises(harness.CandidateRejected, match=expected):
         run(worker, validate=renderer(worker, frame_bytes=data), limit=0)
-    assert len(captured) == 3
+    assert len(captured) == (2 if case in {'not_png','corrupt_png'} else 3)
 
 
 def test_old_candidate_frame_cannot_be_read_after_patch(worker, monkeypatch):

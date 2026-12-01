@@ -24,6 +24,25 @@ def inspect_candidate(name: str) -> str:
     return name
 
 
+@pytest.mark.parametrize('value', [False, True])
+def test_http_image_switches_apply_to_primary_and_worker(monkeypatch, value):
+    from manimind.llm_client import load_llm_runtime_config
+    monkeypatch.setenv('MANIMIND_MODEL_WIRE_API', 'chat_completions')
+    monkeypatch.setenv('MANIMIND_WORKER_MODEL_WIRE_API', 'chat_completions')
+    monkeypatch.setenv('MANIMIND_REVIEW_MODEL_WIRE_API', 'chat_completions')
+    monkeypatch.setenv('MANIMIND_SUPPORTS_IMAGES', str(value).lower())
+    monkeypatch.setenv('MANIMIND_WORKER_SUPPORTS_IMAGES', str(value).lower())
+    cfg = load_llm_runtime_config(require_secrets=False)
+    assert cfg.primary.supports_images is value and cfg.worker.supports_images is value
+
+
+def test_feedback_frames_cover_end_and_explicit_events():
+    from manimind.visual_quality import feedback_frames
+    samples = [{'path':str(i), 'time_seconds':i, 'frame_sha256':str(i)} for i in range(20)]
+    quality = {'samples':samples, 'duration_seconds':20, 'feedback_times':[.4, 10, 15, 19.2]}
+    assert [s['time_seconds'] for s in feedback_frames(quality)]==[0,10,15,19]
+
+
 @pytest.mark.parametrize('wire',['chat_completions','responses'])
 def test_messages_and_tools_round_trip_through_real_ledger(plan,monkeypatch,wire):
     captured=[]

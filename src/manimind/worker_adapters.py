@@ -46,6 +46,9 @@ def _safe_id(value: str) -> str:
 def _inspect_video(path, shared_context, **kwargs):
     from .performance import render_event, render_measurement
     scheduler = shared_context.get('render_scheduler')
+    entry = shared_context.get('_swiss_shot') or next(iter(shared_context.get('storyboard_outline', [])), {})
+    if entry.get('key_times'):
+        kwargs['key_times'] = list(dict.fromkeys([*kwargs.get('key_times', []), *entry['key_times']]))
     with render_measurement(phase='qa'):
         with scheduler.slot('qa', str(path)) if scheduler else nullcontext():
             quality = inspect_video(path, **kwargs)

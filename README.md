@@ -2,7 +2,7 @@
 
 New projects default to Chinese mathematical speech while preserving variable identities and English names. Set `speech_policy.math_language` to `zh-CN`; manifests without this field retain historical `en-US` math readings. Language and definition changes invalidate incompatible audio reuse. See the [migration notes](docs/中文数学口播迁移-2026-11-30.md).
 
-Visual content and delivery belong to the user. The media harness checks execution, rendering and artifact integrity; it does not request model image judgements or start automatic content rework. New HTML shots omit the lower-left shot ID and lower-right source footer; source references remain in metadata. Existing videos are unchanged.
+Visual content and delivery belong to the user. The media harness checks execution, rendering and artifact integrity. Image-capable generation workers receive actual QA frames in render receipts; delivery has no independent model visual veto. New HTML shots omit the lower-left shot ID and lower-right source footer; source references remain in metadata. Existing videos are unchanged.
 
 **Turn papers and notes into mathematical explainer videos, with review at every production milestone.**
 
@@ -53,7 +53,7 @@ Caption timing can use verified ASR word boundaries without inventing human
 confirmation. See the [incremental fixes and validation scope](docs/完整流程调试与增量修复-2026-11-30.md).
 
 Media workers inline static checks after source edits and return actionable render summaries.
-New media work follows write, render, inspect and submit, binding technical evidence to the current candidate. Evidence uses IDs and
+New media work follows write, render and submit; render receipts bind technical evidence and optional QA images to the current candidate. Extra inspection remains available. Evidence uses IDs and
 bounded cursors; request timing and whole-work usage come from the ledger. Batched QA and
 separate render/QA caches retain technical integrity checks. See the [implementation and measured scope](docs/运行性能优化-2026-11-29.md#媒体-worker-工具循环计量与渲染验证2026-11-30).
 
