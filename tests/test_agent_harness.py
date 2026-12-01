@@ -125,6 +125,20 @@ def test_repair_starts_with_complete_long_parent_and_can_read_its_tail(worker, m
     assert text==updated and worker['renders']==[updated]
 
 
+def test_late_render_cannot_validate_or_submit_a_changed_source(worker, monkeypatch):
+    from manimind.execution_control import current_task
+    def late(text):
+        worker['validate'](text)
+        (current_task()['agent_work_dir']/'candidate.txt').write_bytes(b'new source')
+    install(monkeypatch, happy()[:3])
+    with pytest.raises(harness.CandidateRejected):
+        run(worker, validate=late, limit=0)
+    folders = Path(worker['plan'].runtime_layout.session_context_root)/'origin/agent-work'
+    work = next(folders.iterdir())
+    assert (work/'candidate.txt').read_bytes()==b'new source'
+    assert not (work/'validation.json').exists() and not (work/'submission.json').exists()
+
+
 def happy(text='good', expected_sha256=''):
     digest = sha(text)
     return [call('write_source', {'content': text, 'expected_sha256':expected_sha256}, 'write'),

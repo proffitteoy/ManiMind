@@ -119,7 +119,8 @@ def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation
     def execute():
         token = _task.set(scope)
         try:
-            render_event('task_eligible', backend=role_id.removesuffix('_worker'))
+            render_event('worker_started' if (scope.get('work') or {}).get('work_id') else 'task_eligible',
+                         backend=role_id.removesuffix('_worker'))
             with tracing_context(enabled=False), _work_lock(folder):
                 _reclaim_checkpoints(folder)
                 try:
@@ -533,6 +534,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                 'render_key': saved['checked'].get('render_key', digest(saved['bindings'])),
                 'validation_id': validation_id,
                 'reused': reused, 'render_reused': saved['checked'].get('render_reused', False),
+                'render_cache':saved['checked'].get('cache'), 'qa_cache':quality.get('cache'),
                 'can_submit': not visual_checkpoint or inspected.get('validation_id') == validation_id,
                 'checkpoint_required': 'inspect_candidate' if visual_checkpoint else None,
                 'layout_diagnostics': quality.get('layout_diagnostics', []),
@@ -578,6 +580,8 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                 if key in {'render_key','render_reused','render_started'}})
             raise error from exc
         checked = validation()
+        # A late renderer must not publish evidence for a now different source.
+        source(source_sha256)
         quality = checked.get('quality', {})
         if (not quality.get('samples') or not quality.get('video_sha256')
                 or quality.get('technical_status') not in (None, 'pass')):
@@ -696,7 +700,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         saved = verified(validation_path)
         if visual_checkpoint and not render_receipt(saved, True)['can_submit']:
             raise CandidateRejected('visual_checkpoint_required:inspect_candidate_for_current_source')
-        _write_json(submitted_path, {**saved, 'meta': {}})
+        _write_json(submitted_path, {**saved, 'meta': {}, 'committed_at':now()})
         from .performance import render_event
         render_event('candidate_committed', render_job_id=saved.get('render_job_id'), phase='commit',
                      source_sha256=source_sha256, render_key=saved['checked'].get('render_key'))

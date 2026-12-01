@@ -236,6 +236,10 @@ def run_dispatch_stage(
         order = {segment.id:index+1 for index,segment in enumerate(plan.segments)}
         for entry in runnable_entries:
             segment=entry['segment']
+            from ..performance import render_event
+            render_event('task_eligible', log_path=Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'render-events.jsonl',
+                         task_id=entry['task'].id, backend=entry['worker_role'].removesuffix('_worker'), phase='dispatch',
+                         production_work_id=((plan.production_context or {}).get('active_work') or {}).get('work_id'))
             entry['progress_context']={'part':action,'shot_id':segment.id,'shot_title':segment.title,
                 'shot_index':order[segment.id],'shot_total':len(plan.segments),'worker':entry['worker_role'],
                 'task_id':entry['task'].id}
