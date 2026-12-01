@@ -129,7 +129,7 @@
       "y": 40,
       "width": 320,
       "height": 260,
-      "text": "# 角色与工作循环\n\nlead / explorer / planner / coordinator\nHTML / SVG / Manim：agent_harness\nLangChain create_agent → 受限候选工具\n读写 / 修改 / 检查 / 渲染 / 提交\n图像路由可读取 SHA 绑定的 QA 帧\n提交后核对技术完整性，由用户决定交付\nworker_adapters._controlled_worker：起始源码冻结 / 媒体QA / 工具缓存\n同任务最近候选恢复，不复制验证/提交；未知副作用仍阻断\n源码逐次SHA写入；版本冲突独立有界计数\n检查点每线程/namespace保留最新3个，保留完整消息与待执行写入\n写入/补丁内联检查 → 渲染诊断 → 提交；顺利路径3次工具\n文本证据ID/游标；保留按SHA实际读图与技术完整性检查\n新媒体：render → inspect_candidate → submit；检查回执仅限当前源码/验证身份，不承担内容批准",
+      "text": "# 角色与工作循环\n\nlead / explorer / planner / coordinator\nHTML / SVG / Manim：agent_harness\nLangChain create_agent → 受限候选工具\n读写 / 修改 / 检查 / 渲染 / 提交\n图像路由可读取 SHA 绑定的 QA 帧\n提交后核对技术完整性，由用户决定交付\nworker_adapters._controlled_worker：完整父源码文件+SHA冻结 / 媒体QA / 工具缓存\n返修candidate原子继承父文件；提示词只传身份/引用，源码显式分页\n非唯一补丁返回匹配位置；HTML skill仅系统装配一次\n同任务最近候选恢复，不复制验证/提交；未知副作用仍阻断\n源码逐次SHA写入；版本冲突独立有界计数\n检查点每线程/namespace保留最新3个，保留完整消息与待执行写入\n写入/补丁内联检查 → 渲染诊断 → 提交；顺利路径3次工具\n文本证据ID/游标；保留按SHA实际读图与技术完整性检查\n新媒体：render → inspect_candidate → submit；检查回执仅限当前源码/验证身份，不承担内容批准",
       "color": "2"
     },
     {

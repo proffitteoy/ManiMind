@@ -1,6 +1,8 @@
 """真实 worker 适配层测试。"""
 
 import json
+import hashlib
+import re
 from pathlib import Path
 
 import pytest
@@ -142,8 +144,9 @@ def test_worker_cache_rechecks_media_and_keeps_the_original_rework_source(tmp_pa
         assert '_previous_source' not in shared
         origin = next(iter(state['agent_work_refs'].values()))
         assert origin['origin_session'] == 'origin'
-        assert json.loads(Path(origin['path'], 'initial-source.json').read_text(encoding='utf-8')) == {
-            'source': 'original approved source'}
+        frozen = json.loads(Path(origin['path'], 'initial-source.json').read_text(encoding='utf-8'))
+        assert Path(frozen['source_artifact']).read_text(encoding='utf-8')=='original approved source'
+        assert frozen['parent_source_sha256']==hashlib.sha256(b'original approved source').hexdigest()
         assert not (Path(plan.runtime_layout.session_context_root) / 'reopened' / 'agent-work').exists()
     finally:
         plan.production_context = None
@@ -179,6 +182,10 @@ def _worker_tool_reply(text: str, messages: list[dict]) -> dict:
                        if 'source_sha256' in value), None)
     if not results:
         name, arguments = 'write_source', {'content': text}
+        start = '\n'.join(m['content'] for m in messages if m.get('role')=='user' and isinstance(m.get('content'),str))
+        previous = re.search(r'source_sha256=([0-9a-f]{64})', start)
+        if previous:
+            arguments['expected_sha256'] = previous[1]
     elif results[-1][0] == 'write_source':
         name, arguments = 'check_source', {'source_sha256': source_sha}
     elif results[-1][0] == 'check_source':

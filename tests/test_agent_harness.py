@@ -73,7 +73,7 @@ def worker(plan):
             'source': source, 'media': media, 'report': report, 'frame': frame}
 
 
-def run(worker, *, session='origin', validate=None, source_check=None, limit=None, visual_checkpoint=False, programmatic=None):
+def run(worker, *, session='origin', validate=None, source_check=None, limit=None, visual_checkpoint=False, programmatic=None, parent=None):
     plan = worker['plan']
     with request_task(plan, session, task_id='render.s2.manim', stage='dispatch', profile='manim',
                       target='s2', dependencies='fixed-input', recipe='render'):
@@ -83,6 +83,12 @@ def run(worker, *, session='origin', validate=None, source_check=None, limit=Non
         if programmatic is not None:
             from manimind.execution_control import current_task
             current_task()['programmatic_source'] = programmatic
+        if parent is not None:
+            from manimind.execution_control import current_task
+            parent_path = Path(plan.runtime_layout.session_context_root)/'frozen-parent.txt'
+            parent_path.parent.mkdir(parents=True, exist_ok=True)
+            parent_path.write_bytes(parent.encode('utf-8'))
+            current_task()['parent_source'] = {'source_artifact':str(parent_path), 'parent_source_sha256':sha(parent)}
         return harness.run_worker_agent(cfg=config(), role_id='manim_worker', instructions='fixed rules',
             prompt='fixed task', validate=validate or worker['validate'],
             validation=lambda: dict(worker['checked']), artifacts=worker['artifacts'],
@@ -104,9 +110,24 @@ def test_programmatic_candidate_uses_the_same_validation_without_model(worker, m
     assert worker['renders']==[text] and not model.seen
 
 
-def happy(text='good'):
+def test_repair_starts_with_complete_long_parent_and_can_read_its_tail(worker, monkeypatch):
+    parent = 'prefix\n'+'x'*26000+'\ndef tail():\n    return "old"\n'
+    updated = parent.replace('return "old"', 'return "new"')
+    model = install(monkeypatch, [call('read_source', {'offset':0}),
+        call('read_source', {'offset':12000}, 'middle'), call('read_source', {'offset':24000}, 'tail'),
+        call('patch_source', {'expected_sha256':sha(parent), 'old':'return "old"', 'new':'return "new"'}),
+        call('render_candidate', {'source_sha256':sha(updated)}),
+        call('submit_candidate', {'source_sha256':sha(updated)})])
+    text, meta = run(worker, parent=parent)
+    pages = [json.loads(m.content) for m in model.seen[-1] if isinstance(m,ToolMessage) and m.name=='read_source']
+    assert ''.join(page['source'] for page in pages)==parent and pages[-1]['next_offset'] is None
+    assert all(page['source_sha256']==sha(parent) for page in pages)
+    assert text==updated and worker['renders']==[updated]
+
+
+def happy(text='good', expected_sha256=''):
     digest = sha(text)
-    return [call('write_source', {'content': text}, 'write'),
+    return [call('write_source', {'content': text, 'expected_sha256':expected_sha256}, 'write'),
             call('check_source', {'source_sha256': digest}, 'check'),
             call('render_candidate', {'source_sha256': digest}, 'render'),
             call('submit_candidate', {'source_sha256': digest}, 'submit')]
@@ -360,7 +381,8 @@ def test_real_worker_prompt_resumes_after_progress_and_rework_source_changes(wor
         return WorkerRunResult(task.owner_role, segment.id, text, worker['artifacts'](), meta)
 
     try:
-        install(monkeypatch, [*happy()[:3], RuntimeError('fixture rejected after durable render')])
+        install(monkeypatch, [*happy(expected_sha256=sha('old approved source') if rework else '')[:3],
+                              RuntimeError('fixture rejected after durable render')])
         with pytest.raises(RuntimeError, match='fixture rejected'):
             actual_worker(plan=plan, segment=segment, task=task, session_id='origin', shared_context={})
         task.status, task.blocked_reason, task.blocked_at = TaskStatus.IN_PROGRESS, 'fixture failure', 'later'
@@ -370,7 +392,10 @@ def test_real_worker_prompt_resumes_after_progress_and_rework_source_changes(wor
         result = actual_worker(plan=plan, segment=segment, task=task, session_id='reopened', shared_context={})
         assert result.summary == 'good' and worker['renders'] == ['good'] and model.cursor == 1
         assert prompts[0] == prompts[1]
-        assert previous_sources == ['old approved source' if rework else None] * 2
+        assert previous_sources[0]==previous_sources[1]
+        assert previous_sources[0]['source_exists'] is rework
+        if rework:
+            assert previous_sources[0]['parent_source_sha256']==sha('old approved source')
         assert 'origin' in Path(result.metadata['agent_work_dir']).parts
         assert any(isinstance(message, ToolMessage) and message.name == 'render_candidate'
                    for message in model.seen[0])

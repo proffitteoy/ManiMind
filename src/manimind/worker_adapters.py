@@ -403,9 +403,42 @@ def _controlled_worker(function):
                     # Freeze before the first candidate can overwrite the output.
                     # Missing old source is also a stable input, not a reason to
                     # read the new candidate as a different starting point later.
-                    _write_json(frozen, {'source': previous_source.read_text(encoding='utf-8-sig')[:24000]
-                                        if previous_source.is_file() else None})
-                local['_previous_source'] = json.loads(frozen.read_text(encoding='utf-8'))['source']
+                    if not previous_source.is_file():
+                        raise RequestBlocked('repair_parent_source_missing')
+                    raw = previous_source.read_bytes()
+                    source_file = origin / 'initial-source.txt'
+                    source_file.parent.mkdir(parents=True, exist_ok=True)
+                    if source_file.exists():
+                        if source_file.read_bytes()!=raw:
+                            raise RequestBlocked('repair_parent_source_changed')
+                    else:
+                        with source_file.open('xb') as handle:
+                            handle.write(raw)
+                    _write_json(frozen, {'source_artifact': str(source_file),
+                        'parent_source_sha256': hashlib.sha256(raw).hexdigest(), 'source_exists': True,
+                        'parent_candidate_id': digest([str(previous_source), hashlib.sha256(raw).hexdigest()])})
+                parent = json.loads(frozen.read_text(encoding='utf-8'))
+                if 'source' in parent:
+                    # Old snapshots have no completeness proof at the former cap.
+                    if parent['source'] is None or len(parent['source']) >= 24000:
+                        raise RequestBlocked('repair_legacy_parent_completeness_unknown')
+                    raw = parent['source'].encode('utf-8')
+                    source_file = origin / 'initial-source.txt'
+                    if not source_file.exists():
+                        source_file.write_bytes(raw)
+                    parent = {'source_artifact': str(source_file), 'source_exists': True,
+                              'parent_source_sha256': hashlib.sha256(raw).hexdigest(),
+                              'parent_candidate_id': digest(parent)}
+                source_file = Path(parent['source_artifact']).resolve()
+                if not source_file.is_relative_to(origin.resolve()) or hashlib.sha256(source_file.read_bytes()).hexdigest()!=parent['parent_source_sha256']:
+                    raise RequestBlocked('repair_parent_source_changed')
+                local['_previous_source'] = source_file.read_text(encoding='utf-8-sig')
+                current_task()['parent_source'] = parent
+                local['_source_context'] = {**parent, 'mode':'repair',
+                    'must_preserve':['未指定修改的正文、数据、图形和时间轴'],
+                    'acceptance_checks':['本次明确返修要求', '当前源码、媒体和QA身份一致']}
+            else:
+                local['_source_context'] = {'mode':'generate', 'source_exists':False, 'parent_source_sha256':None}
             dependency=digest({'inputs':deps,'rules':visual_bindings(),'renderer':renderer_key,'qa':quality_key,
                 'adapter':hashlib.sha256(Path(__file__).with_name('worker_adapters.py').read_bytes()).hexdigest()})
             cache=root/'tool-results'/task.id/(dependency+'.json')
@@ -520,7 +553,7 @@ class HtmlWorkerAdapter:
             "visual_master": shared_context.get('visual_master'),
             "renderer_contract": "母版已有固定cue/tws引擎与导出桥接，不能注册新timeline；只填css/markup/cue_code，保持母版和底盘。",
             "repair_feedback": shared_context.get('_html_repair'),
-            'current_source':shared_context.get('_previous_source'),
+            'current_source':shared_context.get('_source_context'),
             "narrative_contract": shared_context.get("narrative_contract"),
             "audience": plan.source_bundle.audience,
             "style_refs": plan.source_bundle.style_refs,
@@ -727,7 +760,7 @@ class SvgWorkerAdapter:
         svg_path = out_dir / "scene.svg"
 
         payload = {
-            'current_source':shared_context.get('_previous_source'),
+            'current_source':shared_context.get('_source_context'),
             "project_id": plan.project_id,
             "project_title": plan.title,
             "visual_references": visual_reference_context(),
@@ -897,7 +930,7 @@ class ManimWorkerAdapter:
         shared_context: dict[str, Any],
     ) -> dict[str, Any]:
         return {
-            'current_source':shared_context.get('_previous_source'),
+            'current_source':shared_context.get('_source_context'),
             "project_id": plan.project_id,
             "project_title": plan.title,
             "visual_references": visual_reference_context(),
