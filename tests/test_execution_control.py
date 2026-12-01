@@ -185,7 +185,11 @@ os._exit(0)
                 if descendant is not None:
                     try:
                         if not exited(descendant):
-                            _winapi.TerminateProcess(descendant, 1)
+                            try:
+                                _winapi.TerminateProcess(descendant, 1)
+                            except PermissionError:
+                                # Windows can reject termination when exit is already underway.
+                                pass
                             _winapi.WaitForSingleObject(descendant, 5000)
                     finally:
                         _winapi.CloseHandle(descendant)
