@@ -464,6 +464,31 @@ def test_html_execution_failure_is_repaired_and_never_bypassed(tmp_path,monkeypa
         assert 'preflight' not in inspected[-1].parts
 
 
+def test_swiss_layout_problem_times_are_included_in_actual_qa_frames(tmp_path,monkeypatch):
+    from production_fixtures import visual_report
+    _install_text_stub(monkeypatch)
+    original = __import__('manimind.worker_adapters',fromlist=['render_html_to_video']).render_html_to_video
+    inspected=[]
+    def render(folder,path,**kwargs):
+        original(folder,path,**kwargs)
+        report=path.with_suffix('.render.json')
+        browser=json.loads(report.read_text(encoding='utf-8'))
+        browser['layout_samples']=[{'time_seconds':.3,'text_overlap_warnings':[{'a_selector':'#a','b_selector':'#b'}]}]
+        report.write_text(json.dumps(browser),encoding='utf-8')
+    def inspect(path,**kwargs):
+        inspected.append((path,kwargs['key_times']))
+        return visual_report(path,**kwargs)
+    monkeypatch.setattr('manimind.worker_adapters.render_html_to_video',render)
+    monkeypatch.setattr('manimind.worker_adapters.inspect_video',inspect)
+    plan=_plan(tmp_path)
+    shared=_shared_context()
+    shared['_swiss_shot']=shared['swiss_shots'][0]
+    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
+        session_id='session-1',shared_context=shared)
+    assert .3 in inspected[-1][1] and result.metadata['visual_quality']['layout_diagnostics']
+    assert Path(result.metadata['visual_quality']['layout_report_path']).is_file()
+
+
 def test_swiss_browser_errors_return_to_worker_with_failure_evidence(tmp_path,monkeypatch):
     import json
     _install_text_stub(monkeypatch)

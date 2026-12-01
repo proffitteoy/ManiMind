@@ -148,6 +148,9 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
     validation_path, submitted_path = folder / 'validation.json', folder / 'submission.json'
     visual_check_path = folder / 'visual-checkpoint.json'
     visual_checkpoint = (scope.get('work') or {}).get('visual_checkpoint', {}).get('enabled', False)
+    image_limit = scope.get('explicit_limits', {}).get('images')
+    require_frames = (visual_checkpoint and (scope.get('work') or {}).get('visual_checkpoint', {}).get('require_frame_reads', False)
+                      and cfg.route_for_role(role_id).supports_images and image_limit != 0)
     _recover_candidate(folder, binding, scope)
     if (initial_source is not None and not candidate.exists()
             and not any((folder/name).exists() for name in ('checkpoints.sqlite3','validation.json','submission.json'))):
@@ -491,19 +494,37 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
     def render_receipt(saved, reused):
         quality = saved['checked']['quality']
         evidence = register_evidence(quality['report_path'], 'quality_report', 'qa.current')
+        layout_evidence = (register_evidence(quality['layout_report_path'], 'browser_layout_report', 'layout.current')
+                           if quality.get('layout_report_path') else None)
         inspected = (json.loads(visual_check_path.read_text(encoding='utf-8'))
                      if visual_check_path.is_file() else {})
         validation_id = digest({key:saved[key] for key in ('source_sha256','bindings','checked')})
+        frames = [{key:sample.get(key) for key in ('path','frame_sha256','time_seconds')}
+                  for sample in quality.get('samples',[])]
+        targets = []
+        available = [frame for frame in frames if frame.get('frame_sha256')]
+        if require_frames and available:
+            problems = [*quality.get('issues',[]), *[row for row in quality.get('layout_diagnostics',[])
+                if row.get('text_overlap_warnings') or row.get('text_visibility_warnings')]]
+            for issue in problems:
+                if issue.get('time_seconds') is not None:
+                    target = min(available,key=lambda frame:abs(frame['time_seconds']-issue['time_seconds']))
+                    if target not in targets:targets.append(target)
+            for target in (available[-1],available[0],available[len(available)//2]):
+                if target not in targets:targets.append(target)
+            targets = targets[:min(3,image_limit if image_limit is not None else 3)]
         return {'status': 'pass', 'source_sha256': saved['source_sha256'],
                 'render_key': saved['checked'].get('render_key', digest(saved['bindings'])),
                 'validation_id': validation_id,
                 'reused': reused, 'render_reused': saved['checked'].get('render_reused', False),
                 'can_submit': not visual_checkpoint or inspected.get('validation_id') == validation_id,
                 'checkpoint_required': 'inspect_candidate' if visual_checkpoint else None,
-                'layout_diagnostics': quality.get('layout_diagnostics', []),
+                'inspection_mode': inspected.get('inspection_mode') if inspected.get('validation_id') == validation_id else None,
+                'layout_diagnostics': quality.get('layout_diagnostics', [])[:20],
+                'layout_diagnostic_count':len(quality.get('layout_diagnostics', [])),
+                'layout_evidence':layout_evidence,
                 'qa_reused': quality.get('reused', False),
-                'frames':[{key:sample.get(key) for key in ('path','frame_sha256','time_seconds')}
-                          for sample in quality.get('samples',[])[:5]],
+                'frames':frames, 'required_frame_reads':targets,
                 'render_outcome': 'validation_cache_hit' if reused else
                     'render_cache_hit' if saved['checked'].get('render_reused') else 'rendered',
                 'quality': {key: quality[key] for key in ('status', 'issues', 'duration_seconds', 'fps') if key in quality},
@@ -561,12 +582,34 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                 evidence = frame_evidence(source_sha256)
                 return {'status': evidence['status'], 'source_sha256': source_sha256,
                         'report_path': evidence['report_path'], 'issues': evidence['issues'],
-                        'frames': evidence['frames'][:5]}
+                        'frames': evidence['frames']}
             return {'status': 'not_rendered', 'source_sha256': source_sha256}
         saved = verified(validation_path)
+        receipt = render_receipt(saved, True)
+        report_sha = _sha(Path(saved['checked']['quality']['report_path']))
+        reads = []
+        for path in (folder/'tools').glob('*.json'):
+            try:
+                previous = json.loads(path.read_text(encoding='utf-8'))
+                if previous.get('status') != 'completed' or previous.get('call',{}).get('name') != 'read_frame':continue
+                verify_frame_receipt(previous['call'],previous['message'])
+                detail = json.loads(previous['message']['content'][0]['text'])
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise RequestBlocked('tool_receipt_binding_changed') from exc
+            if (detail.get('source_sha256') == source_sha256 and detail.get('report_sha256') == report_sha
+                    and detail.get('video_sha256') == saved['checked']['quality']['video_sha256']):
+                if detail not in reads:reads.append(detail)
+        model_request = scope.get('inspection_model_request', {})
+        if require_frames and (not receipt['required_frame_reads'] or model_request.get('image_count',0) < len(receipt['required_frame_reads'])
+                or any(not any(row['path']==str(Path(frame['path']).resolve()) and row['frame_sha256']==frame['frame_sha256'] for row in reads)
+                       for frame in receipt['required_frame_reads'])):
+            return {**receipt,'inspection_status':'pending_frame_reads','can_submit':False,
+                    'next_step':'先 read_frame 读取 required_frame_reads；等下一轮模型收到实际图片后，单独调用 inspect_candidate。'}
         _write_json(visual_check_path, {'source_sha256':source_sha256,
             'validation_id':digest({key:saved[key] for key in ('source_sha256','bindings','checked')}),
             'report_sha256':_sha(Path(saved['checked']['quality']['report_path'])),
+            'inspection_mode':'frame_reads' if reads and model_request.get('image_count',0) else 'technical_evidence_only',
+            'frame_reads':reads, 'model_attempt_id':model_request.get('attempt_id'),
             'writer':'inspect_candidate', 'authority':'technical evidence inspection, not visual approval',
             'lifecycle':'this candidate source and validation; changes invalidate this checkpoint'})
         return render_receipt(saved, True)
@@ -670,6 +713,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                 raise RequestBlocked('tool_parent_message_required')
             key = digest({'parent_id': last_ai.id, 'call': call})
             model_request = last_ai.response_metadata.get('request', {})
+            scope['inspection_model_request'] = model_request
             correlation = {'parent_message_id': last_ai.id, 'model_step_id': last_ai.id,
                 'model_attempt_id': model_request.get('attempt_id'), 'call_id': call['id'],
                 'receipt_key': key, 'tool_execution_id': uuid.uuid4().hex,
@@ -699,6 +743,8 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                     raise CandidateRejected('source_edit_requires_its_own_tool_batch:每次写入改变源码哈希；逐次修改并使用上次工具返回的哈希，或一次 write_source 提交完整修改。')
                 if call['name'] == 'submit_candidate' and last_ai and len(last_ai.tool_calls) != 1:
                     raise CandidateRejected('submit_candidate_requires_its_own_tool_batch')
+                if call['name'] == 'inspect_candidate' and require_frames and len(last_ai.tool_calls) != 1:
+                    raise CandidateRejected('inspect_candidate_requires_its_own_tool_batch')
                 result = handler(request)
             except CandidateRejected as exc:
                 feedback = tool_feedback(exc, call['name'])
@@ -769,7 +815,9 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         '通过 write_source 写入或 patch_source 局部修改，它们会自动执行静态检查并返回当前 SHA；'
         '检查通过后 render_candidate，按回执中的 can_submit 提交。'
         + ('本轮需要画面校对检查点：渲染后执行 inspect_candidate，核对标题、重叠、左右对应、组件含义和数据来源；'
-           '有图像能力时读取实际关键帧。检查记录只确认当前技术证据，不代替用户判断或发起独立AI内容审核。'
+           '回执列出 required_frame_reads 时，先按路径和SHA用 read_frame 读取这些实际图片；'
+           '等下一轮模型收到图片后，单独调用 inspect_candidate，不可与读图或修改放在同一工具批次。'
+           '检查记录只确认当前技术证据，不代替用户判断或发起独立AI内容审核。'
            if visual_checkpoint else '顺利路径只需 write_source → render_candidate → submit_candidate。')
         +
         '检查失败也已保存源码，请使用回执的 SHA 局部修复。必要时用 evidence_id 与返回的 next_cursor 读取诊断，'

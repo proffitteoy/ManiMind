@@ -590,8 +590,12 @@ class HtmlWorkerAdapter:
                     shutil.copyfile(browser_report,frozen_browser)
                     _write_json(receipt, {'render_key':render_key, 'bindings':{str(p):sha(p) for p in (frozen_video,frozen_browser)}})
                 checked.update(render_key=render_key, render_reused=reused)
-                quality = _inspect_video(frozen_video,shared_context,key_times=[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS])
+                problem_times = [row['time_seconds'] for row in browser.get('layout_samples', [])
+                    if row.get('text_overlap_warnings') or row.get('text_visibility_warnings')][:8]
+                quality = _inspect_video(frozen_video,shared_context,key_times=[
+                    *[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS], *problem_times])
                 quality['layout_diagnostics'] = browser.get('layout_samples', [])
+                quality['layout_report_path'] = str(browser_report)
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
                 from .failure import failure_feedback
                 feedback = failure_feedback(exc)

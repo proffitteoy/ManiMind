@@ -226,6 +226,42 @@ def test_real_swiss_worker_render(tmp_path,monkeypatch,multiple):
     assert result.metadata['swiss_production']['shots']
 
 
+@pytest.mark.skipif(os.environ.get('MANIMIND_RUN_RENDER_SMOKE')!='1',reason='explicit real Chrome/FFmpeg layout smoke')
+def test_layout_diagnostics_locate_a_short_overlap_between_old_keyframes(tmp_path):
+    import shutil
+    import subprocess
+    root = Path(__file__).resolve().parents[1]
+    source = tmp_path/'index.html'
+    source.write_text('''<!doctype html><style>
+body{margin:0}#stage,#shot-content{position:relative;width:1920px;height:1080px}
+#heading{position:absolute;top:20px;left:20px;font:40px Arial}
+#chart{position:absolute;top:100px;left:0;width:1920px;height:740px}
+#chart span{position:absolute;top:100px;font:40px Arial;white-space:nowrap}
+#label-a{left:100px}#label-b{left:500px}#off-stage{left:1900px}
+</style><div id="stage"><div id="shot-content"><div id="heading" data-manimind-title>Title</div>
+<div id="chart"><span id="label-a">alpha</span><span id="label-b">beta</span>
+<span id="off-stage">clipped label</span></div></div></div>
+<script>window.__timelines={test:{duration:()=>1.2,seek:t=>{
+document.querySelector('#label-b').style.left=(t>=.3&&t<.5?100:500)+'px';
+}}};</script>''',encoding='utf-8')
+    output = tmp_path/'layout.mp4'
+    result = subprocess.run([shutil.which('node'),str(root/'scripts/html_to_video.js'),str(tmp_path),str(output),
+        '--fps','10','--width','1920','--height','1080'],capture_output=True,text=True,timeout=60)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(output.with_suffix('.render.json').read_text(encoding='utf-8'))
+    samples = [row for row in report['layout_samples'] if .3 <= row['time_seconds'] < .5]
+    assert samples, 'diagnostics must inspect the motion between the former four keyframes'
+    overlap = next(issue for row in samples for issue in row['text_overlap_warnings'])
+    assert {overlap['a_selector'],overlap['b_selector']} == {'#label-a','#label-b'}
+    assert overlap['a_bbox']['left'] == overlap['b_bbox']['left'] == 100
+    assert samples[0]['end_seconds'] == .4 and samples[0]['frames_scanned'] == 2
+    assert report['layout_scope']['scope'] == 'every_exported_frame'
+    assert sum(row['frames_scanned'] for row in report['layout_samples']) == 12
+    assert len(report['layout_samples']) == 3  # clean / overlap / clean intervals
+    clipped = next(row for row in samples[0]['text_visibility_warnings'] if row['selector']=='#off-stage')
+    assert clipped['visible_fraction'] < .5 and clipped['bbox']['left'] == 1900
+
+
 @pytest.mark.skipif(os.environ.get('MANIMIND_RUN_LIVE_SKILL_SMOKE')!='1',reason='explicit official DeepSeek integration smoke')
 def test_live_coordinator_and_worker_use_the_swiss_skill(tmp_path):
     from test_worker_adapters import _plan,_task,_shared_context
