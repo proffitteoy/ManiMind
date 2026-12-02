@@ -666,7 +666,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                     and detail.get('video_sha256') == saved['checked']['quality']['video_sha256']):
                 if detail not in reads:reads.append(detail)
         model_request = scope.get('inspection_model_request', {})
-        if require_frames and (not receipt['required_frame_reads'] or model_request.get('image_count',0) < len(receipt['required_frame_reads'])
+        if require_frames and (not receipt['required_frame_reads'] or model_request.get('image_count',0) < len({frame['frame_sha256'] for frame in receipt['required_frame_reads']})
                 or any(not any(row['path']==str(Path(frame['path']).resolve()) and row['frame_sha256']==frame['frame_sha256'] for row in reads)
                        for frame in receipt['required_frame_reads'])):
             return {**receipt,'inspection_status':'pending_frame_reads','can_submit':False,
