@@ -17,7 +17,7 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
     from ..swiss_production import validate_shot_plan
     from ..visual_preparation import reference
     from ..streaming_audio import require_candidate, ready_candidates
-    from ..contract_store import validate_math_spec
+    from ..contract_store import validate_math_spec, validate_visual_elements
     candidate_context = (plan.production_context or {}).get('stream_candidate')
     if candidate_context:
         require_candidate(plan)
@@ -44,7 +44,9 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
         '所有媒介的单个视觉节拍最长45秒，长Manim镜头必须有多个实测锚点和具体动作。'
         '先定义可计算的数学对象与坐标映射再设计动画。每个新Manim镜头必须提供worker_instructions.math_spec，'
         '明确来源/构造例、参数域/单位、跨镜换元、度量/投影、不变量、带预期值与容差的核验和近似误差。'
-        '不能用随机散点、手排条形码或标示意替代实际计算。',
+        '不能用随机散点、手排条形码或标示意替代实际计算。'
+        '所有新镜头在worker_instructions.visual_elements逐项给出有意义组件的id、源码locator、represents、source、'
+        '当前镜头的narration_quote、可见action与conclusion；Manim组件另用math_object_id引用构造对象。',
         'JSON包含shots数组、storyboard_master、handoff_notes。每镜包含shot_id、text_spans=[{start_char,end_char}]（Unicode半开区间）、'
         'start_sample、end_sample（完整WAV半开采样范围）、renderer=html|manim|svg、title、reason、formula_refs、visual_beats、worker_instructions。'
         '另返回transitions=[]或少量{start_sample,end_sample,next_shot_id,style:"paper_cut",reason}。'
@@ -65,9 +67,10 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
             if any(shot not in value.get('shots',[]) for shot in locked):
                 raise ValueError('verified_stream_shots_must_be_preserved')
             outline=shot_view(plan,value.get('shots'),require_complete=True)
-            for shot in value['shots']:
-                if shot['renderer']=='manim' and shot not in locked:
-                    validate_math_spec(shot)
+            for shot,entry in zip(value['shots'],outline):
+                if shot not in locked:
+                    if shot['renderer']=='manim':validate_math_spec(shot)
+                    validate_visual_elements(entry)
             if 'transitions' in value:
                 from ..post_produce import transition_plan
                 transition_plan(plan,value['transitions'],shots=value['shots'])

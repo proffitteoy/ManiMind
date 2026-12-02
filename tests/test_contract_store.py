@@ -34,8 +34,9 @@ def test_normalize_script_outline_preserves_structured_math_spec(tmp_path):
     plan=_plan(tmp_path)
     spec={'version':1,'objects':[{'id':'curve'}]}
     result=normalize_storyboard_outline(plan,[{'segment_id':'seg-1','narration':'original',
-        'worker_instructions':{'manim':'compute','math_spec':spec}}])
+        'worker_instructions':{'manim':'compute','math_spec':spec,'visual_elements':[{'id':'point'}]}}])
     assert result[0]['worker_instructions']['math_spec']==spec
+    assert result[0]['worker_instructions']['visual_elements']==[{'id':'point'}]
 
 
 @pytest.mark.parametrize('fault', ['missing','empty_objects','bad_ref','duplicate','non_finite','bad_tolerance','exact_error'])
@@ -61,3 +62,28 @@ def test_math_spec_accepts_precise_construction_and_reports_no_mathematical_cert
     before=deepcopy(shot)
     assert validate_math_spec(shot) is None
     assert shot==before
+
+
+@pytest.mark.parametrize('fault',['missing','empty','blank_meaning','foreign_quote','duplicate','unknown_object'])
+def test_visual_elements_reject_untraceable_components(fault):
+    from manimind.contract_store import validate_visual_elements
+    from production_fixtures import math_spec, visual_elements
+    elements=visual_elements('approved words')
+    if fault=='missing':elements=None
+    elif fault=='empty':elements=[]
+    elif fault=='blank_meaning':elements[0]['represents']=' '
+    elif fault=='foreign_quote':elements[0]['narration_quote']='another shot'
+    elif fault=='duplicate':elements.append(dict(elements[0]))
+    elif fault=='unknown_object':elements[0]['math_object_id']='not-in-the-construction'
+    with pytest.raises(ValueError,match='shot_visual_elements_invalid:component-shot:'):
+        validate_visual_elements({'shot_id':'component-shot','renderer':'manim','narration':'approved words',
+            'worker_instructions':{'math_spec':math_spec(),'visual_elements':elements}})
+
+
+def test_visual_elements_preserve_the_traceable_plan():
+    from manimind.contract_store import validate_visual_elements
+    from production_fixtures import visual_elements
+    shot={'shot_id':'component-shot','renderer':'html','narration':'approved words',
+          'worker_instructions':{'visual_elements':visual_elements('approved words')}}
+    before=deepcopy(shot)
+    assert validate_visual_elements(shot) is None and shot==before

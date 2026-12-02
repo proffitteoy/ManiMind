@@ -442,6 +442,29 @@ def validate_math_spec(shot: dict) -> None:
         raise ValueError('shot_math_spec_invalid:'+str(shot.get('shot_id','unknown'))+':'+error)
 
 
+def validate_visual_elements(shot: dict) -> None:
+    """Require traceable component intent; content meaning still belongs to the worker and user."""
+    fields=('id','locator','represents','source','narration_quote','action','conclusion')
+    elements=shot.get('worker_instructions',{}).get('visual_elements')
+    error=_validate_schema(elements,{'type':'array','minItems':1,'items':{
+        'type':'object','required':list(fields),'properties':{
+            name:{'type':'string','minLength':1} for name in (*fields,'math_object_id')}}},'visual_elements')
+    if not error:
+        ids=[row['id'] for row in elements]
+        if len(ids)!=len(set(ids)):
+            error='duplicate_element_id'
+        else:
+            objects=({row['id'] for row in shot.get('worker_instructions',{}).get('math_spec',{}).get('objects',[])}
+                     if shot.get('renderer')=='manim' else set())
+            for row in elements:
+                if row['narration_quote'] not in shot.get('narration',''):
+                    error='quote_outside_shot:'+row['id'];break
+                if shot.get('renderer')=='manim' and row.get('math_object_id') not in objects:
+                    error='unknown_math_object:'+row['id'];break
+    if error:
+        raise ValueError('shot_visual_elements_invalid:'+str(shot.get('shot_id','unknown'))+':'+error)
+
+
 def normalize_storyboard_outline(
     plan: ProjectPlan,
     candidate_outline: Any,
@@ -498,7 +521,7 @@ def normalize_storyboard_outline(
                 "visual_beats": item.get("visual_beats") if isinstance(item.get("visual_beats"), list) else [],
                 "scene_beats": coerce_str_list(item.get("scene_beats"), limit=10),
                 "worker_instructions": {
-                    **({'math_spec': worker_instructions['math_spec']} if 'math_spec' in worker_instructions else {}),
+                    **{name:worker_instructions[name] for name in ('math_spec','visual_elements') if name in worker_instructions},
                     "html": str(worker_instructions.get("html") or "").strip(),
                     "manim": str(worker_instructions.get("manim") or "").strip(),
                     "svg": str(worker_instructions.get("svg") or "").strip(),

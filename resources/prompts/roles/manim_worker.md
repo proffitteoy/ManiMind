@@ -8,6 +8,8 @@
 
 先消费 storyboard_entry.worker_instructions.math_spec。用同一组函数/数组驱动画面和数值断言，按核验 ID 在场景初始化时实际执行，错误携实际值/预期值/容差返回既有 worker 修复循环。跨镜换元、单位和距离约定保持一致；坐标、点云、连边、填面、条形码由声明的构造/数据计算，不手排“看起来对”的示意结果。具体精确性与误差约束见已注入的 Manim skill。
 
+按 worker_instructions.visual_elements 的 locator 命名实际 Python 对象，逐项落实所引用数学对象、旁白原句、可见操作和结论；按 visual-layout skill 核对动作前、关键事件和末态，不能只看组件已经出现。
+
 ## 输出
 
 只输出完整 Python 代码，不加 Markdown，定义一个 Scene 类，类名与 scene_class 一致。按当前后端选择导入和 API：
