@@ -8,7 +8,7 @@ import pytest
 
 from manimind import production_assets, swiss_production
 from manimind.models import PipelineStage
-from manimind.prompt_system import (PromptRecipe, build_prompt_bundle, html_worker_recipe,
+from manimind.prompt_system import (PromptRecipe, approved_visual_recipe, build_prompt_bundle, html_worker_recipe,
     manim_generate_recipe, manim_repair_recipe, swiss_shot_plan_recipe, visual_reference_context)
 from test_context_assembly import _demo_plan
 
@@ -33,6 +33,9 @@ def test_storyboard_sees_component_guide_without_loading_full_python(tmp_path):
 
 
 @pytest.mark.parametrize('role,stage,recipe',[
+    ('coordinator',PipelineStage.PLAN,PromptRecipe(name='audio-visual-plan',focus='分镜',
+        deliverable='镜头表',task_brief='按已确认稿选择媒介',response_contract='JSON')),
+    ('coordinator',PipelineStage.PLAN,approved_visual_recipe()),
     ('coordinator',PipelineStage.PLAN,swiss_shot_plan_recipe()),
     ('html_worker',PipelineStage.DISPATCH,html_worker_recipe()),
 ])
@@ -40,11 +43,12 @@ def test_html_planning_and_worker_receive_styles_and_upward_motion(tmp_path,role
     references=visual_reference_context()
     bundle=build_prompt_bundle(plan=_demo_plan(tmp_path),session_id='components',role_id=role,
         stage=stage,recipe=recipe,payload={'visual_references':references})
+    skill=(Path(__file__).resolve().parents[1]/'resources/skills/html-animation/SKILL.md').read_text(encoding='utf-8')
     assert '.lib-dossier-paper{' in bundle.user_prompt
-    assert '先向上抽出，再移旁展开' in bundle.user_prompt
-    if role=='html_worker':
-        assert '先向上抽出，再移旁展开' in bundle.system_prompt
-    section=references['skill'].split('### 档案袋：先向上抽出，再移旁展开',1)[1]
+    assert 'skill' not in references
+    assert '先向上抽出，再移旁展开' not in bundle.user_prompt
+    assert bundle.system_prompt.count(skill)==1
+    section=bundle.system_prompt.split('### 档案袋：先向上抽出，再移旁展开',1)[1]
     slots=json.loads(re.search(r'```json\n(.*?)\n```',section,re.S)[1])
     page=swiss_production.compose_shot(slots,{'title':'档案袋','composition':'diagram',
         'start_seconds':0,'end_seconds':6,'source':'教学示例','narration_quote':'先从上方抽取'})
