@@ -1074,9 +1074,10 @@ def _recover_candidate(folder, binding, scope):
                 try:
                     parent = binding['parent_source']
                     parent_path = Path(parent['source_artifact']).resolve()
+                    if not parent_path.is_relative_to(sessions):
+                        raise ValueError('legacy_parent_source_outside_sessions')
                     raw = parent_path.read_bytes()
-                    if (not parent_path.is_relative_to(sessions)
-                            or hashlib.sha256(raw).hexdigest() != parent['parent_source_sha256']
+                    if (hashlib.sha256(raw).hexdigest() != parent['parent_source_sha256']
                             or hashlib.sha256(raw.decode('utf-8-sig').encode('utf-8')).hexdigest() != old['initial_source_sha256']):
                         raise ValueError('legacy_initial_source_changed')
                 except (OSError, ValueError, KeyError, TypeError) as exc:
