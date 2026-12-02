@@ -27,5 +27,48 @@
       "source": "https://github.com/google/fonts/tree/main/ofl/longcang",
       "license": "OFL-1.1"
     }
-  ]
+  ],
+  "additional_components": {
+    "path": "references/components.css",
+    "sha256": "c99ef87428749acb9e04258c1251588b2f98b58f024fa8729c425a48953d07f5",
+    "upstream_files": [
+      {
+        "path": "skills/video-shot-demos/assets/examples/doubao-paper-detective/shot-1-1_读两遍的习惯.html",
+        "selection": "book/page/spine/rings; note/tape",
+        "upstream_sha256": "c66fa0f229f3eef3459f1e3f1f7d704033b8239e7d002682d0a80d960d03bcc2"
+      },
+      {
+        "path": "skills/video-shot-demos/assets/examples/doubao-paper-detective/shot-5-1_三篇一条线与双结论.html",
+        "selection": "route line and station/label; chain/cnode/cdot/clink",
+        "upstream_sha256": "8bd3a9e56bd357ac0510d280ceb930b50bb8686164d2cbcec0ee98c2ab5f5d8a"
+      },
+      {
+        "path": "skills/video-shot-demos/assets/examples/doubao-paper-detective/shot-4-6_沉淀成工具.html",
+        "selection": "stamp/bx/zh/en; gears/g1/g2/g3 SVG",
+        "upstream_sha256": "6b7ba862e16f9549ca4f89fb92bf5671dd1a3452029e80cb116b8aa7d8d08ba3"
+      },
+      {
+        "path": "skills/video-shot-demos/assets/examples/doubao-paper-detective/shot-0-1_导师的论文砸下来.html",
+        "selection": "folder/paper/tab/body",
+        "upstream_sha256": "27aad4c0b98ca1bc498b976279375ab2803de5ad0f25c660eb0f30bb9936343d"
+      },
+      {
+        "path": "skills/video-shot-demos/assets/examples/doubao-paper-detective/shot-0-4_标题卡论文侦探.html",
+        "selection": "bag/back/front/flap and extracted paper",
+        "upstream_sha256": "2d91758b375c677cc115fd2b5fb7e532ef3b7018ed5158b1713c688a4b3e3ea1"
+      },
+      {
+        "path": "skills/video-shot-demos/assets/examples/doubao-paper-detective/shot-5-2_指定句与三连.html",
+        "selection": "pcardWrap/pcard/face/back/postage",
+        "upstream_sha256": "d2df479e88439b8ac72b03c5b015e02f03fd35b7fadfc3cba5b38d3d367960c5"
+      },
+      {
+        "path": "skills/video-shot-demos/assets/examples/doubao-paper-detective/shot-1-1b_横向对比.html",
+        "selection": "scale/beam/pan/chain/dish/load",
+        "upstream_sha256": "454cf711aac360e7a35cd676a20cf83b084bb98963ff943cc61a71f4273409d1"
+      }
+    ],
+    "license": "MIT; original notice retained in LICENSE",
+    "adaptation": "Select 10 physical object families only. Scope/rename selectors, fit content above captions, reuse local fonts and paper/ink/gold/category palette. No original actors, data, backgrounds, players or automatic CSS motion. Folder/dossier extraction, postcard flip, balance beam/pans, gears and progress are driven by the existing cue/tws clock."
+  }
 }
