@@ -917,6 +917,119 @@ def export_review_video(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     return result
 
 
+def _file_sha256(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream,'sha256').hexdigest()
+
+
+def _archive_delivery(plan, session_id, *, manifest_path, final_video, subtitle_file, audio_path):
+    """Publish an immutable finished-product snapshot; partial copies remain resumable."""
+    from .artifact_store import write_json
+    from .bootstrap import sanitize_identifier
+    from .execution_control import digest
+    output=Path(plan.runtime_layout.output_dir).resolve()
+    project=Path(plan.runtime_layout.project_context_dir).resolve()
+    root=(output.parent/'archives'/sanitize_identifier(plan.project_id)).resolve()
+    if not root.is_relative_to(output.parent):
+        raise RuntimeError('delivery_archive_path_outside_outputs')
+    sources={}
+    for name,value in {'delivery/final.mp4':final_video,'delivery/captions.srt':subtitle_file,
+                       'delivery/narration.wav':audio_path,'delivery/asset-manifest.json':manifest_path}.items():
+        if not value or not Path(value).is_file():
+            raise RuntimeError('delivery_archive_missing:'+name)
+        sources[name]=Path(value).resolve()
+    for kind in ('narration.script','storyboard.master','review.report'):
+        path=output_path_for_key(plan,session_id,f'{plan.project_id}.{kind}')
+        if not path.is_file():raise RuntimeError('delivery_archive_missing:'+kind)
+    for path in sorted((project/'artifacts').glob('*.json')):
+        sources['project/artifacts/'+path.name]=path
+    for name in ('timing_manifest.json','audio-timeline.json','spoken-narration.json',
+                 'narration-prosody.json','humanizer-evidence.json'):
+        path=project/name
+        if path.is_file():sources['project/'+name]=path
+    timing=json.loads((project/'timing_manifest.json').read_text(encoding='utf-8')) if (project/'timing_manifest.json').is_file() else {}
+    audio_report=timing.get('audio_quality',{}).get('complete_take_review',{}).get('report_path')
+    if audio_report:sources['project/audio-analysis.json']=Path(audio_report).resolve()
+    manifest=json.loads(Path(manifest_path).read_text(encoding='utf-8'))
+    suffixes={'.py','.html','.svg','.json','.png','.mp4','.mov','.wav','.srt','.css','.js','.ttf','.woff','.woff2'}
+    for record in manifest.get('approved_records',[]):
+        for name in record.get('artifact_files',[]):
+            path=Path(name).resolve()
+            if path.suffix.lower() not in suffixes:continue
+            if not path.is_relative_to(output):
+                raise RuntimeError('delivery_archive_asset_outside_outputs:'+str(path))
+            sources['shots/'+path.relative_to(output).as_posix()]=path
+    caption=output/'subtitles/caption-track.json'
+    if caption.is_file():
+        sources['captions/caption-track.json']=caption
+        for name in json.loads(caption.read_text(encoding='utf-8')).get('files',{}):
+            path=Path(name).resolve()
+            if path.suffix.lower() not in suffixes:continue
+            if not path.is_relative_to(output):raise RuntimeError('delivery_archive_caption_outside_outputs')
+            sources['captions/'+path.relative_to(output).as_posix()]=path
+    for index,name in enumerate(plan.source_bundle.source_paths()):
+        path=Path(name).resolve()
+        if path.suffix.lower() in {'.pdf','.md','.txt','.tex','.json','.csv','.tsv'}:
+            sources[f'sources/{index:03d}-'+path.name]=path
+    repo=Path(__file__).resolve().parents[2]
+    implementation=[*sorted((repo/'src/manimind').rglob('*.py')),*sorted((repo/'src/manimind/contracts').glob('*.json')),
+                    *sorted((repo/'resources/skills').rglob('*')),*sorted((repo/'resources/prompts').rglob('*.md')),
+                    *sorted((repo/'scripts').glob('*.py')),*sorted((repo/'scripts').glob('*.js')),*sorted((repo/'scripts').glob('*.ps1')),
+                    repo/'pyproject.toml',repo/'configs/visual-style.json']
+    code={path.relative_to(repo).as_posix():_file_sha256(path) for path in implementation if path.is_file()}
+    try:
+        revision=subprocess.run(['git','-C',str(repo),'rev-parse','HEAD'],capture_output=True,text=True,timeout=5,check=True).stdout.strip()
+    except (OSError,subprocess.SubprocessError):
+        revision=None  # Actual file hashes remain authoritative for an installed/dirty checkout.
+    context=plan.production_context or {}
+    generated={'project/decisions.json':{'approvals':context.get('approvals',[]),'versions':context.get('versions',{})},
+        'project/configuration.json':{'project_id':plan.project_id,'title':plan.title,
+            'math_language':plan.speech_policy.get('math_language'),
+            'scope':'allowlisted project settings; no environment or provider credentials'},
+        'implementation.json':{'git_revision':revision,'files':code,'source_tree_sha256':digest(code),
+            'scope':'actual production implementation fingerprints; git revision alone may not describe dirty files'}}
+    data={name:json.dumps(value,ensure_ascii=False,indent=2).encode('utf-8') for name,value in generated.items()}
+    inventory=[]
+    for name,path in sorted(sources.items()):
+        if not path.is_file():raise RuntimeError('delivery_archive_missing:'+str(path))
+        inventory.append({'path':name,'sha256':_file_sha256(path),'bytes':path.stat().st_size})
+    inventory.extend({'path':name,'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw)} for name,raw in sorted(data.items()))
+    scope='finished product and production evidence; not a portable execution checkpoint'
+    identity=digest({'project_id':plan.project_id,'files':inventory,'scope':scope})
+    record={'version':1,'archive_id':identity,'project_id':plan.project_id,'scope':scope,'files':inventory}
+    target=root/identity
+    pending=root/('.'+identity+'.pending')
+    if target.exists():
+        try:
+            intact=(json.loads((target/'manifest.json').read_text(encoding='utf-8'))==record
+                and all((target/row['path']).resolve().is_relative_to(target.resolve())
+                        and (target/row['path']).is_file() and _file_sha256(target/row['path'])==row['sha256']
+                        and (target/row['path']).stat().st_size==row['bytes'] for row in inventory))
+        except (OSError,ValueError):
+            intact=False
+        if not intact:
+            raise RuntimeError('delivery_archive_changed:'+str(target))
+    else:
+        pending.mkdir(parents=True,exist_ok=True)
+        for row in inventory:
+            destination=pending/row['path']
+            if not destination.resolve().is_relative_to(pending.resolve()):
+                raise RuntimeError('delivery_archive_path_outside_staging')
+            destination.parent.mkdir(parents=True,exist_ok=True)
+            if not destination.is_file() or _file_sha256(destination)!=row['sha256']:
+                if row['path'] in sources:shutil.copyfile(sources[row['path']],destination)
+                else:destination.write_bytes(data[row['path']])
+            if (_file_sha256(destination)!=row['sha256'] or destination.stat().st_size!=row['bytes'] or
+                    row['path'] in sources and _file_sha256(sources[row['path']])!=row['sha256']):
+                raise RuntimeError('delivery_archive_source_changed:'+row['path'])
+        write_json(pending/'manifest.json',record)
+        os.rename(pending,target)
+    reference={'archive_id':identity,'path':str(target),'manifest':str(target/'manifest.json'),
+               'manifest_sha256':_file_sha256(target/'manifest.json')}
+    write_json(output/'artifacts'/(plan.project_id+'.delivery.archive.json'),reference)
+    return reference
+
+
 def _finalize_delivery(
     plan: ProjectPlan,
     session_id: str,
@@ -1067,14 +1180,21 @@ def _finalize_delivery(
             )
 
     _log_finalize(session_id, "video", "building final video")
-    final_video, final_video_error = _build_final_video(
-        plan=plan,
-        session_id=session_id,
-        output_dir=Path(plan.runtime_layout.output_dir),
-        approved_records=approved_records,
-        tts_output=tts_output,
-    )
-    if final_video and not final_video_error and managed:
+    prior_path=output_path_for_key(plan,session_id,f'{plan.project_id}.asset.manifest')
+    try:
+        prior=json.loads(prior_path.read_text(encoding='utf-8')) if prior_path.is_file() else {}
+    except (OSError,ValueError):
+        prior={}
+    reusable=(prior.get('delivery_input_bindings')==report['input_bindings'] and isinstance(prior.get('delivery_bindings'),dict)
+              and all(prior.get(key) and prior[key] in prior['delivery_bindings'] for key in ('final_video','subtitle_file','tts_output'))
+              and all(Path(name).is_file() and _file_sha256(name)==sha for name,sha in prior['delivery_bindings'].items()))
+    if reusable:
+        final_video,final_video_error=prior['final_video'],None
+    else:
+        final_video, final_video_error = _build_final_video(
+            plan=plan, session_id=session_id, output_dir=Path(plan.runtime_layout.output_dir),
+            approved_records=approved_records, tts_output=tts_output)
+    if final_video and not final_video_error and managed and not reusable:
         from .caption_track import current_caption_track, overlay_captions
         final_video = overlay_captions(final_video,current_caption_track(plan,required=True),
                                       Path(plan.runtime_layout.output_dir)/'final-with-captions.mp4')
@@ -1128,6 +1248,10 @@ def _finalize_delivery(
             "final_video": final_video,
             "final_video_error": final_video_error,
             "video_tracks": video_tracks,
+            "delivery_input_bindings":report['input_bindings'],
+            "archive_reference_file":str(Path(plan.runtime_layout.output_dir)/'artifacts'/(plan.project_id+'.delivery.archive.json')),
+            "delivery_bindings":{str(path):_file_sha256(path) for path in (final_video,subtitle_path,tts_output)
+                                 if path and Path(path).is_file()},
             "summary": {
                 "approved_count": len(approved_records),
                 "has_audio": tts_output is not None,
@@ -1166,6 +1290,12 @@ def _finalize_delivery(
         raise RuntimeError(f"package_start_failed:{package_start.reason}")
     _log_finalize(session_id, "package", "package.delivery in_progress")
 
+    archive=_archive_delivery(plan,session_id,manifest_path=manifest_path,final_video=final_video,
+                              subtitle_file=subtitle_path,audio_path=tts_output)
+    _log_finalize(session_id,'archive','archive='+archive['path'])
+    if report['input_bindings'] != review_input_bindings(plan,review_session):
+        raise RuntimeError('review_inputs_changed_during_archive')
+
     package_complete = update_execution_task_status(
         plan=plan,
         task_id="package.delivery",
@@ -1182,6 +1312,7 @@ def _finalize_delivery(
     return {
         "project_id": plan.project_id,
         "asset_manifest": str(manifest_path),
+        "archive":archive,
         "tts_output": tts_output,
         "tts_error": tts_error,
         "subtitle_file": subtitle_path,

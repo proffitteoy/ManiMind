@@ -888,6 +888,8 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
             elif current['status'] == 'complete':
                 if any(t['id']=='package.delivery' and t['status']=='completed' for t in current.get('task_results',[])):
                     delivered=True
+                    archive=(current.get('delivery') or {}).get('archive',{}).get('path')
+                    if archive and shown!='delivered':print('成品归档：'+archive)
                     if current.get('pending_requests') or current.get('unsettled_requests'):
                         if shown!='delivered':
                             print('全部完成。成果目录：'+plan.runtime_layout.output_dir)

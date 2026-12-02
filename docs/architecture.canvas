@@ -207,7 +207,7 @@
       "y": 20,
       "width": 360,
       "height": 340,
-      "text": "# Outputs\n\noutputs/<project_id>/\n\n- approved artifacts / CE-GL media\n- remote audio + immutable receipts\n- measured segment subtitle timing\n- asset manifest (success required)\n交付视频使用producer既有visual_quality.video_sha256\nmtime不参与身份；旧唯一MP4兼容，歧义明确阻断\n\n正式封存：outputs/archives/<project_id>/<date>/\n用户归档操作写入；SHA256 绑定，只读查看/追溯\n不写 Graph/批准；原项目与会话路径继续保留",
+      "text": "# Outputs\n\noutputs/<project_id>/\n\n- approved artifacts / CE-GL media\n- remote audio + immutable receipts\n- measured segment subtitle timing\n- asset manifest (success required)\n交付视频使用producer既有visual_quality.video_sha256\nmtime不参与身份；旧唯一MP4兼容，歧义明确阻断\n\n正式封存：outputs/archives/<project_id>/<date>/\n用户归档操作写入；SHA256 绑定，只读查看/追溯\n不写 Graph/批准；原项目与会话路径继续保留\n正式package完成前：成品/源码/批准/研究/实现SHA → .pending校验 → outputs/archives/<project>/<内容ID>原子发布；旧归档不可覆盖\nasset.manifest输入/成品SHA供交付失败续跑复用合成；delivery.archive返回位置，指针不授予批准；非可搬移检查点",
       "color": "4"
     },
     {
