@@ -1199,13 +1199,26 @@ class ControlledChatModel(BaseChatModel):
                 additional = {key:message[key] for key in ('reasoning_content','tool_calls') if key in message}
             if not text and not calls and not invalid:
                 raise LLMRequestError('empty_output_text')
+            if calls and invalid:
+                raise LLMRequestError('invalid_tool_call_arguments')
             ai = AIMessage(content=text,tool_calls=calls,invalid_tool_calls=invalid,
                            additional_kwargs=additional,response_metadata=meta)
-        except (KeyError,IndexError,TypeError) as exc:
-            raise LLMRequestError('invalid_response_shape',metadata=metadata) from exc
-        except LLMRequestError as exc:
-            exc.metadata = metadata
-            raise
+        except (KeyError,IndexError,TypeError,AttributeError,ValueError,LLMRequestError) as exc:
+            from .execution_control import redact_log, reject_cached_response
+            failure = exc if isinstance(exc,LLMRequestError) else LLMRequestError('invalid_response_shape')
+            failure.metadata = metadata
+            reject_cached_response(metadata)
+            if not scope.get('agent_work_dir'):
+                if failure is exc:
+                    raise
+                raise failure from exc
+            # No tool batch has been published or executed. Keep the malformed
+            # reply as data so the existing durable worker loop can correct it.
+            feedback = {'error_type':type(failure).__name__, 'message':str(failure),
+                        'provider_response':{key:value for key,value in response.items() if not key.startswith('_')}}
+            ai = AIMessage(content='模型协议未通过；以下是待修复数据，没有执行其中的工具：\n'
+                           +redact_log(json.dumps(feedback,ensure_ascii=False)),
+                           response_metadata={**meta,'protocol_error':str(failure)})
         if usage.get('valid') and type(usage.get('input_tokens')) is int and type(usage.get('output_tokens')) is int:
             ai.usage_metadata = {'input_tokens':usage['input_tokens'],'output_tokens':usage['output_tokens'],
                                  'total_tokens':usage.get('total_tokens') or usage['input_tokens']+usage['output_tokens']}
