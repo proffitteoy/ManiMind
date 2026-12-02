@@ -263,6 +263,7 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
     import subprocess
     import threading
     from collections import deque
+    from .performance import render_event
     if stop_path is None and current_task() is not None:
         stop_path = current_task()['root']/'stop-requested'
     if stop_path is not None and Path(stop_path).exists():
@@ -291,6 +292,9 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             if not job_api.AssignProcessToJobObject(job, int(child._handle)):
                 raise ctypes.WinError(ctypes.get_last_error())
             psutil.Process(child.pid).resume()
+        process_started = time.monotonic()
+        process_started_at = now()
+        render_event('process_started', process_pid=child.pid)
     except BaseException:
         if job is not None:job_api.CloseHandle(job)
         if child is not None:
@@ -405,9 +409,15 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
                     print(f'[manimind][{progress_label or "外部任务"}] 仍在处理，已用时 {clock}',flush=True)
                 last=time.monotonic()
         result = subprocess.CompletedProcess(command,child.wait(),''.join(lines),'')
-        result.metrics = {'elapsed_seconds':time.monotonic()-started, 'peak_memory_bytes':peak_memory}
+        process_finished_at = now()
+        process_seconds = time.monotonic()-process_started
+        render_event('process_finished', process_pid=child.pid, returncode=result.returncode,
+                     process_seconds=process_seconds)
+        result.metrics = {'elapsed_seconds':time.monotonic()-started, 'peak_memory_bytes':peak_memory,
+                          'process_started_at':process_started_at, 'process_finished_at':process_finished_at,
+                          'process_seconds':process_seconds}
         return result
-    except BaseException:
+    except BaseException as exc:
         if stop_path:
             Path(stop_path).write_text('stop',encoding='utf-8')
         terminate_tree()
@@ -415,6 +425,8 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             child.wait(timeout=5)
         except subprocess.TimeoutExpired:
             child.kill(); child.wait()
+        render_event('process_finished', process_pid=child.pid, returncode=child.returncode,
+                     process_seconds=time.monotonic()-process_started, error_type=type(exc).__name__)
         raise
     finally:
         output_closed.set()
@@ -965,6 +977,10 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                         'payload': json.loads(redact_log(encoded))})
         attempt_info = {'request_hash': request_hash, 'route': route, 'endpoint': redact_log(endpoint),
                         'model': model, 'price': price,
+                        'price_provenance': {key: (price or {}).get(key) for key in
+                            ('provider', 'source', 'version', 'effective_at', 'currency', 'image_metering')},
+                        'input_bytes': text_bytes, 'context_bytes': size['components'],
+                        'wire_bytes': size['wire_bytes'], 'image_count': image_count,
                         'wire_api': 'chat_completions' if 'messages' in payload else
                                     'responses' if 'input' in payload else None}
         if prepared_request is not None:
@@ -1020,6 +1036,8 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                 'sends': count + 1, 'new_sends': 1, 'usage': usage,
                 'send_finished_at': now(), 'elapsed_seconds': time.perf_counter() - send_started,
                 'cost': cost, 'currency': (price or {}).get('currency'),
+                'calculated_cost': cost, 'cost_basis': 'usage_and_price' if cost is not None else 'unknown',
+                'cost_unknown_reason': 'price_missing' if price is None else 'usage_missing_or_incomplete' if cost is None else None,
                 'request_id': response.get('_request_id') or response.get('id'),
                 'model': response.get('model') or model, 'input_bytes': text_bytes,
                 'context_bytes': size['components'], 'wire_bytes': size['wire_bytes'],
@@ -1133,9 +1151,16 @@ def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
         rows = db.execute('SELECT * FROM attempts').fetchall()
     finally:
         db.close()
-    known, reserved, tokens = {}, {}, {}
+    known, reserved, tokens, calculated, settled = {}, {}, {}, {}, {}
     for row in rows:
+        meta = json.loads(row['metadata'] or '{}')
         currency = row['currency'] or 'unpriced'
+        if meta.get('calculated_cost') is not None:
+            calculated_currency = (meta.get('price') or {}).get('currency') or currency
+            calculated[calculated_currency] = calculated.get(calculated_currency, 0) + meta['calculated_cost']
+        if meta.get('cost_reconciliation') or meta.get('reconciliation'):
+            if row['cost'] is not None and meta.get('cost_basis') == 'provider_settlement':
+                settled[currency] = settled.get(currency, 0) + row['cost']
         if row['cost'] is not None:
             known[currency] = known.get(currency, 0) + row['cost']
         elif row['reservation'] is not None:
@@ -1147,6 +1172,8 @@ def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
             if key not in {'raw','valid'} and isinstance(value,int) and not isinstance(value,bool):
                 tokens[key] = tokens.get(key, 0) + value
     return {**legacy,'sends': len(rows), 'known_cost': known, 'reserved_unknown': reserved,
+            'calculated_cost': calculated, 'provider_settled_cost': settled,
+            'pending_settlement_attempts': sum(json.loads(r['metadata'] or '{}').get('cost_basis') != 'provider_settlement' for r in rows),
             'unknown_cost_attempts': sum(r['cost'] is None for r in rows), 'token_usage': tokens,
             'unresolved_sends': sum(r['status'] in {'sent', 'unknown'} for r in rows)}
 
@@ -1311,6 +1338,7 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
             result_status = row['status'] if resolution == 'settle_cost' else resolution
         if settlement is not None:
             cost, currency = settlement['cost'], settlement['currency']
+            meta['cost_basis'] = 'provider_settlement'
         from .bootstrap import sanitize_identifier
         from .runtime_store import _write_json
         record = {**decision, 'decision_id': decision_id, 'original_status': row['status'],
