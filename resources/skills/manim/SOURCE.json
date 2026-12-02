@@ -31,18 +31,33 @@
   "components": [
     {
       "path": "components.py",
-      "sha256": "764172f04bbb8d03e6688f6215221a962cf4fe089b8c4e61f7ed14181ab0c3d7",
+      "sha256": "0d9d762023ef5ae6514d4f8e43205911313d57411cb3a3c980a2fe11bcfca29d",
       "backend": "Manim CE native objects",
       "adapted_from_MF_Tools": [
         "process_double_entry glyph mapping",
         "explicit introducer/remover mappings",
-        "end-state cleanup"
+        "end-state cleanup",
+        "DN: tracker_number with native Text digits",
+        "VT_Slider: rail/marker motif, changed to tracker-driven display"
       ],
       "project_authored": [
         "indexed_array",
         "swap_array_values",
         "directed_graph",
-        "highlight_path"
+        "highlight_path",
+        "variable_box",
+        "set_variable_value",
+        "stack",
+        "push_stack",
+        "pop_stack",
+        "graph_weights",
+        "tracker_slider",
+        "point_cloud",
+        "reveal_cloud",
+        "connect_cloud",
+        "fill_cloud_triangles",
+        "cloud_neighborhoods",
+        "grow_cloud_complex"
       ],
       "removed": [
         "backend auto-detection",
@@ -50,7 +65,25 @@
         "SVG normalization",
         "installer",
         "renderer and production state integration"
-      ]
+      ],
+      "selection_2026_12_01": {
+        "manim_dsa": [
+          "m_variable/m_variable.py:MVariable",
+          "m_collection/m_collection.py:MElement.set_value",
+          "m_collection/m_stack.py:MStack.append/pop",
+          "m_graph/m_graph.py:MGraph.add_edge/weighted"
+        ],
+        "MF_Tools": [
+          "misc.py:DN",
+          "VT_sliders.py:VT_Slider"
+        ],
+        "adaptation": "Keep the original component types and operations using native CE objects; retain paper/ink/gold palette; no full plugin, updater monkey-patches, backend auto-detection or rendering integration."
+      },
+      "point_cloud_extension": {
+        "authorship": "Original ManiMind native CE scene fragments, root MIT license.",
+        "definition": "Caller-supplied distinct finite coordinates; undirected distance <= epsilon edges; noncollinear existing 3-cliques form faces; optional planar circles radius epsilon/2. Rips 2-skeleton only, no Cech/PH computation.",
+        "state": "Only current cloud VDict and Scene; no project/session persistence. Rebuild derived geometry after moving an individual point."
+      }
     }
   ]
 }

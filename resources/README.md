@@ -2,6 +2,10 @@
 
 2026-12-01：新增原创 [visual-layout](skills/visual-layout/SKILL.md)，由 audio-visual-plan、swiss-shot-plan、HTML/SVG worker、Manim generate/repair 实际装配。规定统一标题、同参数联动、尺度生长、真实数据和按语义选择实测停顿转场；渲染后读取当前候选技术证据，不替用户批准画面。HTML 标题统一在编排装配层实现，未修改第三方母版、字体或 bridge。
 
+继续扩充：Manim当前19个组件函数，其中6个用于点云生成、逐点出现、显式/距离连边、三团填面、邻域与连续生长；HTML同库扩展物件当前10类，新增文件夹、档案袋、翻面明信片、天平、齿轮与进度链。操作与依赖见原指南，预览在 `outputs/component-library-expanded/`；不增加运行入口或外部依赖。
+
+2026-12-01 对照原素材库补同类对象：Manim的原 `components.py` 增加变量框/改值、栈/入栈/出栈、图边权和tracker数字/滑块，参见[指南](skills/manim/references/components.md)；HTML新增[物件样式](skills/html-animation/references/components.css)，选取原AI_Animation的笔记本、便签、路线站点和步骤印章，仍在同一卡片墙母版中使用。各SOURCE.json记录原文件与适配，不新增主题、引擎或模型请求。
+
 2026-11-28 后续：视频写作由[原始案例与研究依据](skills/mathematician-humanizer/references/video-explanation-research.md)支持，规划/写稿/编辑/返修/正文审核实际读取全文；资料中的原视频定位、官网文本案例和课堂研究分别标明范围。未以自编示例或工程测试替代写作效果验收。[调研说明](../docs/字幕与视频写作调研-2026-11-28.md)。
 
 2026-11-28：口播转换与独立审核同时加载 [数学读法对照表](skills/speech-production/references/mathematical-readings.md)正文，保留 MathCAT 中文 SimpleSpeak 的历史来源，2026-11-29按用户要求改为原创英文数学读法；中英文正文保留，内容参与指令指纹。HTML 分镜与 worker 额外获得原母版的类组件 CSS；Humanizer 的视频专用说明与 planning/review 同步约束科普内容取舍。详情见[成片质量改进](../docs/成片质量改进-2026-11-28.md)。

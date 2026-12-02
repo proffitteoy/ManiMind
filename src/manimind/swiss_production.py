@@ -43,7 +43,7 @@ def _component_css(template: str) -> str:
             selected.append('#shot-content '+selector)
         if selected:
             rules.append(','.join(selected)+'{'+body+'}')
-    return '\n'.join(rules)
+    return '\n'.join(rules)+'\n'+(SKILL/'references/components.css').read_text(encoding='utf-8')
 
 
 def sha(path: Path) -> str:

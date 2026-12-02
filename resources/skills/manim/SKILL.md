@@ -39,7 +39,11 @@ text is bundled in this instruction file.
 
 For CE, the supplied [component guide](references/components.md) and
 [scene functions](components.py) cover glyph mapping, indexed arrays and directed
-path highlighting. Copy only the needed functions into the current scene file;
+path highlighting, named variables, stack push/pop, graph weights and live
+tracker numbers/sliders selected from the same upstream libraries.
+Point-cloud fragments additionally cover ordered point reveals, explicit or
+distance-based edges, triangle filling, planar neighborhoods and Rips growth.
+Copy only the needed functions into the current scene file;
 use native objects for GL. The existing worker still renders and reviews the
 scene. Do not import a complete upstream plugin or install dependencies.
 
