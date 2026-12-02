@@ -57,7 +57,7 @@ def renderer(worker, *, reject_bad=False, frame_bytes=PNG):
     return render
 
 
-def many_frame_renderer(worker):
+def many_frame_renderer(worker, *, distinct_frames=True):
     original = renderer(worker)
     def render(text):
         original(text)
@@ -66,7 +66,8 @@ def many_frame_renderer(worker):
         for second in range(9):
             path = worker['frame'].with_name(f'frame-{second}.png')
             chunk = b'tEXt'+b'sample\0'+str(second).encode()
-            data = PNG[:-12]+(len(chunk)-4).to_bytes(4,'big')+chunk+zlib.crc32(chunk).to_bytes(4,'big')+PNG[-12:]
+            data = (PNG[:-12]+(len(chunk)-4).to_bytes(4,'big')+chunk+zlib.crc32(chunk).to_bytes(4,'big')+PNG[-12:]
+                    if distinct_frames else PNG)
             path.write_bytes(data)
             quality['samples'].append({'path':str(path), 'frame_sha256':hashlib.sha256(data).hexdigest(),
                                        'time_seconds':second})
@@ -283,6 +284,22 @@ def test_one_image_budget_covers_the_required_inspection_frame(worker, monkeypat
     assert text=='good' and len(captured)==5 and all(len(images_in(payload,'chat_completions'))<=1 for payload in captured)
     checkpoint = json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
     assert checkpoint['inspection_mode']=='frame_reads' and checkpoint['frame_reads'][0]['time_seconds']==8
+
+
+def test_inspection_reads_identical_frame_bytes_at_every_required_path(worker, monkeypatch):
+    captured = install_wire(monkeypatch, 'chat_completions', [*initial(),
+        read_frame(worker,path=worker['frame'].with_name('frame-8.png')),
+        read_frame(worker,path=worker['frame'].with_name('frame-0.png')),
+        read_frame(worker,path=worker['frame'].with_name('frame-4.png')),
+        ('inspect_candidate', {'source_sha256':sha('good')}),
+        ('submit_candidate', {'source_sha256':sha('good')})])
+    text, meta = run(worker,validate=many_frame_renderer(worker,distinct_frames=False),visual_checkpoint=True,limit=0)
+    assert text=='good' and len(captured)==7
+    assert len(images_in(captured[5],'chat_completions'))==1
+    checkpoint = json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
+    assert checkpoint['inspection_mode']=='frame_reads'
+    assert {row['time_seconds'] for row in checkpoint['frame_reads']}=={0,4,8}
+    assert {row['frame_sha256'] for row in checkpoint['frame_reads']}=={PNG_SHA}
 
 
 @pytest.mark.parametrize('wire', ['chat_completions', 'responses'])
