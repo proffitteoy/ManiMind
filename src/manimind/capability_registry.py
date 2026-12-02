@@ -52,6 +52,7 @@ CAPABILITY_DEFINITIONS: list[dict[str, object]] = [
         "summary": (
             "HTML 科普动画 skill，仅使用用户指定的卡片墙样板。"
             "暖纸、金边集换卡、彩色属性槽与贴纸；共用本地字体。"
+            "同库10类补充物件含笔记本、便签、站点、印章、文件夹、档案袋、明信片、天平、齿轮和进度链，不新增主题。"
             "适用于开头引子、段间衔接、弱科普说明和轻量信息卡。"
             "入口文档：SKILL.md、ADAPTATION.md；唯一模板：assets/template.html。"
         ),
@@ -66,7 +67,8 @@ CAPABILITY_DEFINITIONS: list[dict[str, object]] = [
             "Manim数学画面生成与修复，按指定CE/GL后端及实测音轨安排动画。"
             "配音、字幕和交付由项目编排负责。"
             "入口文档：SKILL.md。"
-            "CE可复用components.py中的公式、数组与有向图函数，选型示例见references/components.md；沿用原渲染器，不安装插件。"
+            "CE可复用components.py中的公式、数组、有向图、变量框、栈操作、边权、参数数字及滑块，均对照原MF-Tools/manim-dsa选型；沿用原渲染器，不安装插件。"
+            "另有原创点云逐点生成、连边、三角形填面、邻域圆及Rips二维骨架连续生长动作。"
         ),
     },
     {
