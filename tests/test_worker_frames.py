@@ -4,6 +4,7 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import zlib
 
 import pytest
 
@@ -189,6 +190,65 @@ def test_render_receipt_exposes_late_qa_frames_instead_of_only_the_first_five(wo
     assert [row['time_seconds'] for row in result['frames']] == list(range(9))
 
 
+@pytest.mark.parametrize('image_limit', [None, 1])
+@pytest.mark.parametrize('tamper', [False, True])
+def test_render_receipt_limits_attached_images_and_replays_the_bound_subset(worker, monkeypatch, image_limit, tamper):
+    from manimind.execution_control import RequestBlocked
+    from manimind.runtime_store import _write_json
+    if image_limit is not None:
+        _write_json(Path(worker['plan'].runtime_layout.project_context_dir)/'execution-policy.json',
+                    {'profiles':{'manim':{'images':image_limit}}})
+    original, write, crashed = renderer(worker), harness._write_json, []
+
+    def render(text):
+        original(text)
+        quality = worker['checked']['quality']
+        quality['samples'] = []
+        for second in range(9):
+            path = worker['frame'].with_name(f'frame-{second}.png')
+            chunk = b'tEXt'+b'sample\0'+str(second).encode()
+            data = PNG[:-12]+(len(chunk)-4).to_bytes(4,'big')+chunk+zlib.crc32(chunk).to_bytes(4,'big')+PNG[-12:]
+            path.write_bytes(data)
+            quality['samples'].append({'path':str(path), 'frame_sha256':hashlib.sha256(data).hexdigest(),
+                                       'time_seconds':second})
+        worker['report'].write_text(json.dumps(quality),encoding='utf-8')
+
+    def write_then_interrupt(path, value):
+        write(path, value)
+        if (not crashed and Path(path).parent.name=='tools' and value.get('status')=='completed'
+                and value.get('call',{}).get('name')=='render_candidate'):
+            crashed.append(path)
+            raise RuntimeError('fixture exit after render receipt')
+
+    monkeypatch.setattr(harness, '_write_json', write_then_interrupt)
+    install_wire(monkeypatch, 'chat_completions', initial())
+    with pytest.raises(RuntimeError, match='fixture exit after render receipt'):
+        run(worker, validate=render)
+    monkeypatch.setattr(harness, '_write_json', write)
+    if tamper:
+        value = json.loads(Path(crashed[0]).read_text(encoding='utf-8'))
+        value['message']['content'][1]['image_url']['url'] = 'data:image/png;base64,unbound'
+        write(crashed[0], value)
+    captured = install_wire(monkeypatch, 'chat_completions', [('submit_candidate', {'source_sha256':sha('good')})])
+    if tamper:
+        with pytest.raises(RequestBlocked, match='tool_receipt_binding_changed'):
+            run(worker, validate=render)
+        assert captured == []
+        return
+    text, _ = run(worker, validate=render)
+    assert text=='good' and worker['renders']==['good']
+    result = json.loads([row['content'] for row in captured[0]['messages']
+                         if row.get('role')=='tool' and row.get('name')=='render_candidate'][-1])
+    assert [row['time_seconds'] for row in result['frames']] == list(range(9))
+    assert 0 < result['attached_image_count'] <= (image_limit or 6)
+    assert len(result['attached_frames']) == result['attached_image_count'] == len(images_in(captured[0],'chat_completions'))
+    assert all(frame in result['frames'] for frame in result['attached_frames'])
+    import sqlite3
+    with sqlite3.connect(Path(worker['plan'].runtime_layout.project_context_dir)/'request-ledger.sqlite3') as db:
+        metadata = json.loads(db.execute('SELECT metadata FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
+    assert metadata['image_evidence'][0]['frames'] == result['attached_frames']
+
+
 @pytest.mark.parametrize('wire', ['chat_completions', 'responses'])
 def test_frame_images_obey_explicit_request_image_policy(worker, monkeypatch, wire):
     from manimind.execution_control import RequestBlocked
@@ -199,8 +259,8 @@ def test_frame_images_obey_explicit_request_image_policy(worker, monkeypatch, wi
     captured = install_wire(monkeypatch, wire, [*initial(), read_frame(worker)])
     with pytest.raises(RequestBlocked, match='request_resource_limit'):
         run(worker, wire=wire)
-    assert len(captured) == 2
-    assert ledger_summary(Path(worker['plan'].runtime_layout.project_context_dir))['sends'] == 2
+    assert len(captured) == 3
+    assert ledger_summary(Path(worker['plan'].runtime_layout.project_context_dir))['sends'] == 3
 
 
 @pytest.mark.parametrize('case,expected', [

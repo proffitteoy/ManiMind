@@ -74,13 +74,13 @@ def worker(plan):
 
 
 def run(worker, *, session='origin', validate=None, source_check=None, limit=None, visual_checkpoint=False,
-        initial_source=None, cfg=None, programmatic=None, parent=None):
+        initial_source=None, cfg=None, programmatic=None, parent=None, require_frame_reads=False):
     plan = worker['plan']
     with request_task(plan, session, task_id='render.s2.manim', stage='dispatch', profile='manim',
                       target='s2', dependencies='fixed-input', recipe='render'):
         if visual_checkpoint:
             from manimind.execution_control import current_task
-            current_task()['work'] = {'visual_checkpoint':{'enabled':True}}
+            current_task()['work'] = {'visual_checkpoint':{'enabled':True, 'require_frame_reads':require_frame_reads}}
         if programmatic is not None:
             from manimind.execution_control import current_task
             current_task()['programmatic_source'] = programmatic
@@ -90,7 +90,7 @@ def run(worker, *, session='origin', validate=None, source_check=None, limit=Non
             parent_path.parent.mkdir(parents=True, exist_ok=True)
             parent_path.write_bytes(parent.encode('utf-8'))
             current_task()['parent_source'] = {'source_artifact':str(parent_path), 'parent_source_sha256':sha(parent)}
-        return harness.run_worker_agent(cfg=cfg or config(), role_id='manim_worker', instructions='fixed rules',
+        return harness.run_worker_agent(cfg=cfg or (None if programmatic is not None else config()), role_id='manim_worker', instructions='fixed rules',
             prompt='fixed task', validate=validate or worker['validate'],
             validation=lambda: dict(worker['checked']), artifacts=worker['artifacts'],
             repairable=(ValueError,), source_check=source_check, max_repair_rounds=limit,
@@ -105,10 +105,10 @@ def install(monkeypatch, replies):
 
 def test_programmatic_candidate_uses_the_same_validation_without_model(worker, monkeypatch):
     model = install(monkeypatch, [])
-    text, meta = run(worker, programmatic='unchanged slots', visual_checkpoint=True)
+    text, meta = run(worker, programmatic='unchanged slots', visual_checkpoint=True, require_frame_reads=True)
     assert text=='unchanged slots' and not model.seen and worker['renders']==[text]
     assert meta['execution_kind']=='title_only' and meta['request']['new_sends']==0
-    run(worker, programmatic=text, visual_checkpoint=True)
+    run(worker, programmatic=text, visual_checkpoint=True, require_frame_reads=True)
     assert worker['renders']==[text] and not model.seen
 
 
