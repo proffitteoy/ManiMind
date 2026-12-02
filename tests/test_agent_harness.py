@@ -248,15 +248,11 @@ def test_legacy_rework_requires_proof_of_the_same_original_before_resuming(worke
     assert model.cursor == 0 and worker['renders'] == ['corrected']
 
 
-def test_visual_checkpoint_requires_inspection_of_the_current_render_before_submission(worker, monkeypatch):
-    replies = happy() + [call('inspect_candidate', {'source_sha256':sha('good')}, 'inspect'),
-                         call('submit_candidate', {'source_sha256':sha('good')}, 'submit-after-inspection')]
+def test_render_receipt_supplies_the_current_technical_checkpoint(worker, monkeypatch):
+    replies = happy()
     model = install(monkeypatch, replies)
     text, meta = run(worker, visual_checkpoint=True)
-    assert text == 'good' and model.cursor == 6
-    feedback = [message.content for messages in model.seen for message in messages
-                if isinstance(message, ToolMessage) and message.name == 'submit_candidate']
-    assert any('visual_checkpoint_required' in message for message in feedback)
+    assert text == 'good' and model.cursor == 4
     checkpoint = json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
     assert checkpoint['source_sha256'] == sha('good')
 
@@ -269,7 +265,7 @@ def test_visual_checkpoint_does_not_accept_an_inspection_of_previous_source(work
                            call('submit_candidate',{'source_sha256':sha('new')},'submit-new')]
     model=install(monkeypatch,replies)
     text,meta=run(worker,visual_checkpoint=True)
-    assert text=='new' and model.cursor==10
+    assert text=='new' and model.cursor==8
     checkpoint=json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
     assert checkpoint['source_sha256']==sha('new')
 

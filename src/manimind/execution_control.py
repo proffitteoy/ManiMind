@@ -983,6 +983,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                             ('provider', 'source', 'version', 'effective_at', 'currency', 'image_metering')},
                         'input_bytes': text_bytes, 'context_bytes': size['components'],
                         'wire_bytes': size['wire_bytes'], 'image_count': image_count,
+                        'image_evidence': scope.get('image_evidence', []) if image_count else [],
                         'wire_api': 'chat_completions' if 'messages' in payload else
                                     'responses' if 'input' in payload else None}
         if prepared_request is not None:

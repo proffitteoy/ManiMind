@@ -275,7 +275,8 @@ def install_voice(monkeypatch):
 def visual_report(video, *, key_times=None):
     video=Path(video)
     frame=video.with_suffix('.frame.png')
-    frame.write_bytes(b'external OCR fixture frame')
+    import base64
+    frame.write_bytes(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='))
     report={'version':2,'status':'pass','video_sha256':hashlib.sha256(video.read_bytes()).hexdigest(),
             'samples':[{'path':str(frame),'frame_sha256':hashlib.sha256(frame.read_bytes()).hexdigest(),'text_units':4,
                         'time_seconds':t} for t in key_times or [0]]}
