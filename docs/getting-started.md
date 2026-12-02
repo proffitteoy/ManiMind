@@ -20,6 +20,18 @@ repository working directory. UTF-8 Markdown and plain text are supported;
 PDF text extraction requires `.[pdf]`. Scans need separately prepared text.
 See [PDF ingestion limits](../pdf/SKILL.md).
 
+Set `source_bundle.creative_brief.central_question` and `communication_goal`:
+what question should the video answer, and what should viewers understand?
+Research leads to proposed narrative routes; choose or edit one before writing
+the script. New projects use this flow by default.
+
+The example sets `speech_policy.math_language` to `zh-CN`. This reads
+mathematical operations, relations and structures in Chinese while preserving
+variable identities and English names. Old manifests without the field retain
+`en-US`; changing the policy requires a matching spoken script and recording.
+See the [migration notes](中文数学口播迁移-2026-11-30.md) before changing an
+existing production. Written captions remain based on the original script.
+
 Manifest segments are initial planning hints. Their estimated duration is not
 an audio measurement or a production approval. Formal storyboarding happens
 after the full recording and measured timing are available.
@@ -84,8 +96,11 @@ third-party endpoint and particular model IDs. A copied `.env` with blank keys
 or placeholder models is not a working model configuration. No provider is
 contacted by `doctor` or `work-plan`.
 
-During production, source excerpts, prompts and review frames are sent to the
-configured services. Use material you are comfortable sharing with them.
+During production, source excerpts and prompts are sent to the configured
+model services. Media delivery uses local technical integrity checks. A worker
+may inspect candidate frames through an image-capable model route; this is
+separate from your final viewing decision. External speech services receive
+narration text. Use material you are comfortable sharing with those services.
 The request ledger reuses successful responses and stops on unknown outcomes;
 see [制作质量流程](制作质量流程.md) for reconciliation and optional budget limits.
 
@@ -147,12 +162,21 @@ without inference or model API calls. After it passes, run the same command
 without `-CheckOnly` to open production. The launcher selects VibeVoice and
 configures an independent Whisper ASR command. Narration supports Chinese,
 English and mixed text: ordinary prose and English names are preserved, while
-mathematical notation is converted to English readings and independently
-reviewed before synthesis. Whisper automatically detects language for each
-recognition segment; the original written script remains the subtitle source.
+mathematical notation follows the project's `speech_policy.math_language`
+(`zh-CN` in the example, `en-US` for historical manifests without the field) and
+is independently reviewed before synthesis. Whisper automatically detects
+language for each recognition segment; the original written script remains the
+subtitle source.
 Changes to reading instructions invalidate the corresponding cached reading
 receipt through the existing policy fingerprints; historical WAV files are
 preserved and reuse is checked by the production workflow.
+
+During narration, remote visual planning, code drafts and SVG preparation run
+by default (`MANIMIND_VISUAL_PREPARATION=1`; set it to `0` to disable). These
+untimed drafts are references for later work. Local ASR starts after TTS exits;
+browser, Manim, FFmpeg and media checks share one local slot by default. Formal
+storyboarding still requires measured audio and full-take listening. The former
+`MANIMIND_STREAM_AUDIO` prefix-ASR/render mode is retired for new recordings.
 
 Setup and file checks do not validate a completed recording. See [本地声音路径](制作质量流程.md#本地长稿声音路径2026-11-27).
 
@@ -178,12 +202,18 @@ are described in [制作质量流程](制作质量流程.md) and the existing ad
 python -m manimind.main console configs/pipeline.example.json --session-id pythagoras-demo
 ```
 
-The first production pass researches the material, writes and independently
-reviews the script, then pauses for you. Later passes stop for full listening,
-storyboard and sample-shot review, batch review and final viewing. The terminal
-accepts `continue` / `继续`, `exit` / `退出`, or concrete feedback. Its `continue`
-at an audio review records your listening confirmation: use it only after
-listening to the entire recording.
+Production researches the material and pauses for a narrative-route choice.
+After you choose or edit a route, it writes and independently reviews the script.
+The default human stops are the route, script, full-take listening and final
+viewing; technical storyboard and batch checks advance automatically. Set
+`MANIMIND_HUMAN_REVIEW=stepwise` to add intermediate sample and batch reviews.
+Imported Markdown scripts are user-authored and adopted locally.
+
+The terminal accepts `continue` / `继续`, `exit` / `退出`, or concrete feedback.
+Its `continue` at an audio review records your listening confirmation: use it
+only after listening to the entire recording. Visual content and delivery remain
+your decision; the media harness checks execution, rendering and artifact
+integrity without automatic AI content vetoes or visual rework.
 
 Close and reopen the same manifest to resume; `project_id` owns progress and
 `session_id` groups execution evidence. Reopening or reading status does not
@@ -204,9 +234,38 @@ match the current checkpoint and version; do not fabricate approvals in JSON.
 `finalize` continues delivery after final approval and reuses the locked WAV.
 Its old `--tts-provider` option is retired; it cannot switch or regenerate audio.
 
-Complete, confirmed measured sentence timing is required for captions and final
-delivery. If alignment is incomplete, keep the recording and fix the timing;
-never estimate subtitle timestamps from text length.
+Captions and final delivery require valid measured timing bound to the current
+WAV. Human-confirmed sentence boundaries take precedence; verified ASR word
+boundaries can also supply caption timing without recording a human confirmation.
+If alignment is incomplete, keep the recording and fix the timing; never
+estimate subtitle timestamps from text length. When analysis is unavailable,
+ordinary continuation retains its diagnostics; use explicit `production-realign`
+to retry analysis of the retained recording.
+
+At final review, return a single shot or submit per-shot feedback. Save this
+example as `repairs.json`, replacing the shot IDs and feedback with your own:
+
+```json
+{
+  "checkpoint": "final",
+  "reason": "Apply the following per-shot feedback",
+  "repairs": [
+    {"shot_id": "shot-02", "reason": "Separate the overlapping labels"},
+    {"shot_id": "shot-03", "reason": "Keep the moving point visible"}
+  ]
+}
+```
+
+Submit it with the existing command, using your project's manifest:
+
+```bash
+python -m manimind.main production-command configs/my-video.local.json return --payload repairs.json
+```
+
+Use actual shot IDs from your project's storyboard. Targeted repairs retain the
+recording, captions and unaffected shots. Optional transitions use existing
+measured pauses without shifting audio or captions; see the
+[repair and transition workflow](制作质量流程.md#用户逐镜返修与转场2026-12-01).
 
 ## 6. Optional interfaces
 
@@ -242,6 +301,15 @@ loopback for this setup.
 | Audio cannot advance | Check full-take completion, independent ASR diagnostics, listening confirmation and measured timing separately |
 | Stale approval or changed inputs | Read current status and review the new version; do not clear the ledger or reuse an old approval |
 | Unknown API outcome | Inspect the request evidence and reconcile it before another send; a timeout does not prove the provider did no work |
+
+In the plain terminal, enter `帮助` for available commands, `请求列表` to list
+unresolved requests, `请求详情 16` to inspect the recorded transport evidence,
+or `请求对账 16` for guided reconciliation. You can claim an original provider
+JSON response, confirm no execution, explicitly authorize a retry, or record
+only a bill. Retry authorization requires typing `接受重复费用`; `返回` cancels.
+Saving never sends a request or approves production. Historical unresolved
+requests protect overlapping work from resends; they do not imply that the
+current stage failed. The original `请求对账 <JSON path>` command remains available.
 
 Source material, narration and generated code require human checking. Offline
 CI validates contracts and recovery with fixtures; it is not an evaluation of

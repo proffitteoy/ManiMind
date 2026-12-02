@@ -51,6 +51,43 @@ description: 为 ManiMind 规划或制作固定卡片墙样式的 HTML 镜头，
 
 `visual_references.references.component_css` 携带从原模板提取的实际组件 CSS。先查看默认尺寸、opacity 和 transform，再选择内容组合；只改字号、颜色和一条 SVG 路径会浪费模板提供的叙事动作。
 
+### 同一上游素材库的补充物件
+
+`references/components.css` 选取 AI_Animation 同系列已有的笔记本、胶带便签、路线站点、步骤印章，按当前卡片墙的色板、字体和字幕区裁剪。它随 `component_css` 自动装配；仅补物件，不引入原片其他主题、人物、文案、舞台或播放器。来源与具体裁剪见 SOURCE.json/ADAPTATION.md。矩阵、投影、曲线、点云等数学演示优先交给 Manim，不为这些图再造 HTML 组件。
+
+| 物件 | 类名与结构 | 适合的动作 |
+| --- | --- | --- |
+| 双页笔记本 | `.lib-notebook > .lib-page + .lib-page.lib-page-right`，内部叠 `.lib-spine`、`.lib-rings` | 左页已有信息，右页展开笔记或条件；用tws改变右页rotateY与opacity |
+| 胶带便签 | `.lib-note` 内含 `.lib-tape`、`.lib-note-title`、`.lib-note-text`；可加 `.lib-note-green/red` | 把重点贴在对象旁边，再随对象一起收拢；不是旁白全文卡 |
+| 路线站点 | `.lib-route` 内SVG `.lib-route-line` 和绝对定位的 `.lib-station`；站点含 `.lib-station-dot` 与 `.lib-station-label` | 对象或阅读进度沿路线推进，站点逐个打开；说明内容承接，不冒充数学轨迹 |
+| 步骤印章 | `.lib-stamp > .lib-stamp-box` 内 `.lib-stamp-title`、`.lib-stamp-detail`；可加 `.lib-stamp-green/red` | 某一步完成才盖章；短词表示实际状态，不随意添加评分或认证 |
+| 文件夹与散页 | `.lib-folder`内`.lib-folder-paper`、`.lib-folder-tab`、`.lib-folder-front` | 文件抽出、归档、汇聚；散页可放当前项目标题或实际缩略图 |
+| 牛皮纸档案袋 | `.lib-dossier`内`.lib-dossier-back`、`.lib-dossier-paper`、`.lib-dossier-front`和`.lib-dossier-flap` | 封口翻开，内页先从上方抽出；完全离袋后再移旁展开 |
+| 翻面明信片 | `.lib-postcard > .lib-postcard-rotor`内两个`.lib-postcard-face`，背面加`.lib-postcard-back` | 正面提出问题，转到背面展示回应；tws改变rotor的rotateY |
+| 横向比较天平 | `.lib-balance`内pillar/base/beam与两个`.lib-pan`，右盘加`.lib-pan-right`；盘内chain/dish/load/label均加lib-前缀 | 梁倾斜与左右盘高度同时变化；仅表示定性比较，不冒充定量秤重 |
+| 齿轮组 | `.lib-gears`内SVG `.lib-gear-large/medium/small`，齿/轮体/轴心用`.tooth/.body/.body2/.hub` | 同一时钟驱动相邻轮反向转动，表示步骤协作；不作机械仿真 |
+| 逐步点亮进度链 | `.lib-progress`内`.lib-progress-node`与`.lib-progress-link > i`；节点含dot/label并加lib-progress-前缀，完成加`.lib-progress-done` | 完成一个真实步骤才点亮节点，再用tws展开到下一步的连线 |
+
+例如便签的markup片段：`<aside id="s1-note" class="lib-note"><i class="lib-tape"></i><b class="lib-note-title">待核对条件</b><p class="lib-note-text">范围是否一致？</p></aside>`。用本镜CSS安排位置；用 `on(0,()=>tws.push({t:0,d:600,e:eo,f:p=>{$('#s1-note').style.opacity=p;$('#s1-note').style.transform='translateY('+(-40*(1-p))+'px) rotate(-3deg)';}}));` 贴入。除 `#head/#chart` 外自有ID仍加镜头前缀，所有补间都按实测音轨安排。
+
+新物件不替代原 `composition` 契约：笔记、便签、印章可配合既有 `.mini` 做workbench；文档仍用 `.tpl-doc/.oli`，卡墙仍用 `.tpl-wall/.slot/.sc`。默认笔记本1200×560、路线1500×500、便签350px宽、印章196px；放在1792×660内容区内，不机械把每种物件同时塞进一镜。笔记本的右页与所有新物件默认可见，隐藏初态在本镜cue中显式设置。
+
+补充物件默认尺寸：文件夹460×330、档案袋380×470、明信片1100×520、天平840×370、齿轮组460×340；进度链按节点数展开。自有ID仍加本镜前缀；抽页、翻面、转齿轮、梁和盘的联动全部写入cue/tws，不添加CSS自播放或新时间轴。新的图型无需换主题，数学点云/连边/填面由Manim承担。当前新增物件共10类，源码与来源在references/components.css和SOURCE.json。
+
+### 档案袋：先向上抽出，再移旁展开
+
+袋前片遮住尚在袋内的纸。开封后保持纸的横坐标不变，向上抽到纸的底边越过袋口，之后才横移和放大。不可直接从侧面穿过袋前片。下面是6秒的完整插槽示例，制作时按本镜实测时长重排事件，并替换为本镜ID、标题和来源内容。
+
+```json
+{
+  "css": "#shot-content #s1-dossier{position:absolute;left:230px;top:300px;transform:scale(.7);transform-origin:top left}#shot-content #s1-page{transform-origin:top left}",
+  "markup": "<div id=\"head\"><div class=\"h1\">档案袋 · 从上方抽出内页</div></div><div id=\"chart\"><section id=\"s1-dossier\" class=\"lib-dossier\"><div class=\"lib-dossier-back\"></div><article id=\"s1-page\" class=\"lib-dossier-paper\"><b style=\"font-family:ZCOOL KuaiLe;font-size:34px\">问题与条件</b><p style=\"margin-top:24px\">关键定义<br>证明使用的假设<br>结论适用范围</p></article><div class=\"lib-dossier-front\"><div class=\"lib-dossier-title\">研究档案</div><div class=\"lib-dossier-caption\">SOURCE NOTES</div></div><div id=\"s1-flap\" class=\"lib-dossier-flap\"></div></section></div>",
+  "cue_code": "on(300,()=>tws.push({t:300,d:1000,e:eio,f:p=>$('#s1-flap').style.transform='rotateX('+(-168*p)+'deg)'}));\non(1300,()=>$('#s1-flap').style.zIndex=0);\non(1500,()=>tws.push({t:1500,d:1200,e:eo,f:p=>$('#s1-page').style.transform='translate(0px,'+(-430*p)+'px)'}));\non(2900,()=>{$('#s1-page').style.zIndex=4;tws.push({t:2900,d:900,e:eio,f:p=>$('#s1-page').style.transform='translate('+(1050*p)+'px,-430px)'});});\non(3900,()=>tws.push({t:3900,d:1200,e:eio,f:p=>$('#s1-page').style.transform='translate(1050px,'+(-430+245*p)+'px) rotate('+(2*p)+'deg) scale('+(1+(1/.7-1)*p)+')'}));"
+}
+```
+
+示例将袋子缩放到0.7并放低，为上方完整抽页留出空间；纸在抽出阶段保持z-index=1，袋前片保持2。完全离袋后纸才升到4，依次横移、下移和放大；不要同时侧移和上抽。保持底部字幕区和主标题区域留白。
+
 ### 按内容选择组件与动作
 
 | 需要讲清的变化 | 可用组合 | 对应动作 |

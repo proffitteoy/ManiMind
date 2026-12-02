@@ -483,6 +483,7 @@ def test_finalize_delivery_builds_asset_manifest_and_done_stage(
         tts_provider="noop",
     )
     assert Path(result["asset_manifest"]).exists()
+    assert Path(result['archive']['manifest']).is_file()
     assert result["subtitle_file"] is not None
     assert Path(result["subtitle_file"]).exists()
     runtime = load_project_runtime(plan)
@@ -762,6 +763,31 @@ def test_finalize_does_not_finish_when_video_build_fails(prepared_review, monkey
     with pytest.raises(RuntimeError, match="final_video_failed:missing_segment_videos"):
         finalize_delivery(plan, "session-1", tts_provider="noop")
     assert load_project_runtime(plan).state["current_stage"] != "done"
+
+
+def test_archive_failure_keeps_delivery_incomplete_and_reuses_composed_video(prepared_review,monkeypatch):
+    from manimind import post_produce
+    plan=prepared_review
+    apply_human_review_decision(plan,'session-1',decision='approve')
+    output=Path(plan.runtime_layout.output_dir)
+    video=output/'final-recovery.mp4'
+    builds=[]
+    def build(**kwargs):
+        builds.append(1);video.write_bytes(b'composed video');return str(video),None
+    archive=post_produce._archive_delivery
+    attempts=[]
+    def fail_once(*args,**kwargs):
+        attempts.append(1)
+        if len(attempts)==1:raise OSError('fixture archive disk failure')
+        return archive(*args,**kwargs)
+    monkeypatch.setattr(post_produce,'_build_final_video',build)
+    monkeypatch.setattr(post_produce,'_probe_video_duration',lambda _:4.5)
+    monkeypatch.setattr(post_produce,'_archive_delivery',fail_once)
+    with pytest.raises(OSError,match='fixture archive disk failure'):
+        finalize_delivery(plan,'session-1',tts_provider='noop')
+    assert next(t for t in plan.execution_tasks if t.id=='package.delivery').status.value!='completed'
+    result=finalize_delivery(plan,'session-1',tts_provider='noop')
+    assert len(builds)==1 and len(attempts)==2 and Path(result['archive']['manifest']).is_file()
 
 
 def test_finalize_prefers_audio_timing_over_raw_hybrid_duration(prepared_review, monkeypatch: pytest.MonkeyPatch) -> None:

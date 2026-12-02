@@ -1,14 +1,18 @@
 """Real controlled transport and LangChain message protocol round trips."""
 from dataclasses import replace
+from contextlib import closing
+import hashlib
 import json
 from pathlib import Path
 import socket
+import sqlite3
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, message_to_dict, messages_from_dict
 from langsmith import tracing_context
 
 from test_execution_control import plan, scope, config, Response
+from test_agent_harness import worker, run
 from manimind.execution_control import RequestBlocked, ledger_summary
 from manimind.llm_client import ControlledChatModel, LLMRequestError, LLMRuntimeConfig
 
@@ -22,6 +26,25 @@ def model(wire='chat_completions', *, supports_images=True):
 def inspect_candidate(name: str) -> str:
     """Read the named candidate's diagnostic."""
     return name
+
+
+@pytest.mark.parametrize('value', [False, True])
+def test_http_image_switches_apply_to_primary_and_worker(monkeypatch, value):
+    from manimind.llm_client import load_llm_runtime_config
+    monkeypatch.setenv('MANIMIND_MODEL_WIRE_API', 'chat_completions')
+    monkeypatch.setenv('MANIMIND_WORKER_MODEL_WIRE_API', 'chat_completions')
+    monkeypatch.setenv('MANIMIND_REVIEW_MODEL_WIRE_API', 'chat_completions')
+    monkeypatch.setenv('MANIMIND_SUPPORTS_IMAGES', str(value).lower())
+    monkeypatch.setenv('MANIMIND_WORKER_SUPPORTS_IMAGES', str(value).lower())
+    cfg = load_llm_runtime_config(require_secrets=False)
+    assert cfg.primary.supports_images is value and cfg.worker.supports_images is value
+
+
+def test_feedback_frames_cover_end_and_explicit_events():
+    from manimind.visual_quality import feedback_frames
+    samples = [{'path':str(i), 'time_seconds':i, 'frame_sha256':str(i)} for i in range(20)]
+    quality = {'samples':samples, 'duration_seconds':20, 'feedback_times':[.4, 10, 15, 19.2]}
+    assert [s['time_seconds'] for s in feedback_frames(quality)]==[0,10,15,19]
 
 
 @pytest.mark.parametrize('wire',['chat_completions','responses'])
@@ -180,6 +203,8 @@ def test_developer_role_and_native_json_schema_are_preserved(plan,monkeypatch,wi
 @pytest.mark.parametrize('wire,response',[
     ('chat_completions',{'choices':[]}),
     ('chat_completions',{'choices':[{'message':{'content':'','tool_calls':['malformed']}}]}),
+    ('chat_completions',{'choices':[{'message':None}]}),
+    ('chat_completions',{'choices':[{'message':{'content':{'unexpected':'object'}}}]}),
     ('responses',{'output':[None]}),
 ])
 def test_malformed_provider_shapes_keep_request_accounting(plan,monkeypatch,wire,response):
@@ -188,6 +213,126 @@ def test_malformed_provider_shapes_keep_request_accounting(plan,monkeypatch,wire
         model(wire).invoke([HumanMessage(content='task')])
     assert error.value.metadata['sends']==1
     assert ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends']==1
+
+
+@pytest.mark.parametrize('wire', ['chat_completions', 'responses'])
+def test_invalid_provider_response_is_not_replayed_as_a_successful_cache(plan, monkeypatch, wire):
+    sent = []
+    def send(req, timeout):
+        sent.append(json.loads(req.data))
+        if len(sent) == 1:
+            return Response({'output':[None]} if wire == 'responses' else {'choices':[]})
+        return Response({'output':[{'type':'message','content':[{'type':'output_text','text':'ready'}]}]}
+                        if wire == 'responses' else {'choices':[{'message':{'content':'ready'}}]})
+    monkeypatch.setattr('manimind.llm_client._open_model_http', send)
+    with tracing_context(enabled=False), scope(plan), pytest.raises(LLMRequestError, match='invalid_response_shape'):
+        model(wire).invoke([HumanMessage(content='task')])
+    with tracing_context(enabled=False), scope(plan, session='reopened'):
+        reply = model(wire).invoke([HumanMessage(content='task')])
+    with tracing_context(enabled=False), scope(plan, session='cached'):
+        cached = model(wire).invoke([HumanMessage(content='task')])
+    assert reply.content == cached.content == 'ready' and len(sent) == 2
+    assert cached.response_metadata['request']['cache_hit'] is True
+    with closing(sqlite3.connect(Path(plan.runtime_layout.project_context_dir)/'request-ledger.sqlite3')) as db:
+        assert db.execute('SELECT status FROM attempts ORDER BY id').fetchall() == [('invalid',), ('succeeded',)]
+
+
+@pytest.mark.parametrize('wire', ['chat_completions', 'responses'])
+@pytest.mark.parametrize('broken', ['shape', 'identity', 'empty', 'mixed'])
+def test_worker_repairs_malformed_model_responses_without_executing_invalid_calls(worker, monkeypatch, wire, broken):
+    candidate = model(wire)
+    captured = []
+    if wire == 'responses':
+        malformed = {'shape':{'output':[None]}, 'identity':{'output':[{'type':'function_call','name':'write_source','arguments':'{}'}]},
+                     'empty':{'output':[]}, 'mixed':{'output':[
+                         {'type':'function_call','id':'unsafe-fc','call_id':'unsafe-write','name':'write_source','arguments':'{"content":"unsafe"}'},
+                         {'type':'function_call','id':'bad-fc','call_id':'bad-args','name':'write_source','arguments':'not JSON'}]}}[broken]
+    else:
+        malformed = {'shape':{'choices':[]}, 'identity':{'choices':[{'message':{'tool_calls':[
+            {'type':'function','function':{'name':'write_source','arguments':'{}'}}]}}]},
+            'empty':{'choices':[{'message':{'content':''}}]}, 'mixed':{'choices':[{'message':{'tool_calls':[
+                {'id':'unsafe-write','type':'function','function':{'name':'write_source','arguments':'{"content":"unsafe"}'}},
+                {'id':'bad-args','type':'function','function':{'name':'write_source','arguments':'not JSON'}}]}}]}}[broken]
+    def send(req, timeout):
+        captured.append(json.loads(req.data))
+        step = len(captured)
+        if step == 1:
+            return Response(malformed)
+        name, args = [('write_source', {'content':'good'}),
+                      ('render_candidate', {'source_sha256':hashlib.sha256(b'good').hexdigest()}),
+                      ('submit_candidate', {'source_sha256':hashlib.sha256(b'good').hexdigest()})][step-2]
+        function = {'name':name, 'arguments':json.dumps(args)}
+        return Response({'output':[{'type':'function_call','id':f'fc-{step}','call_id':f'valid-{step}',**function}]}
+                        if wire == 'responses' else {'choices':[{'message':{'tool_calls':[
+                            {'id':f'valid-{step}','type':'function','function':function}]}}]})
+    monkeypatch.setattr('manimind.llm_client._open_model_http', send)
+    text, meta = run(worker, cfg=candidate._cfg)
+    assert text == 'good' and worker['renders'] == ['good'] and len(captured) == 4
+    detail = {'shape':'invalid_response_shape','identity':'invalid_tool_call_identity','empty':'empty_output_text',
+              'mixed':'invalid_tool_call_arguments'}[broken]
+    assert detail in json.dumps(captured[1], ensure_ascii=False)
+    events = [json.loads(line) for line in (Path(meta['agent_work_dir'])/'events.jsonl').read_text(encoding='utf-8').splitlines()]
+    assert [row['tool'] for row in events if row['kind']=='tool_started'] == ['write_source','render_candidate','submit_candidate']
+    with closing(sqlite3.connect(Path(worker['plan'].runtime_layout.project_context_dir)/'request-ledger.sqlite3')) as db:
+        assert db.execute('SELECT status FROM attempts ORDER BY id').fetchall() == [('invalid',), *[('succeeded',)]*3]
+
+
+@pytest.mark.parametrize('wire', ['chat_completions', 'responses'])
+def test_malformed_response_repair_is_bounded_and_keeps_all_original_usage(worker, monkeypatch, wire):
+    from manimind.agent_harness import CandidateRejected
+    captured = []
+    def send(req, timeout):
+        captured.append(json.loads(req.data))
+        return Response({'output':[None], 'usage':{'input_tokens':7,'output_tokens':3}} if wire == 'responses'
+                        else {'choices':[], 'usage':{'prompt_tokens':7,'completion_tokens':3}})
+    monkeypatch.setattr('manimind.llm_client._open_model_http', send)
+    with pytest.raises(CandidateRejected, match='invalid_response_shape'):
+        run(worker, cfg=model(wire)._cfg, limit=1)
+    assert len(captured) == 2 and worker['renders'] == []
+    with closing(sqlite3.connect(Path(worker['plan'].runtime_layout.project_context_dir)/'request-ledger.sqlite3')) as db:
+        rows = db.execute('SELECT status,usage FROM attempts ORDER BY id').fetchall()
+    assert [status for status,_ in rows] == ['invalid','invalid']
+    assert sum(json.loads(usage)['input_tokens'] for _,usage in rows) == 14
+    assert sum(json.loads(usage)['output_tokens'] for _,usage in rows) == 6
+
+
+def test_protocol_feedback_survives_resume_without_counting_the_same_reply_twice(worker, monkeypatch):
+    from manimind.agent_harness import CandidateRejected
+    captured = []
+    def send(req, timeout):
+        captured.append(json.loads(req.data))
+        if len(captured) == 1:
+            return Response({'id':'bad-response','choices':[]})
+        name,args = [('write_source',{'content':'good'}),
+                     ('render_candidate',{'source_sha256':hashlib.sha256(b'good').hexdigest()}),
+                     ('submit_candidate',{'source_sha256':hashlib.sha256(b'good').hexdigest()})][len(captured)-2]
+        return Response({'choices':[{'message':{'tool_calls':[{'id':name,'type':'function',
+                         'function':{'name':name,'arguments':json.dumps(args)}}]}}]})
+    monkeypatch.setattr('manimind.llm_client._open_model_http', send)
+    with pytest.raises(CandidateRejected, match='invalid_response_shape'):
+        run(worker, cfg=model()._cfg, limit=0)
+    text,meta = run(worker, cfg=model()._cfg)
+    assert text == 'good' and len(captured) == 4 and worker['renders'] == ['good']
+    assert 'bad-response' in json.dumps(captured[1]) and 'invalid_response_shape' in json.dumps(captured[1])
+    state = json.loads((Path(meta['agent_work_dir'])/'work-status.json').read_text(encoding='utf-8'))
+    assert state['error_counts']['protocol'] == state['failures'] == 1
+
+
+def test_timeout_during_protocol_correction_still_blocks_automatic_resend(worker, monkeypatch):
+    captured = []
+    def send(req, timeout):
+        captured.append(json.loads(req.data))
+        if len(captured) == 1:
+            return Response({'choices':[]})
+        raise socket.timeout('fixture result unknown')
+    monkeypatch.setattr('manimind.llm_client._open_model_http', send)
+    with pytest.raises(LLMRequestError, match='timeout_error'):
+        run(worker, cfg=model()._cfg)
+    with pytest.raises(RequestBlocked, match='unknown'):
+        run(worker, cfg=model()._cfg)
+    assert len(captured) == 2 and worker['renders'] == []
+    with closing(sqlite3.connect(Path(worker['plan'].runtime_layout.project_context_dir)/'request-ledger.sqlite3')) as db:
+        assert db.execute('SELECT status FROM attempts ORDER BY id').fetchall() == [('invalid',),('unknown',)]
 
 
 @pytest.mark.parametrize('wire', ['chat_completions', 'responses'])

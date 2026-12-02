@@ -236,3 +236,16 @@ def test_human_return_feedback_injected_for_target_role(tmp_path: Path) -> None:
         session_id="manual-session",
     )
     assert planner_packet["human_feedback"] is None
+
+
+def test_batch_return_feedback_only_injects_this_workers_shot(tmp_path,monkeypatch):
+    plan=_demo_plan(tmp_path)
+    plan.production_context={}
+    feedback={'target_roles':['html_worker'],'shot_targets':['s1','s2'],'reason':'整体反馈',
+              'repairs':[{'shot_id':'s1','reason':'修复标题'}, {'shot_id':'s2','reason':'修复连线'}]}
+    monkeypatch.setattr('manimind.production_control.active_feedback',lambda _: [feedback])
+    monkeypatch.setattr('manimind.execution_control.current_task',lambda:
+        {'identity':{'task_id':'render.s2.html','target':'s2'}})
+    packet=build_context_packet(plan=plan,role_id='html_worker',stage=PipelineStage.DISPATCH,session_id='repair')
+    assert packet['human_feedback']['reason']=='修复连线'
+    assert packet['human_feedback']['repairs']==[feedback['repairs'][1]]

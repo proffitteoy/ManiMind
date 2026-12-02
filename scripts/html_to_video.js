@@ -55,10 +55,21 @@ function startServer(dir) {
       res.end(data);
     });
   });
-  return new Promise(resolve => {
-    server.listen(0, '127.0.0.1', () => {
+  return new Promise((resolve, reject) => {
+    let attempts = 0;
+    const listen = () => server.listen(crypto.randomInt(49152, 65536), '127.0.0.1');
+    const onError = error => {
+      if (error.code === 'EADDRINUSE' && ++attempts < 16) listen();
+      else reject(error);
+    };
+    server.on('error', onError);
+    server.once('listening', () => {
+      server.removeListener('error', onError);
       resolve({ server, port: server.address().port });
     });
+    // Some Windows hosts allocate port 0 from a low range containing Chromium
+    // blocked ports (observed: 1720). Use an explicit safe high range instead.
+    listen();
   });
 }
 
@@ -71,6 +82,8 @@ function spawnFfmpeg(opts, totalFrames) {
     '-f', 'image2pipe',
     '-vcodec', 'png',
     '-framerate', String(opts.fps),
+    '-filter_threads', String(Number(process.env.MANIMIND_RENDER_THREADS) || 1),
+    '-filter_complex_threads', String(Number(process.env.MANIMIND_RENDER_THREADS) || 1),
     '-threads', String(Number(process.env.MANIMIND_RENDER_THREADS) || 1),
     '-i', 'pipe:0',
     '-c:v', 'libx264',
@@ -94,7 +107,7 @@ function progress(opts, completed, total, state) {
   console.log('[manimind-progress] ' + JSON.stringify(event));
 }
 
-async function captureFrames(page, opts, errors) {
+async function captureFrames(page, opts, errors, report) {
   const timelineInfo = await page.evaluate(() => {
     const keys = Object.keys(window.__timelines || {});
     if (keys.length === 0) return null;
@@ -142,6 +155,98 @@ async function captureFrames(page, opts, errors) {
     }, time);
     timing.seek_seconds += (performance.now() - tick) / 1000;
 
+    {
+      const layout = await page.evaluate(() => {
+        const root = document.querySelector('#shot-content');
+        if (!root) return null;
+        const heading = root.querySelector('[data-manimind-title]');
+        function visible(node) {
+          for (let el=node; el; el=el.parentElement) {
+            const style=getComputedStyle(el);
+            if (style.display==='none' || style.visibility==='hidden' || Number(style.opacity)===0) return false;
+          }
+          return true;
+        }
+        const title = heading && visible(heading) && heading.getBoundingClientRect().width>0
+          ? heading.textContent.trim() : '';
+        const texts=[], visibility=[];
+        const stage=document.querySelector('#stage') || root;
+        const stageRect=stage.getBoundingClientRect();
+        function selector(el) {
+          const parts=[];
+          for (; el; el=el.parentElement) {
+            if (el.id) { parts.unshift('#'+CSS.escape(el.id)); break; }
+            const siblings=el.parentElement ? [...el.parentElement.children].filter(p=>p.tagName===el.tagName) : [el];
+            parts.unshift(el.tagName.toLowerCase()+':nth-of-type('+(siblings.indexOf(el)+1)+')');
+          }
+          return parts.join(' > ');
+        }
+        function bbox(rect) {
+          return Object.fromEntries(['left','top','right','bottom'].map(key=>[key,Math.round(rect[key]*100)/100]));
+        }
+        let scanned=0, truncated=false;
+        {
+          const walker=document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node=walker.nextNode())) {
+            if (!node.textContent.trim() || !visible(node.parentElement)) continue;
+            if (scanned++ >= 180) { truncated=true; break; }
+            const range=document.createRange(); range.selectNodeContents(node);
+            for (const rect of range.getClientRects()) {
+              if (rect.width<=2 || rect.height<=2) continue;
+              const item={text:node.textContent.trim(),selector:selector(node.parentElement),bbox:bbox(rect),node:scanned};
+              texts.push(item);
+              const clipped={left:Math.max(0,stageRect.left),top:Math.max(0,stageRect.top),
+                right:Math.min(innerWidth,stageRect.right),bottom:Math.min(innerHeight,stageRect.bottom)};
+              for (let el=node.parentElement; el; el=el.parentElement) {
+                const style=getComputedStyle(el), bounds=el.getBoundingClientRect();
+                if (/hidden|clip|scroll|auto/.test(style.overflowX)) {
+                  clipped.left=Math.max(clipped.left,bounds.left); clipped.right=Math.min(clipped.right,bounds.right);
+                }
+                if (/hidden|clip|scroll|auto/.test(style.overflowY)) {
+                  clipped.top=Math.max(clipped.top,bounds.top); clipped.bottom=Math.min(clipped.bottom,bounds.bottom);
+                }
+                if (el===stage) break;
+              }
+              const fraction=Math.max(0,Math.min(rect.right,clipped.right)-Math.max(rect.left,clipped.left))
+                *Math.max(0,Math.min(rect.bottom,clipped.bottom)-Math.max(rect.top,clipped.top))/(rect.width*rect.height);
+              if (fraction<.98) visibility.push({text:item.text,selector:item.selector,bbox:item.bbox,
+                visible_fraction:fraction,reason:'outside_stage_or_clipped'});
+            }
+          }
+        }
+        const overlaps=[];
+        for (let a=0;a<texts.length;a++) for(let b=a+1;b<texts.length;b++) {
+          const p=texts[a],q=texts[b];
+          if(p.node===q.node) continue;
+          const r=p.bbox,s=q.bbox;
+          const area=Math.max(0,Math.min(r.right,s.right)-Math.max(r.left,s.left))
+            * Math.max(0,Math.min(r.bottom,s.bottom)-Math.max(r.top,s.top));
+          const smaller=Math.min((r.right-r.left)*(r.bottom-r.top),(s.right-s.left)*(s.bottom-s.top));
+          if(area>smaller*.12 && overlaps.length<20) overlaps.push({a:p.text,b:q.text,
+            a_selector:p.selector,b_selector:q.selector,a_bbox:r,b_bbox:s,overlap_fraction:area/smaller});
+        }
+        return {title, title_present:Boolean(title), text_overlap_warnings:overlaps,
+                text_visibility_warnings:visibility, text_nodes_scanned:Math.min(scanned,180), scan_truncated:truncated,
+                authority:'local geometry diagnostics; user decides visual content'};
+      });
+      if (layout) {
+        // Keep frame coverage while compressing continuous identical warning states.
+        // Boxes describe the first frame of each interval, not every intervening position.
+        const signature=JSON.stringify([layout.title,layout.scan_truncated,
+          layout.text_overlap_warnings.map(p=>[p.a_selector,p.b_selector,p.a,p.b]),
+          layout.text_visibility_warnings.map(p=>[p.selector,p.text,p.reason])]);
+        const rows=(report.layout_samples ||= []), previous=rows[rows.length-1];
+        if (previous && previous.state_signature===signature) {
+          previous.end_seconds=time; previous.frames_scanned++;
+        } else rows.push({time_seconds:time,end_seconds:time,frames_scanned:1,...layout,state_signature:signature});
+        // Retain the existing canonical-heading check points; motion diagnostics stay advisory.
+        if (!layout.title_present && (opts.sampleFractions || [.02,.5,.75,.96].some(f=>i===Math.round((totalFrames-1)*f)))) {
+          errors.push('canonical_heading_not_visible');
+        }
+      }
+    }
+
     tick = performance.now();
     const screenshot = await page.screenshot({ type: 'png', omitBackground: false, optimizeForSpeed: true });
     timing.screenshot_seconds += (performance.now() - tick) / 1000;
@@ -176,6 +281,9 @@ async function captureFrames(page, opts, errors) {
   }
 
   console.error(`Output: ${opts.output}`);
+  for (const row of report.layout_samples || []) delete row.state_signature;
+  report.layout_scope={frames_scanned:totalFrames,scope:opts.sampleFractions ? 'preflight_stills_only' : 'every_exported_frame',
+    limitations:'DOM text rectangles only; does not certify canvas, arbitrary shape occlusion, meaning or mathematical accuracy'};
   progress(opts, totalFrames, totalFrames, 'completed');
   return {total_frames: totalFrames, source_duration_seconds: duration,
     fps: opts.fps, width: opts.width, height: opts.height,
@@ -249,7 +357,7 @@ async function main() {
       throw new Error(`Browser preflight failed: chart area ${report.chart_area_fraction}; ${report.errors.join('; ')}`);
     }
     report.stage = 'frame_export';
-    Object.assign(report, await captureFrames(page, opts, report.errors));
+    Object.assign(report, await captureFrames(page, opts, report.errors, report));
     report.stage = 'complete';
     console.log(JSON.stringify({ success: true, output: opts.output }));
   } catch (err) {

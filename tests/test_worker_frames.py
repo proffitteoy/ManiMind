@@ -4,6 +4,7 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import zlib
 
 import pytest
 
@@ -18,11 +19,15 @@ PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4
 PNG_SHA = hashlib.sha256(PNG).hexdigest()
 
 
-def run(worker, *, wire='chat_completions', supports_images=True, validate=None, limit=None):
+def run(worker, *, wire='chat_completions', supports_images=True, validate=None, limit=None, visual_checkpoint=False):
     route = replace(config().worker, wire_api=wire, supports_images=supports_images)
     cfg = LLMRuntimeConfig(route, route, route)
     with request_task(worker['plan'], 'origin', task_id='render.s2.manim', stage='dispatch', profile='manim',
                       target='s2', dependencies='frame-input', recipe='render'):
+        if visual_checkpoint:
+            from manimind.execution_control import current_task
+            current_task()['work'] = {'work_id':'frame-inspection-fixture',
+                'visual_checkpoint':{'enabled':True,'require_frame_reads':True}}
         return harness.run_worker_agent(cfg=cfg, role_id='manim_worker', instructions='frame rules', prompt='frame task',
             validate=validate or renderer(worker), validation=lambda: dict(worker['checked']),
             artifacts=worker['artifacts'], repairable=(ValueError,), max_repair_rounds=limit)
@@ -49,6 +54,24 @@ def renderer(worker, *, reject_bad=False, frame_bytes=PNG):
                 'issues': [{'frame_path': str(worker['frame']), 'frame_sha256': PNG_SHA}]}
             raise error
         worker['checked'].update(attempts=len(worker['renders']), quality=quality)
+    return render
+
+
+def many_frame_renderer(worker, *, distinct_frames=True):
+    original = renderer(worker)
+    def render(text):
+        original(text)
+        quality = worker['checked']['quality']
+        quality['samples'] = []
+        for second in range(9):
+            path = worker['frame'].with_name(f'frame-{second}.png')
+            chunk = b'tEXt'+b'sample\0'+str(second).encode()
+            data = (PNG[:-12]+(len(chunk)-4).to_bytes(4,'big')+chunk+zlib.crc32(chunk).to_bytes(4,'big')+PNG[-12:]
+                    if distinct_frames else PNG)
+            path.write_bytes(data)
+            quality['samples'].append({'path':str(path), 'frame_sha256':hashlib.sha256(data).hexdigest(),
+                                       'time_seconds':second})
+        worker['report'].write_text(json.dumps(quality),encoding='utf-8')
     return render
 
 
@@ -112,7 +135,171 @@ def test_frame_tool_is_only_exposed_to_image_routes(worker, monkeypatch, support
     run(worker, supports_images=supports_images)
     names = {entry['function']['name'] for entry in captured[0]['tools']}
     assert ('read_frame' in names) is supports_images
-    assert not any(images_in(payload, 'chat_completions') for payload in captured)
+    assert bool(images_in(captured[-1], 'chat_completions')) is supports_images
+    assert len(captured)==3
+    if supports_images:
+        import sqlite3
+        with sqlite3.connect(Path(worker['plan'].runtime_layout.project_context_dir)/'request-ledger.sqlite3') as db:
+            metadata = json.loads(db.execute('SELECT metadata FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
+        assert metadata['image_count']==1
+        assert metadata['image_evidence'][0]['source_sha256']==sha('good')
+        assert metadata['image_evidence'][0]['video_sha256']==hashlib.sha256(worker['media'].read_bytes()).hexdigest()
+        assert metadata['image_evidence'][0]['frames'][0]['frame_sha256']==PNG_SHA
+
+
+@pytest.mark.parametrize('wire', ['chat_completions', 'responses'])
+def test_visual_inspection_requires_a_real_frame_read_in_an_earlier_model_turn(worker, monkeypatch, wire):
+    calls = [*initial(), ('inspect_candidate', {'source_sha256':sha('good')}),
+        ('submit_candidate', {'source_sha256':sha('good')}), read_frame(worker),
+        ('inspect_candidate', {'source_sha256':sha('good')}), ('submit_candidate', {'source_sha256':sha('good')})]
+    captured = install_wire(monkeypatch, wire, calls)
+    text,meta = run(worker, wire=wire, visual_checkpoint=True)
+    assert text == 'good' and len(captured) == len(calls)
+    assert images_in(captured[5],wire)
+    checkpoint = json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
+    assert checkpoint['inspection_mode'] == 'frame_reads'
+    assert checkpoint['frame_reads'][0]['frame_sha256'] == PNG_SHA
+    assert checkpoint['frame_reads'][0]['time_seconds'] == .25
+
+
+def test_inspection_cannot_claim_a_frame_from_its_own_tool_batch(worker, monkeypatch):
+    captured = install_wire(monkeypatch, 'chat_completions', [*initial(),
+        [read_frame(worker), ('inspect_candidate', {'source_sha256':sha('good')})],
+        ('inspect_candidate', {'source_sha256':sha('good')}), ('submit_candidate', {'source_sha256':sha('good')})])
+    text,meta = run(worker, visual_checkpoint=True)
+    assert text == 'good' and 'inspect_candidate_requires_its_own_tool_batch' in json.dumps(captured[3])
+    assert json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text())['frame_reads']
+
+
+def test_text_only_route_does_not_claim_to_have_seen_images(worker, monkeypatch):
+    install_wire(monkeypatch, 'chat_completions', [*initial(),
+        ('inspect_candidate', {'source_sha256':sha('good')}), ('submit_candidate', {'source_sha256':sha('good')})])
+    _,meta = run(worker, supports_images=False, visual_checkpoint=True)
+    checkpoint = json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
+    assert checkpoint['inspection_mode'] == 'technical_evidence_only' and checkpoint['frame_reads'] == []
+
+
+def test_explicit_zero_images_keeps_inspection_technical_only(worker, monkeypatch):
+    from manimind.runtime_store import _write_json
+    _write_json(Path(worker['plan'].runtime_layout.project_context_dir)/'execution-policy.json',
+                {'profiles':{'manim':{'images':0}}})
+    captured = install_wire(monkeypatch,'chat_completions', [*initial(),
+        ('inspect_candidate',{'source_sha256':sha('good')}), ('submit_candidate',{'source_sha256':sha('good')})])
+    _,meta = run(worker,visual_checkpoint=True)
+    checkpoint = json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
+    assert checkpoint['inspection_mode'] == 'technical_evidence_only' and checkpoint['frame_reads'] == []
+    assert not any(images_in(payload,'chat_completions') for payload in captured)
+
+
+def test_render_receipt_exposes_late_qa_frames_instead_of_only_the_first_five(worker, monkeypatch):
+    original = renderer(worker)
+    def render(text):
+        original(text)
+        quality = worker['checked']['quality']
+        quality['samples'] = []
+        for second in range(9):
+            path = worker['frame'].with_name(f'frame-{second}.png')
+            path.write_bytes(PNG)
+            quality['samples'].append({'path':str(path),'frame_sha256':PNG_SHA,'time_seconds':second})
+        worker['report'].write_text(json.dumps(quality),encoding='utf-8')
+    captured = install_wire(monkeypatch, 'chat_completions', [*initial(), ('submit_candidate', {'source_sha256':sha('good')})])
+    run(worker, validate=render)
+    result = json.loads([row['content'] for row in captured[2]['messages'] if row['role']=='tool'][-1])
+    assert [row['time_seconds'] for row in result['frames']] == list(range(9))
+
+
+@pytest.mark.parametrize('image_limit', [None, 1])
+@pytest.mark.parametrize('tamper', [False, True])
+def test_render_receipt_limits_attached_images_and_replays_the_bound_subset(worker, monkeypatch, image_limit, tamper):
+    from manimind.execution_control import RequestBlocked
+    from manimind.runtime_store import _write_json
+    if image_limit is not None:
+        _write_json(Path(worker['plan'].runtime_layout.project_context_dir)/'execution-policy.json',
+                    {'profiles':{'manim':{'images':image_limit}}})
+    render, write, crashed = many_frame_renderer(worker), harness._write_json, []
+
+    def write_then_interrupt(path, value):
+        write(path, value)
+        if (not crashed and Path(path).parent.name=='tools' and value.get('status')=='completed'
+                and value.get('call',{}).get('name')=='render_candidate'):
+            crashed.append(path)
+            raise RuntimeError('fixture exit after render receipt')
+
+    monkeypatch.setattr(harness, '_write_json', write_then_interrupt)
+    install_wire(monkeypatch, 'chat_completions', initial())
+    with pytest.raises(RuntimeError, match='fixture exit after render receipt'):
+        run(worker, validate=render)
+    monkeypatch.setattr(harness, '_write_json', write)
+    if tamper:
+        value = json.loads(Path(crashed[0]).read_text(encoding='utf-8'))
+        value['message']['content'][1]['image_url']['url'] = 'data:image/png;base64,unbound'
+        write(crashed[0], value)
+    captured = install_wire(monkeypatch, 'chat_completions', [('submit_candidate', {'source_sha256':sha('good')})])
+    if tamper:
+        with pytest.raises(RequestBlocked, match='tool_receipt_binding_changed'):
+            run(worker, validate=render)
+        assert captured == []
+        return
+    text, _ = run(worker, validate=render)
+    assert text=='good' and worker['renders']==['good']
+    result = json.loads([row['content'] for row in captured[0]['messages']
+                         if row.get('role')=='tool' and row.get('name')=='render_candidate'][-1])
+    assert [row['time_seconds'] for row in result['frames']] == list(range(9))
+    assert 0 < result['attached_image_count'] <= (image_limit or 6)
+    assert len(result['attached_frames']) == result['attached_image_count'] == len(images_in(captured[0],'chat_completions'))
+    assert all(frame in result['frames'] for frame in result['attached_frames'])
+    import sqlite3
+    with sqlite3.connect(Path(worker['plan'].runtime_layout.project_context_dir)/'request-ledger.sqlite3') as db:
+        metadata = json.loads(db.execute('SELECT metadata FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
+    assert metadata['image_evidence'][0]['frames'] == result['attached_frames']
+
+
+def test_one_image_budget_covers_the_required_inspection_frame(worker, monkeypatch):
+    from manimind.runtime_store import _write_json
+    _write_json(Path(worker['plan'].runtime_layout.project_context_dir)/'execution-policy.json',
+                {'profiles':{'manim':{'images':1}}})
+    render = many_frame_renderer(worker)
+    def reply(req, timeout):
+        payload = json.loads(req.data)
+        captured.append(payload)
+        step = len(captured)
+        if step<=2:
+            name, arguments = initial()[step-1]
+        elif step==3:
+            receipt = json.loads([row['content'] for row in payload['messages'] if row.get('role')=='tool'][-1])
+            target = receipt['required_frame_reads'][0]
+            assert target['time_seconds']==8
+            name, arguments = 'read_frame', {'source_sha256':sha('good'), 'path':target['path'],
+                                             'expected_sha256':target['frame_sha256']}
+        elif step==4:
+            name, arguments = 'inspect_candidate', {'source_sha256':sha('good')}
+        else:
+            assert step==5
+            name, arguments = 'submit_candidate', {'source_sha256':sha('good')}
+        return Response({'choices':[{'message':{'content':'', 'tool_calls':[{'id':f'call-{step}',
+            'type':'function', 'function':{'name':name, 'arguments':json.dumps(arguments)}}]}}]})
+    captured = []
+    monkeypatch.setattr('manimind.llm_client._open_model_http', reply)
+    text, meta = run(worker,validate=render,visual_checkpoint=True)
+    assert text=='good' and len(captured)==5 and all(len(images_in(payload,'chat_completions'))<=1 for payload in captured)
+    checkpoint = json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
+    assert checkpoint['inspection_mode']=='frame_reads' and checkpoint['frame_reads'][0]['time_seconds']==8
+
+
+def test_inspection_reads_identical_frame_bytes_at_every_required_path(worker, monkeypatch):
+    captured = install_wire(monkeypatch, 'chat_completions', [*initial(),
+        read_frame(worker,path=worker['frame'].with_name('frame-8.png')),
+        read_frame(worker,path=worker['frame'].with_name('frame-0.png')),
+        read_frame(worker,path=worker['frame'].with_name('frame-4.png')),
+        ('inspect_candidate', {'source_sha256':sha('good')}),
+        ('submit_candidate', {'source_sha256':sha('good')})])
+    text, meta = run(worker,validate=many_frame_renderer(worker,distinct_frames=False),visual_checkpoint=True,limit=0)
+    assert text=='good' and len(captured)==7
+    assert len(images_in(captured[5],'chat_completions'))==1
+    checkpoint = json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
+    assert checkpoint['inspection_mode']=='frame_reads'
+    assert {row['time_seconds'] for row in checkpoint['frame_reads']}=={0,4,8}
+    assert {row['frame_sha256'] for row in checkpoint['frame_reads']}=={PNG_SHA}
 
 
 @pytest.mark.parametrize('wire', ['chat_completions', 'responses'])
@@ -154,7 +341,7 @@ def test_frame_tool_rejects_unbound_or_changed_evidence(worker, monkeypatch, tmp
                             before_reply=mutate)
     with pytest.raises(harness.CandidateRejected, match=expected):
         run(worker, validate=renderer(worker, frame_bytes=data), limit=0)
-    assert len(captured) == 3
+    assert len(captured) == (2 if case in {'not_png','corrupt_png'} else 3)
 
 
 def test_old_candidate_frame_cannot_be_read_after_patch(worker, monkeypatch):

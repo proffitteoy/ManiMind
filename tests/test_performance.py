@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from manimind import performance as perf
+from test_execution_control import plan
 
 
 @pytest.fixture
@@ -23,13 +24,13 @@ def host(tmp_path,monkeypatch):
 
 
 def test_allocation_uses_observed_memory_and_host_changes(host):
-    assert perf.render_allocation(20)['workers']==2
+    assert perf.render_allocation(20)['workers']==1
     host['cpu_count']=64
-    assert perf.render_allocation(20)['workers']==8
+    assert perf.render_allocation(20)['workers']==1
     data={'version':1,'hardware':perf._identity(host),'renderer_identity':'renderer-fixture',
           'render':{'capacity':12,'peak_memory_bytes':4*1024**3}}
     perf.profile_path().write_text(json.dumps(data),encoding='utf-8')
-    assert perf.render_allocation(20)['workers']==2
+    assert perf.render_allocation(20)['workers']==1
     host['cpu_count']=2
     assert not perf.load_profile()
     assert perf.render_allocation(20)['workers']<=2
@@ -111,9 +112,10 @@ def test_observed_renderer_metrics_are_separate_from_production_state(host,tmp_p
     scheduler.observe(result,kind='html',frames=60)
     data=json.loads(perf.profile_path().read_text(encoding='utf-8'))
     assert data['render']['peak_memory_bytes']==512*1024**2
-    assert len(data['render']['measurements'])==2 and data['render']['capacity']==3
-    assert scheduler.allocation['workers']==3
-    assert scheduler.allocation['memory_per_worker_bytes']==512*1024**2
+    assert len(data['render']['measurements'])==2 and 'capacity' not in data['render']
+    # Measured hints cannot silently raise the default local concurrency.
+    assert scheduler.allocation['workers']==1
+    assert scheduler.allocation['memory_per_worker_bytes'] is None
     assert not list(tmp_path.rglob('production-state.sqlite3'))
 
 
@@ -168,3 +170,81 @@ def test_resource_discovery_failure_does_not_leave_a_ticket_blocking_the_queue(h
     monkeypatch.setattr(perf,'available_resources',available)
     with scheduler.slot('html','next-tool'):
         assert len(scheduler.active)==1
+
+
+def test_process_measurements_bind_queue_process_and_work(host, plan):
+    import sys
+    from manimind.execution_control import current_task, request_task, run_logged_process
+    scheduler = perf.RenderScheduler(1)
+    with request_task(plan, 'measure', task_id='render.s2.html', stage='dispatch',
+                      profile='html', target='s2', dependencies='frozen', recipe='render'):
+        current_task().update(agent_work_id='work', invocation_id='invocation')
+        with perf.render_measurement(tool_call_id='call', render_job_id='job', source_sha256='sha', render_key='key'):
+            with scheduler.slot('html', 'render.s2.html', phase='preflight'):
+                result = run_logged_process([sys.executable, '-c', 'print("measured")'])
+    path = Path(plan.runtime_layout.session_context_root) / 'measure' / 'render-events.jsonl'
+    rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+    assert [row['event'] for row in rows] == ['render_enqueued', 'render_admitted',
+                                             'process_started', 'process_finished', 'slot_finished']
+    assert all(row['work_id']=='work' and row['invocation_id']=='invocation' and row['tool_call_id']=='call'
+               and row['render_job_id']=='job' and row['source_sha256']=='sha' and row['render_key']=='key' for row in rows)
+    assert [row['monotonic_ns'] for row in rows] == sorted(row['monotonic_ns'] for row in rows)
+    assert rows[1]['queue_seconds'] >= 0 and result.metrics['process_seconds'] > 0
+    assert rows[2]['phase']=='preflight' and rows[2]['threads']==2 and result.returncode==0
+
+
+def test_configuration_is_frozen_after_observation_and_environment_change(host, monkeypatch):
+    scheduler = perf.RenderScheduler(8)
+    original = dict(scheduler.allocation)
+    monkeypatch.setenv('MANIMIND_RENDER_MAX_WORKERS','3')
+    monkeypatch.setenv('MANIMIND_RENDER_THREADS','1')
+    with scheduler.slot('html','first') as threads:
+        assert threads==8
+        scheduler.observe(SimpleNamespace(returncode=0, metrics={'elapsed_seconds':1,'peak_memory_bytes':1024}), kind='html', frames=30)
+    assert scheduler.allocation==original
+    with scheduler.slot('html','second') as threads:
+        assert threads==8
+    assert perf.RenderScheduler(8).allocation['workers']==3
+
+
+def test_preflight_priority_has_a_bounded_burst_and_smaller_budget(host):
+    scheduler = perf.RenderScheduler(5)
+    ready, release = threading.Event(), threading.Event()
+    order = []
+    def first():
+        with scheduler.slot('html','current'):
+            ready.set()
+            assert release.wait(3)
+    def queued(name, phase):
+        with scheduler.slot('html', name, phase=phase, priority=99 if phase=='render' else 0) as threads:
+            order.append(name)
+            assert threads==(2 if phase=='preflight' else 8)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        current = pool.submit(first)
+        assert ready.wait(3)
+        futures = [pool.submit(queued, name, phase) for name,phase in
+                   [('p1','preflight'),('p2','preflight'),('p3','preflight'),('long','render')]]
+        for _ in range(100):
+            with scheduler.condition:
+                if len(scheduler.waiting)==4:
+                    break
+                scheduler.condition.wait(.01)
+        assert len(scheduler.waiting)==4
+        release.set()
+        for future in [current,*futures]:
+            future.result()
+    assert order[2]=='long' and set(order[:2]+order[3:])=={'p1','p2','p3'}
+
+
+@pytest.mark.parametrize('key,reason',[('source','source_changed'),('assets','assets_or_fonts_changed'),
+    ('parameters','render_parameters_changed'),('implementation','render_implementation_changed'),('qa_rules','qa_rules_changed')])
+def test_cache_diagnostics_explain_dependency_and_artifact_misses(tmp_path,key,reason):
+    dependencies = {name:'old' for name in ('source','assets','parameters','implementation','qa_rules')}
+    first = perf.cache_observation(tmp_path,dependencies,layer='render',hit=False)
+    assert first['miss_reason']=='first_generation'
+    hit = perf.cache_observation(tmp_path,dependencies,layer='render',hit=True,artifact_sha256='video-sha')
+    assert hit['hit'] and hit['miss_reason'] is None and hit['reused_artifact_sha256']=='video-sha'
+    missing = perf.cache_observation(tmp_path,dependencies,layer='render',hit=False)
+    assert missing['miss_reason']=='cache_artifact_missing_or_changed'
+    changed = perf.cache_observation(tmp_path,{**dependencies,key:'new'},layer='render',hit=False)
+    assert changed['miss_reasons']==[reason] and not changed['hit']

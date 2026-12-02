@@ -211,6 +211,82 @@ def test_asr_caption_cuts_cannot_split_a_recognized_word(tmp_path):
     assert ''.join(s['text'] for s in sentences)==text
 
 
+def test_complete_asr_captions_do_not_require_paragraph_slices_or_cut_inside_words(tmp_path):
+    from manimind.audio_timeline import build_timeline
+    from manimind.artifact_store import write_json
+    text = '先观察点云的形状，\n\n再比较不同尺度的连边，最后保留原始讲稿。'
+    tokens = list('先观察点云的形')+['状再']+list('比较不同尺度的连边最后保留原始讲稿')
+    plan, script = measured_inputs(tmp_path, text, tokens=tokens)
+    split = text.index('再比较')
+    script['script_outline'] = [{'segment_id':'s1', 'narration':text[:split]},
+                                {'segment_id':'s2', 'narration':text[split:]}]
+    root = Path(plan.runtime_layout.project_context_dir)
+    timing = json.loads((root/'timing_manifest.json').read_text(encoding='utf-8'))
+    timing['segments'] = {}
+    write_json(root/'timing_manifest.json', timing)
+    build_timeline(plan, script, timing)
+    before = {p:p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+    timeline = captions.caption_timeline(plan, script)
+    style = json.loads((captions.ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
+    data = captions.caption_plan(script, timeline, style)
+    assert ''.join(entry['text'] for entry in data['entries']) == text
+    assert not any(entry['text'].endswith('形状，') for entry in data['entries'])
+    assert timeline['segments'] == {} and timeline['gaps'] == ['s1', 's2']
+    assert data['timing_source'] == 'verified_asr_word_boundaries'
+    assert {p:p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()} == before
+    from manimind.post_produce import _write_subtitle_file, _format_srt_time
+    srt = Path(_write_subtitle_file(output_dir=tmp_path/'export', outline=script['script_outline'], timeline=timeline)).read_text(encoding='utf-8')
+    for entry in data['entries']:
+        assert _format_srt_time(entry['start_seconds'])+' --> '+_format_srt_time(entry['end_seconds']) in srt
+    assert len(srt.strip().split('\n\n')) == len(data['entries'])
+
+
+def test_complete_asr_caption_view_keeps_manual_sentence_times_and_silence(tmp_path):
+    from manimind.audio_timeline import build_timeline, update_ranges, update_timeline
+    from manimind.artifact_store import write_json
+    text = '人工已标时间，随后继续观察，最后保留原始讲稿。'
+    plan, script = measured_inputs(tmp_path, text)
+    split = text.index('随后')
+    script['script_outline'] = [{'segment_id':'s1', 'narration':text[:split]},
+                                {'segment_id':'s2', 'narration':text[split:]}]
+    root = Path(plan.runtime_layout.project_context_dir)
+    timing = json.loads((root/'timing_manifest.json').read_text(encoding='utf-8'))
+    timing['segments'] = {}
+    write_json(root/'timing_manifest.json', timing)
+    build_timeline(plan, script, timing)
+    update_ranges(plan, script, [{'segment_id':'s1', 'start_sample':0, 'end_sample':20800, 'source':'human'}])
+    manual = [{'text':text[:split], 'start_seconds':.3, 'end_seconds':1.15, 'source':'human'}]
+    update_timeline(plan, script, 's1', sentences=manual, bookmarks=[], confirmed=True)
+    before = (root/'audio-timeline.json').read_bytes()
+    view = captions.caption_timeline(plan, script)
+    assert view['caption_entries'][0]['text'] == text[:split]
+    assert view['caption_entries'][0]['start_seconds'] == .3
+    assert view['caption_entries'][0]['end_seconds'] == 1.15
+    assert view['caption_entries'][1]['start_seconds'] > 1.15
+    assert view['segments']['s1']['confirmed'] is True
+    assert (root/'audio-timeline.json').read_bytes() == before
+
+
+@pytest.mark.parametrize('change', ['report', 'waveform', 'missing', 'omission', 'ambiguous'])
+def test_partial_paragraphs_cannot_bypass_caption_evidence_checks(tmp_path, change):
+    from manimind.audio_timeline import build_timeline
+    from manimind.artifact_store import write_json
+    text = '先观察点云的形状，再比较不同尺度的连边，最后保留原始讲稿。'
+    if change == 'ambiguous': text = '同样内容反复出现并缺少唯一定位，'*16
+    plan, script = measured_inputs(tmp_path, text, tokens=list('无关的识别内容') if change == 'omission' else None)
+    root = Path(plan.runtime_layout.project_context_dir)
+    timing = json.loads((root/'timing_manifest.json').read_text(encoding='utf-8'))
+    timing['segments'] = {}
+    if change == 'missing': timing['audio_quality'] = {}
+    write_json(root/'timing_manifest.json', timing)
+    build_timeline(plan, script, timing)
+    if change == 'report': (tmp_path/'sessions/asr.json').write_text('{}', encoding='utf-8')
+    if change == 'waveform': (tmp_path/'voice.wav').write_bytes((tmp_path/'voice.wav').read_bytes()+b'changed')
+    before = (root/'audio-timeline.json').read_bytes()
+    with pytest.raises(ValueError): captions.caption_timeline(plan, script)
+    assert (root/'audio-timeline.json').read_bytes() == before
+
+
 @pytest.mark.parametrize('change',['report','waveform','omission','ambiguous','missing'])
 def test_asr_caption_derivation_rejects_stale_missing_and_ambiguous_evidence(tmp_path,change):
     text = '先观察点云的形状，再比较不同尺度的连边，最后保留原始讲稿。'

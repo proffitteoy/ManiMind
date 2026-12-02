@@ -90,9 +90,6 @@ def execute_stage(plan, state):
         return control.wait_for_review(plan,state,'script','audio')
     if action == 'audio':
         audio.run_audio_action(plan,state)
-        task = next(t for t in plan.execution_tasks if t.id=='plan.storyboard')
-        if task.status != TaskStatus.COMPLETED:
-            complete_task(plan,session_id,'plan.storyboard','coordinator')
         from .production_assets import capture_versions
         capture_versions(plan,state)
         if any(a['checkpoint']=='audio' and a['binding']==control.checkpoint_binding(plan,'audio',control=state)
@@ -107,6 +104,9 @@ def execute_stage(plan, state):
         master = storyboard.build_storyboard(plan=plan,session_id=session_id,cfg=cfg,
             script=script,previous=previous,call_role=role_executor.call_json_role)
         control.commit_storyboard(plan,session_id,master,previous,source_manifest)
+        task = next(t for t in plan.execution_tasks if t.id=='plan.storyboard')
+        if task.status != TaskStatus.COMPLETED:
+            complete_task(plan,session_id,'plan.storyboard','coordinator')
         return control.wait_for_review(plan,state,'storyboard','batch')
     if action in {'batch','samples','repair'}:
         targets, pending = control.prepare_dispatch(plan,state)
@@ -158,7 +158,7 @@ def graph_for(plan, *, readonly=False, errors=None):
 
     def prepare(value):
         state = deepcopy(value['control'])
-        state.update(status='running', error=None, failure=None)
+        state.update(status='running', error=None, failure=None, error_ref=None, error_type=None, error_message=None)
         plan.production_context = state
         try:
             control.sync_routes(plan)

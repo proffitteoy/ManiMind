@@ -487,7 +487,14 @@ def _write_subtitle_file(
     entries: list[str] = []
     cursor = 0.0
     index = 1
-    for item in outline:
+    if timeline is not None:
+        from .caption_track import caption_entries
+        measured, _, _ = caption_entries({'script_outline':outline}, timeline)
+        for row in measured:
+            text = row['text'].replace('\r\n', ' ').replace('\n', ' ').replace('\r', ' ')
+            entries.append(f"{index}\n{_format_srt_time(row['start_seconds'])} --> {_format_srt_time(row['end_seconds'])}\n{text}\n")
+            index += 1
+    for item in (outline if timeline is None else []):
         duration = (segment_durations.get(item.get("segment_id"))
                     if segment_durations is not None else item.get("estimated_seconds"))
         if (isinstance(duration, bool) or not isinstance(duration, (int, float))
@@ -496,14 +503,6 @@ def _write_subtitle_file(
                 raise RuntimeError(f"subtitle_duration_missing:{item.get('segment_id')}")
             duration = 20
         narration = item.get("narration")
-        if timeline is not None:
-            span = timeline['segments'][item['segment_id']]
-            for sentence in span['sentences']:
-                start, end = cursor+sentence['start_seconds'], cursor+sentence['end_seconds']
-                entries.append(f"{index}\n{_format_srt_time(start)} --> {_format_srt_time(end)}\n{sentence['text']}\n")
-                index += 1
-            cursor += duration
-            continue
         chunks = _subtitle_chunks(narration) if isinstance(narration, str) else []
         total = sum(len(chunk) for chunk in chunks)
         local_cursor = cursor
@@ -540,6 +539,71 @@ def _is_real_wav(path: str | None) -> bool:
 
 
 
+def transition_plan(plan, rows=None, *, shots=None, authority='planner') -> dict:
+    """Validate optional visual edits against the unchanged WAV and measured pauses."""
+    from .artifact_store import read_project_output
+    from .audio_timeline import measured_audio_words, narration_identity
+    from .execution_control import digest
+    saved = read_project_output(plan, 'visual.transitions') if rows is None else None
+    if rows is None:
+        if not saved or not saved.get('transitions'):
+            return {}
+        rows = saved['transitions']
+    if not isinstance(rows, list):
+        raise ValueError('transition_list_required')
+    timing=json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
+    script=read_project_output(plan, 'narration.script')
+    shots=read_project_output(plan, 'storyboard.master').get('shots', []) if shots is None else shots
+    inputs={'waveform':timing['complete_audio_sha256'], 'narration':narration_identity(script),
+            'asr':timing.get('audio_quality',{}).get('complete_take_review',{}).get('report_sha256'),
+            'shots':digest([(s['shot_id'],s['start_sample'],s['end_sample']) for s in shots])}
+    if saved and saved.get('inputs') != inputs:
+        raise ValueError('transition_inputs_changed')
+    words=measured_audio_words(plan) if rows else []
+    pauses=[(a['end_sample'],b['start_sample']) for a,b in zip(words,words[1:]) if b['start_sample']>a['end_sample']]
+    starts={s['shot_id']:s['start_sample'] for s in shots}
+    previous=0
+    for row in rows:
+        if (not isinstance(row,dict) or set(row)!={'start_sample','end_sample','next_shot_id','style','reason'}
+                or type(row['start_sample']) is not int or type(row['end_sample']) is not int
+                or not previous<=row['start_sample']<row['end_sample']
+                or starts.get(row['next_shot_id'])!=row['end_sample'] or row['style']!='paper_cut'
+                or not isinstance(row['reason'],str) or not row['reason'].strip()
+                or not any(a<=row['start_sample']<row['end_sample']<=b for a,b in pauses)):
+            raise ValueError('transition_requires_measured_pause_before_next_shot')
+        previous=row['end_sample']
+    return {'inputs':inputs,'transitions':rows,'authority':saved.get('authority',authority) if saved else authority,
+            'writer':'production_control / Graph storyboard commit',
+            'consumers':['review and delivery video composition'],
+            'lifecycle':'this unchanged narration, recording, ASR and shot sample ranges',
+            'invalidation':'changed input binding; edits never shift or extend audio, captions or shots'}
+
+
+def _apply_transitions(plan, source: Path, output: Path) -> Path:
+    from .execution_control import run_logged_process
+    edit=transition_plan(plan)
+    if not edit:
+        return source
+    import wave
+    timing=json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
+    with wave.open(timing['complete_audio_path'],'rb') as audio: rate=audio.getframerate()
+    color=json.loads((Path(__file__).resolve().parents[2]/'configs/visual-style.json').read_text(encoding='utf-8'))['colors']['paper']
+    filters=[]
+    for row in edit['transitions']:
+        a,b=row['start_sample']/rate,row['end_sample']/rate
+        # Fade out and hold paper until the existing next-shot boundary. Never
+        # fade the outgoing image back in or use a duration-shortening xfade.
+        filters.append(f"fade=t=out:st={a:.9f}:d={min(.3,(b-a)/2):.9f}:color=0x{color.lstrip('#')}:enable='gte(t,{a:.9f})*lt(t,{b:.9f})'")
+    result=run_logged_process([_resolve_ffmpeg_path(),'-y','-i',str(source),'-vf',','.join(filters),
+        '-an','-c:v','libx264','-crf','18','-preset','fast','-pix_fmt','yuv420p','-movflags','+faststart',str(output)],
+        log_path=output.with_suffix('.log'),timeout=7200,progress_label='实测停顿转场')
+    if result.returncode or not output.is_file():
+        raise RuntimeError('transition_render_failed:'+str(output))
+    if abs(_probe_video_duration(str(source))-_probe_video_duration(str(output)))>1/30:
+        raise ValueError('transition_changed_video_duration')
+    return output
+
+
 def _build_final_video(
     *,
     plan: ProjectPlan,
@@ -571,12 +635,31 @@ def _build_final_video(
     normalized: dict[str, str] = {}
     profile = json.loads((Path(__file__).resolve().parents[2]/'configs/visual-style.json').read_text(encoding='utf-8'))
     timing_path = Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
-    timing = json.loads(timing_path.read_text(encoding='utf-8-sig')).get('segments', {}) if timing_path.is_file() else {}
+    timing_record = json.loads(timing_path.read_text(encoding='utf-8-sig')) if timing_path.is_file() else {}
+    timing = timing_record.get('segments', {})
+    from .artifact_store import read_project_output
+    shots={row['shot_id']:row for row in read_project_output(plan,'storyboard.master').get('shots',[])}
+    rate=None
+    if shots and timing_record.get('complete_audio_path'):
+        import wave
+        with wave.open(timing_record['complete_audio_path'],'rb') as audio:rate=audio.getframerate()
     for index, source in enumerate(segment_videos):
         target = video_dir/f'normalized-{index:03d}.mp4'
         filters = f"scale={profile['canvas']['width']}:{profile['canvas']['height']}:force_original_aspect_ratio=decrease,pad={profile['canvas']['width']}:{profile['canvas']['height']}:(ow-iw)/2:(oh-ih)/2:color=0x{profile['colors']['paper'].lstrip('#')},fps=30"
         segment_id = plan.segments[index].id
-        if segment_id in timing:
+        if rate and segment_id in shots:
+            shot=shots[segment_id]
+            first_frame=round(shot['start_sample']*30/rate)
+            last_frame=round(shot['end_sample']*30/rate)
+            frames=last_frame-first_frame
+            duration=frames/30
+            actual=_probe_video_duration(source)
+            if frames<=0 or actual<=0 or abs(actual-(shot['end_sample']-shot['start_sample'])/rate)>1:
+                return None,f'segment_timing_mismatch:{segment_id}:{actual}:{duration}'
+            # Quantize absolute boundaries once. Per-clip rounding accumulates
+            # drift and makes later shots miss their locked audio/subtitle times.
+            filters+=f",tpad=stop_mode=clone:stop_duration={max(0,duration-actual)+1/30:.9f},trim=end_frame={frames},setpts=PTS-STARTPTS"
+        elif segment_id in timing:
             duration = float(timing[segment_id]['duration_seconds'])
             actual = _probe_video_duration(source)
             if not math.isfinite(duration) or duration <= 0 or actual <= 0 or abs(actual-duration)>1.0:
@@ -679,6 +762,8 @@ def _build_final_video(
     merge_error = _concat_videos(segment_videos, merged_video, "concat-all.txt")
     if merge_error:
         return None, f"ffmpeg_merge_failed:{merge_error}"
+
+    merged_video = _apply_transitions(plan, merged_video, video_dir/'segments-with-transitions.mp4')
 
     if _is_real_wav(tts_output):
         final_video = video_dir / "final-with-audio.mp4"
@@ -832,6 +917,119 @@ def export_review_video(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     return result
 
 
+def _file_sha256(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream,'sha256').hexdigest()
+
+
+def _archive_delivery(plan, session_id, *, manifest_path, final_video, subtitle_file, audio_path):
+    """Publish an immutable finished-product snapshot; partial copies remain resumable."""
+    from .artifact_store import write_json
+    from .bootstrap import sanitize_identifier
+    from .execution_control import digest
+    output=Path(plan.runtime_layout.output_dir).resolve()
+    project=Path(plan.runtime_layout.project_context_dir).resolve()
+    root=(output.parent/'archives'/sanitize_identifier(plan.project_id)).resolve()
+    if not root.is_relative_to(output.parent):
+        raise RuntimeError('delivery_archive_path_outside_outputs')
+    sources={}
+    for name,value in {'delivery/final.mp4':final_video,'delivery/captions.srt':subtitle_file,
+                       'delivery/narration.wav':audio_path,'delivery/asset-manifest.json':manifest_path}.items():
+        if not value or not Path(value).is_file():
+            raise RuntimeError('delivery_archive_missing:'+name)
+        sources[name]=Path(value).resolve()
+    for kind in ('narration.script','storyboard.master','review.report'):
+        path=output_path_for_key(plan,session_id,f'{plan.project_id}.{kind}')
+        if not path.is_file():raise RuntimeError('delivery_archive_missing:'+kind)
+    for path in sorted((project/'artifacts').glob('*.json')):
+        sources['project/artifacts/'+path.name]=path
+    for name in ('timing_manifest.json','audio-timeline.json','spoken-narration.json',
+                 'narration-prosody.json','humanizer-evidence.json'):
+        path=project/name
+        if path.is_file():sources['project/'+name]=path
+    timing=json.loads((project/'timing_manifest.json').read_text(encoding='utf-8')) if (project/'timing_manifest.json').is_file() else {}
+    audio_report=timing.get('audio_quality',{}).get('complete_take_review',{}).get('report_path')
+    if audio_report:sources['project/audio-analysis.json']=Path(audio_report).resolve()
+    manifest=json.loads(Path(manifest_path).read_text(encoding='utf-8'))
+    suffixes={'.py','.html','.svg','.json','.png','.mp4','.mov','.wav','.srt','.css','.js','.ttf','.woff','.woff2'}
+    for record in manifest.get('approved_records',[]):
+        for name in record.get('artifact_files',[]):
+            path=Path(name).resolve()
+            if path.suffix.lower() not in suffixes:continue
+            if not path.is_relative_to(output):
+                raise RuntimeError('delivery_archive_asset_outside_outputs:'+str(path))
+            sources['shots/'+path.relative_to(output).as_posix()]=path
+    caption=output/'subtitles/caption-track.json'
+    if caption.is_file():
+        sources['captions/caption-track.json']=caption
+        for name in json.loads(caption.read_text(encoding='utf-8')).get('files',{}):
+            path=Path(name).resolve()
+            if path.suffix.lower() not in suffixes:continue
+            if not path.is_relative_to(output):raise RuntimeError('delivery_archive_caption_outside_outputs')
+            sources['captions/'+path.relative_to(output).as_posix()]=path
+    for index,name in enumerate(plan.source_bundle.source_paths()):
+        path=Path(name).resolve()
+        if path.suffix.lower() in {'.pdf','.md','.txt','.tex','.json','.csv','.tsv'}:
+            sources[f'sources/{index:03d}-'+path.name]=path
+    repo=Path(__file__).resolve().parents[2]
+    implementation=[*sorted((repo/'src/manimind').rglob('*.py')),*sorted((repo/'src/manimind/contracts').glob('*.json')),
+                    *sorted((repo/'resources/skills').rglob('*')),*sorted((repo/'resources/prompts').rglob('*.md')),
+                    *sorted((repo/'scripts').glob('*.py')),*sorted((repo/'scripts').glob('*.js')),*sorted((repo/'scripts').glob('*.ps1')),
+                    repo/'pyproject.toml',repo/'configs/visual-style.json']
+    code={path.relative_to(repo).as_posix():_file_sha256(path) for path in implementation if path.is_file()}
+    try:
+        revision=subprocess.run(['git','-C',str(repo),'rev-parse','HEAD'],capture_output=True,text=True,timeout=5,check=True).stdout.strip()
+    except (OSError,subprocess.SubprocessError):
+        revision=None  # Actual file hashes remain authoritative for an installed/dirty checkout.
+    context=plan.production_context or {}
+    generated={'project/decisions.json':{'approvals':context.get('approvals',[]),'versions':context.get('versions',{})},
+        'project/configuration.json':{'project_id':plan.project_id,'title':plan.title,
+            'math_language':plan.speech_policy.get('math_language'),
+            'scope':'allowlisted project settings; no environment or provider credentials'},
+        'implementation.json':{'git_revision':revision,'files':code,'source_tree_sha256':digest(code),
+            'scope':'actual production implementation fingerprints; git revision alone may not describe dirty files'}}
+    data={name:json.dumps(value,ensure_ascii=False,indent=2).encode('utf-8') for name,value in generated.items()}
+    inventory=[]
+    for name,path in sorted(sources.items()):
+        if not path.is_file():raise RuntimeError('delivery_archive_missing:'+str(path))
+        inventory.append({'path':name,'sha256':_file_sha256(path),'bytes':path.stat().st_size})
+    inventory.extend({'path':name,'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw)} for name,raw in sorted(data.items()))
+    scope='finished product and production evidence; not a portable execution checkpoint'
+    identity=digest({'project_id':plan.project_id,'files':inventory,'scope':scope})
+    record={'version':1,'archive_id':identity,'project_id':plan.project_id,'scope':scope,'files':inventory}
+    target=root/identity
+    pending=root/('.'+identity+'.pending')
+    if target.exists():
+        try:
+            intact=(json.loads((target/'manifest.json').read_text(encoding='utf-8'))==record
+                and all((target/row['path']).resolve().is_relative_to(target.resolve())
+                        and (target/row['path']).is_file() and _file_sha256(target/row['path'])==row['sha256']
+                        and (target/row['path']).stat().st_size==row['bytes'] for row in inventory))
+        except (OSError,ValueError):
+            intact=False
+        if not intact:
+            raise RuntimeError('delivery_archive_changed:'+str(target))
+    else:
+        pending.mkdir(parents=True,exist_ok=True)
+        for row in inventory:
+            destination=pending/row['path']
+            if not destination.resolve().is_relative_to(pending.resolve()):
+                raise RuntimeError('delivery_archive_path_outside_staging')
+            destination.parent.mkdir(parents=True,exist_ok=True)
+            if not destination.is_file() or _file_sha256(destination)!=row['sha256']:
+                if row['path'] in sources:shutil.copyfile(sources[row['path']],destination)
+                else:destination.write_bytes(data[row['path']])
+            if (_file_sha256(destination)!=row['sha256'] or destination.stat().st_size!=row['bytes'] or
+                    row['path'] in sources and _file_sha256(sources[row['path']])!=row['sha256']):
+                raise RuntimeError('delivery_archive_source_changed:'+row['path'])
+        write_json(pending/'manifest.json',record)
+        os.rename(pending,target)
+    reference={'archive_id':identity,'path':str(target),'manifest':str(target/'manifest.json'),
+               'manifest_sha256':_file_sha256(target/'manifest.json')}
+    write_json(output/'artifacts'/(plan.project_id+'.delivery.archive.json'),reference)
+    return reference
+
+
 def _finalize_delivery(
     plan: ProjectPlan,
     session_id: str,
@@ -982,14 +1180,21 @@ def _finalize_delivery(
             )
 
     _log_finalize(session_id, "video", "building final video")
-    final_video, final_video_error = _build_final_video(
-        plan=plan,
-        session_id=session_id,
-        output_dir=Path(plan.runtime_layout.output_dir),
-        approved_records=approved_records,
-        tts_output=tts_output,
-    )
-    if final_video and not final_video_error and managed:
+    prior_path=output_path_for_key(plan,session_id,f'{plan.project_id}.asset.manifest')
+    try:
+        prior=json.loads(prior_path.read_text(encoding='utf-8')) if prior_path.is_file() else {}
+    except (OSError,ValueError):
+        prior={}
+    reusable=(prior.get('delivery_input_bindings')==report['input_bindings'] and isinstance(prior.get('delivery_bindings'),dict)
+              and all(prior.get(key) and prior[key] in prior['delivery_bindings'] for key in ('final_video','subtitle_file','tts_output'))
+              and all(Path(name).is_file() and _file_sha256(name)==sha for name,sha in prior['delivery_bindings'].items()))
+    if reusable:
+        final_video,final_video_error=prior['final_video'],None
+    else:
+        final_video, final_video_error = _build_final_video(
+            plan=plan, session_id=session_id, output_dir=Path(plan.runtime_layout.output_dir),
+            approved_records=approved_records, tts_output=tts_output)
+    if final_video and not final_video_error and managed and not reusable:
         from .caption_track import current_caption_track, overlay_captions
         final_video = overlay_captions(final_video,current_caption_track(plan,required=True),
                                       Path(plan.runtime_layout.output_dir)/'final-with-captions.mp4')
@@ -1043,6 +1248,10 @@ def _finalize_delivery(
             "final_video": final_video,
             "final_video_error": final_video_error,
             "video_tracks": video_tracks,
+            "delivery_input_bindings":report['input_bindings'],
+            "archive_reference_file":str(Path(plan.runtime_layout.output_dir)/'artifacts'/(plan.project_id+'.delivery.archive.json')),
+            "delivery_bindings":{str(path):_file_sha256(path) for path in (final_video,subtitle_path,tts_output)
+                                 if path and Path(path).is_file()},
             "summary": {
                 "approved_count": len(approved_records),
                 "has_audio": tts_output is not None,
@@ -1081,6 +1290,12 @@ def _finalize_delivery(
         raise RuntimeError(f"package_start_failed:{package_start.reason}")
     _log_finalize(session_id, "package", "package.delivery in_progress")
 
+    archive=_archive_delivery(plan,session_id,manifest_path=manifest_path,final_video=final_video,
+                              subtitle_file=subtitle_path,audio_path=tts_output)
+    _log_finalize(session_id,'archive','archive='+archive['path'])
+    if report['input_bindings'] != review_input_bindings(plan,review_session):
+        raise RuntimeError('review_inputs_changed_during_archive')
+
     package_complete = update_execution_task_status(
         plan=plan,
         task_id="package.delivery",
@@ -1097,6 +1312,7 @@ def _finalize_delivery(
     return {
         "project_id": plan.project_id,
         "asset_manifest": str(manifest_path),
+        "archive":archive,
         "tts_output": tts_output,
         "tts_error": tts_error,
         "subtitle_file": subtitle_path,

@@ -248,11 +248,46 @@ def test_rework_preview_is_local_read_only_and_rejects_unknown_shots(plan):
     assert not list(Path(plan.runtime_layout.session_context_root).rglob('feedback-*.json'))
 
 
+def test_multiple_visual_repairs_resolve_all_targets_before_any_state_write(plan):
+    state_path(plan).unlink()
+    write(plan,'storyboard.master',{'shots':[
+        {'shot_id':'s1','text_spans':[{'start_char':0,'end_char':2}],'renderer':'html'},
+        {'shot_id':'s2','text_spans':[{'start_char':2,'end_char':4}],'renderer':'manim'}]})
+    repairs=[{'shot_id':'s2','reason':'左右点使用同一参数'}, {'shot_id':'s1','reason':'修复标签重叠'}]
+    preview=rework_preview(plan,'final',repairs=repairs)
+    assert preview['shot_targets']==['s1','s2'] and preview['audio_locked']
+    with pytest.raises(ValueError):
+        rework_preview(plan,'final',repairs=[*repairs,{'shot_id':'missing','reason':'不存在'}])
+    with pytest.raises(ValueError,match='duplicate'):
+        rework_preview(plan,'final',repairs=[repairs[0],repairs[0]])
+    assert not state_path(plan).exists()
+
+
 def test_explicit_rework_preview_does_not_count_existing_facts_as_free_reuse(plan):
     for key in ('research.summary','glossary','formula.catalog'):
         write(plan,key,{'value':'candidate'})
     assert work_list(plan,'facts')['totals']['estimated_sends']>0  # still includes writing and audits
     assert rework_preview(plan,'facts')['work_list']['totals']['estimated_sends']>0
+
+
+def test_title_return_preview_is_zero_send_and_ordinary_feedback_supersedes_it(plan,monkeypatch):
+    import hashlib
+    from manimind.production_control import latest_visual_repair
+    state_path(plan).unlink()
+    write(plan,'storyboard.master',{'shots':[
+        {'shot_id':'s1','text_spans':[{'start_char':0,'end_char':2}],'renderer':'html'}]})
+    source=Path(plan.runtime_layout.output_dir)/'html/s1/s1/slots.json'
+    source.parent.mkdir(parents=True,exist_ok=True)
+    source.write_bytes(json.dumps({'css':'css','markup':'markup','cue_code':'cue'}).encode())
+    repair={'kind':'title_only','shot_id':'s1','base_candidate_sha256':hashlib.sha256(source.read_bytes()).hexdigest(),
+            'changes':{'title':'明确新标题'}}
+    preview=rework_preview(plan,'final',repairs=[repair])
+    assert preview['work_list']['totals']['estimated_sends']==0
+    assert preview['work_list']['pricing']['unknown_cost_sends']==0
+    assert not state_path(plan).exists()
+    monkeypatch.setattr('manimind.production_control.active_feedback',lambda _: [
+        {'repairs':[repair]}, {'shot_targets':['s1'],'reason':'现在调整图形布局'}])
+    assert latest_visual_repair(plan,'s1') is None
 
 
 def test_interrupted_storyboard_keeps_first_request_inputs_stable_for_response_reuse(plan,monkeypatch):

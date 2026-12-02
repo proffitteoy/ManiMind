@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import nullcontext
 from functools import wraps
 import hashlib
 import json
@@ -42,6 +43,30 @@ def _safe_id(value: str) -> str:
     return re.sub(r"[^0-9A-Za-z_-]+", "-", value).strip("-").lower() or "segment"
 
 
+def _inspect_video(path, shared_context, *, include_storyboard_events=True, **kwargs):
+    from .performance import render_event, render_measurement
+    scheduler = shared_context.get('render_scheduler')
+    entry = shared_context.get('_swiss_shot') or next(iter(shared_context.get('storyboard_outline', [])), {})
+    if entry.get('key_times'):
+        kwargs['key_times'] = list(dict.fromkeys([*kwargs.get('key_times', []), *entry['key_times']]))
+    if include_storyboard_events:
+        board = next(iter(shared_context.get('storyboard_outline', [])), {})
+        duration = (entry['end_seconds']-entry['start_seconds'] if 'end_seconds' in entry else
+                    board.get('duration_seconds', board.get('estimated_seconds', 0)))
+        events = [duration*beat['end_fraction'] for beat in board.get('visual_beats', [])
+                  if isinstance(beat.get('end_fraction'), (int,float)) and 0<=beat['end_fraction']<=1]
+        if events:
+            kwargs['key_times'] = sorted(set(events))
+    with render_measurement(phase='qa'):
+        with scheduler.slot('qa', str(path)) if scheduler else nullcontext():
+            quality = inspect_video(path, **kwargs)
+            evidence = quality if isinstance(quality,dict) else {}
+            render_event('qa_finished', video_sha256=evidence.get('video_sha256'),
+                         qa_key=evidence.get('qa_key'), reused=evidence.get('reused', False),
+                         technical_status=evidence.get('technical_status'))
+            return quality
+
+
 def _worker_task_payload(task: ExecutionTask) -> dict[str, Any]:
     # Progress/status are display projections; including them would change the
     # work identity when reopening the same checkpoint after a tool completes.
@@ -49,7 +74,7 @@ def _worker_task_payload(task: ExecutionTask) -> dict[str, Any]:
             if key not in {'status', 'blocked_reason', 'blocked_at', 'last_progress', 'last_progress_at'}}
 
 
-def _render_environment_key(backend, *, quality=None, executable=None):
+def _render_environment_key(backend, *, quality=None, executable=None, details=False):
     """Partition reusable renderer data independently of OCR and QA rules."""
     from .bootstrap import repo_root
     from .execution_control import digest
@@ -77,12 +102,20 @@ def _render_environment_key(backend, *, quality=None, executable=None):
         if tool:
             path = Path(tool).resolve()
             identities[str(path)] = [path.stat().st_size, path.stat().st_mtime_ns] if path.is_file() else None
-    return digest({'backend': backend, 'quality': quality,
+    inputs = {'backend': backend, 'quality': quality,
         'canvas': canvas,
         'adapter': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         'files': {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()},
         'tools': identities, 'fps': os.environ.get('MANIMIND_RENDER_FPS', '30') if backend in {'html','svg'} else None,
-        'chrome_gpu': os.environ.get('MANIMIND_CHROME_GPU')})
+        'chrome_gpu': os.environ.get('MANIMIND_CHROME_GPU')}
+    if details:
+        fonts = str((skill/'fonts').resolve())
+        assets = {name:value for name,value in inputs['files'].items() if str(Path(name).resolve()).startswith(fonts+os.sep)}
+        return {'assets':assets,
+                'parameters':{key:inputs[key] for key in ('backend','quality','canvas','fps','chrome_gpu')},
+                'implementation':{'adapter':inputs['adapter'],'tools':inputs['tools'],
+                    'files':{name:value for name,value in inputs['files'].items() if name not in assets}}}
+    return digest(inputs)
 
 
 def _manim_executable(backend):
@@ -323,6 +356,9 @@ def _controlled_worker(function):
         shot = shared.get('_swiss_shot')
         entry = next((s for s in local.get('storyboard_outline', []) if s.get('segment_id') == segment.id), {})
         target = shot['shot_id'] if shot else segment.id
+        from .production_control import latest_visual_repair
+        latest_repair = latest_visual_repair(plan, target)
+        title_repair = latest_repair if latest_repair and latest_repair.get('kind')=='title_only' else None
         previous_source = None
         if load_control(plan).get('revisions',{}).get(target,0) or load_control(plan).get('revisions',{}).get(segment.id,0):
             kind=task.owner_role.removesuffix('_worker')
@@ -347,6 +383,13 @@ def _controlled_worker(function):
                 'formulas': shared.get('formula_catalog'), 'revision': [load_control(plan).get('revisions',{}).get(segment.id,0),load_control(plan).get('revisions',{}).get(target,0)],
                 'timing': timing.get('segments', {}).get(segment.id),
                 'rules': hashlib.sha256((Path(__file__).resolve().parents[2] / 'configs/visual-style.json').read_bytes()).hexdigest()}
+        if title_repair:
+            if not shot or task.owner_role != 'html_worker' or previous_source is None:
+                raise ValueError('title_only_requires_parent_html_slots')
+            from .swiss_production import title_only_slots
+            local['_title_only_source'] = title_only_slots(title_repair, previous_source.read_bytes())
+            local['_swiss_shot'] = {**shot, 'title': title_repair['changes']['title']}
+            deps['title_only'] = title_repair
         from .visual_quality import _quality_environment_key
         adapter = args[0] if args else None
         backend = getattr(adapter, 'backend', task.owner_role.removesuffix('_worker'))
@@ -361,6 +404,8 @@ def _controlled_worker(function):
                           profile=task.owner_role.removesuffix('_worker'), target=target,
                           dependencies=deps, recipe='render'):
             current_task().update(render_environment_key=renderer_key, quality_environment_key=quality_key)
+            if title_repair:
+                current_task().update(programmatic_source=local['_title_only_source'], title_only_repair=title_repair)
             from .artifact_store import write_json as _write_json
             from .runtime_store import _append_jsonl
             from .production_assets import visual_bindings
@@ -375,11 +420,44 @@ def _controlled_worker(function):
                 frozen = origin / 'initial-source.json'
                 if not frozen.is_file():
                     # Freeze before the first candidate can overwrite the output.
-                    # Missing old source is also a stable input, not a reason to
-                    # read the new candidate as a different starting point later.
-                    _write_json(frozen, {'source': previous_source.read_text(encoding='utf-8-sig')[:24000]
-                                        if previous_source.is_file() else None})
-                local['_previous_source'] = json.loads(frozen.read_text(encoding='utf-8'))['source']
+                    if not previous_source.is_file():
+                        raise RequestBlocked('repair_parent_source_missing')
+                    raw = previous_source.read_bytes()
+                    source_file = origin / 'initial-source.txt'
+                    source_file.parent.mkdir(parents=True, exist_ok=True)
+                    if source_file.exists():
+                        if source_file.read_bytes()!=raw:
+                            raise RequestBlocked('repair_parent_source_changed')
+                    else:
+                        with source_file.open('xb') as handle:
+                            handle.write(raw)
+                    _write_json(frozen, {'source_artifact': str(source_file),
+                        'parent_source_sha256': hashlib.sha256(raw).hexdigest(), 'source_exists': True,
+                        'parent_candidate_id': digest([str(previous_source), hashlib.sha256(raw).hexdigest()])})
+                parent = json.loads(frozen.read_text(encoding='utf-8'))
+                if 'source' in parent:
+                    if ('source_sha256' in parent and parent['source_sha256'] !=
+                            (hashlib.sha256(parent['source'].encode('utf-8')).hexdigest() if parent['source'] is not None else None)):
+                        raise RequestBlocked('agent_initial_source_changed')
+                    # Old snapshots have no completeness proof at the former cap.
+                    if parent['source'] is None or len(parent['source']) >= 24000:
+                        raise RequestBlocked('repair_legacy_parent_completeness_unknown')
+                    raw = parent['source'].encode('utf-8')
+                    source_file = origin / 'initial-source.txt'
+                    if not source_file.exists():
+                        source_file.write_bytes(raw)
+                    parent = {'source_artifact': str(source_file), 'source_exists': True,
+                              'parent_source_sha256': hashlib.sha256(raw).hexdigest(),
+                              'parent_candidate_id': digest(parent)}
+                source_file = Path(parent['source_artifact']).resolve()
+                if not source_file.is_relative_to(origin.resolve()) or hashlib.sha256(source_file.read_bytes()).hexdigest()!=parent['parent_source_sha256']:
+                    raise RequestBlocked('repair_parent_source_changed')
+                current_task()['parent_source'] = parent
+                local['_source_context'] = {**parent, 'mode':'repair',
+                    'must_preserve':['未指定修改的正文、数据、图形和时间轴'],
+                    'acceptance_checks':['本次明确返修要求', '当前源码、媒体和QA身份一致']}
+            else:
+                local['_source_context'] = {'mode':'generate', 'source_exists':False, 'parent_source_sha256':None}
             dependency=digest({'inputs':deps,'rules':visual_bindings(),'renderer':renderer_key,'qa':quality_key,
                 'adapter':hashlib.sha256(Path(__file__).with_name('worker_adapters.py').read_bytes()).hexdigest()})
             cache=root/'tool-results'/task.id/(dependency+'.json')
@@ -391,13 +469,19 @@ def _controlled_worker(function):
                                             'metadata':record['metadata']}])
                     _append_jsonl(Path(plan.runtime_layout.session_context_root)/kwargs['session_id']/'reuse-events.jsonl',
                                   {'kind':'tool_result','task_id':task.id,'dependency':dependency,'at':now()})
-                    metadata = {**record['metadata'], 'tool_cache_hit': True}
+                    from .performance import cache_observation
+                    metadata = {**record['metadata'], 'tool_cache_hit': True,
+                        'tool_cache':cache_observation(cache.parent, {'inputs':dependency}, layer='tool_result', hit=True,
+                            artifact_sha256=digest(record['bindings']))}
                     if isinstance(metadata.get('llm_generation'), dict):
                         generation = metadata['llm_generation']
                         metadata['llm_generation'] = {**generation, 'request': {
                             **generation.get('request', {}), 'cache_hit': True, 'new_sends': 0}}
                     return WorkerRunResult(task.owner_role,segment.id,record['summary'],record['artifact_files'],metadata)
+            from .performance import cache_observation
+            tool_cache = cache_observation(cache.parent, {'inputs':dependency}, layer='tool_result', hit=False)
             result=function(*args, **kwargs)
+            result.metadata['tool_cache'] = tool_cache
             require_media_quality([{'segment_id':segment.id,'artifact_files':result.artifact_files,'metadata':result.metadata}])
             _write_json(cache,{'summary':result.summary,'artifact_files':result.artifact_files,'metadata':result.metadata,
                 'bindings':{p:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in result.artifact_files}})
@@ -438,14 +522,16 @@ class HtmlWorkerAdapter:
                     raise WorkerExecutionError('swiss_concat_ffmpeg_required')
                 inputs = out_dir/'shots.concat.txt'
                 inputs.write_text(''.join("file '"+Path(r.metadata['shot_record']['video_path']).resolve().as_posix().replace("'", "'\\''")+"'\n" for r in results), encoding='utf-8')
-                subprocess.run([ffmpeg, '-y', '-f', 'concat', '-safe', '0', '-i', str(inputs), '-c', 'copy', str(video_path)],
-                               capture_output=True, check=True, timeout=180)
+                scheduler = shared_context.get('render_scheduler')
+                with scheduler.slot('ffmpeg', task.id) if scheduler else nullcontext():
+                    subprocess.run([ffmpeg, '-y', '-f', 'concat', '-safe', '0', '-i', str(inputs), '-c', 'copy', str(video_path)],
+                                   capture_output=True, check=True, timeout=180)
             samples = [{**sample, 'shot_id':s['shot_id'], 'time_seconds':sample['time_seconds']+s['start_seconds']}
                        for s, r in zip(shots, results) for sample in r.metadata['visual_quality']['samples']]
             quality = {'version':2, 'status':'pass', 'video_sha256':sha(video_path), 'samples':samples,
                        'method':'each physical shot inspected in its actual MP4; segment assembled in the same order'}
             if len(results) > 1:
-                quality = inspect_video(video_path, key_times=[s['start_seconds']+(s['end_seconds']-s['start_seconds'])*f
+                quality = _inspect_video(video_path, shared_context, key_times=[s['start_seconds']+(s['end_seconds']-s['start_seconds'])*f
                     for s in shots for f in KEY_FRACTIONS])
             quality_path = video_path.with_suffix('.visual-quality.json')
             quality['report_path'] = str(quality_path.resolve())
@@ -492,7 +578,7 @@ class HtmlWorkerAdapter:
             "visual_master": shared_context.get('visual_master'),
             "renderer_contract": "母版已有固定cue/tws引擎与导出桥接，不能注册新timeline；只填css/markup/cue_code，保持母版和底盘。",
             "repair_feedback": shared_context.get('_html_repair'),
-            'current_source':shared_context.get('_previous_source'),
+            'current_source':shared_context.get('_source_context'),
             "narrative_contract": shared_context.get("narrative_contract"),
             "audience": plan.source_bundle.audience,
             "style_refs": plan.source_bundle.style_refs,
@@ -520,13 +606,14 @@ class HtmlWorkerAdapter:
             packet=bundle.packet,
             prompt_sections=bundle.prompt_sections,
         )
-        cfg = load_llm_runtime_config()
+        cfg = None if current_task().get('programmatic_source') is not None else load_llm_runtime_config()
         t0 = time.perf_counter()
         artifact_files = [str(html_path)] + [str(p) for p in sorted((out_dir/'fonts').iterdir()) if p.is_file()]
         video_path = out_dir / 'scene.mp4'
         slots_path = out_dir / 'slots.json'
         browser_report = video_path.with_suffix('.render.json')
         render_environment = shared_context.get('_render_environment_key') or _render_environment_key('html')
+        render_inputs = _render_environment_key('html', details=True)
         checked = {}
         def validate_html(html_text):
             attempt = checked.get('attempts',0)+1
@@ -540,12 +627,17 @@ class HtmlWorkerAdapter:
                 scheduling = ({'scheduler':shared_context['render_scheduler'],'task_id':task.id,
                                'priority':segment.estimated_seconds} if shared_context.get('render_scheduler') else {})
                 render_key = digest([sha(html_path), render_environment])
+                if current_task():
+                    current_task().setdefault('render_measurement', {}).update(render_key=render_key)
                 render_cache = out_dir/'render-cache'/render_key
                 frozen_video, frozen_browser = render_cache/'scene.mp4', render_cache/'scene.render.json'
                 receipt = render_cache/'binding.json'
                 saved = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
                 reused = bool(saved.get('bindings') and all(Path(p).is_file() and sha(Path(p))==value
                     for p,value in saved.get('bindings',{}).items()))
+                from .performance import cache_observation
+                checked['cache'] = cache_observation(out_dir/'render-cache', {'source':sha(html_path), **render_inputs},
+                    layer='render', hit=reused, artifact_sha256=sha(frozen_video) if reused else None)
                 checked.update(render_key=render_key, render_reused=reused, render_started=False)
                 if reused:
                     shutil.copyfile(frozen_video, video_path)
@@ -562,7 +654,8 @@ class HtmlWorkerAdapter:
                             'issues':preflight_report.get('errors',[]),'chart_area_fraction':preflight_report.get('chart_area_fraction'),
                             'minimum_chart_area_fraction':.55}
                         raise error
-                    inspect_video(preflight,key_times=[float(index) for index in range(len(KEY_FRACTIONS))])
+                    _inspect_video(preflight,shared_context,include_storyboard_events=False,
+                                   key_times=[float(index) for index in range(len(KEY_FRACTIONS))])
                     checked['render_started'] = True
                     render_html_to_video(out_dir,video_path,min_chart_area=0,**scheduling)
                 browser = json.loads(browser_report.read_text(encoding='utf-8'))
@@ -575,7 +668,12 @@ class HtmlWorkerAdapter:
                     shutil.copyfile(browser_report,frozen_browser)
                     _write_json(receipt, {'render_key':render_key, 'bindings':{str(p):sha(p) for p in (frozen_video,frozen_browser)}})
                 checked.update(render_key=render_key, render_reused=reused)
-                quality = inspect_video(frozen_video,key_times=[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS])
+                problem_times = [row['time_seconds'] for row in browser.get('layout_samples', [])
+                    if row.get('text_overlap_warnings') or row.get('text_visibility_warnings')][:8]
+                quality = _inspect_video(frozen_video,shared_context,key_times=[
+                    *[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS], *problem_times])
+                quality['layout_diagnostics'] = browser.get('layout_samples', [])
+                quality['layout_report_path'] = str(browser_report)
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
                 from .failure import failure_feedback
                 feedback = failure_feedback(exc)
@@ -696,7 +794,7 @@ class SvgWorkerAdapter:
         svg_path = out_dir / "scene.svg"
 
         payload = {
-            'current_source':shared_context.get('_previous_source'),
+            'current_source':shared_context.get('_source_context'),
             "project_id": plan.project_id,
             "project_title": plan.title,
             "visual_references": visual_reference_context(),
@@ -750,7 +848,7 @@ class SvgWorkerAdapter:
                 scheduling = ({'scheduler':shared_context['render_scheduler'],'task_id':task.id,
                                'priority':segment.estimated_seconds} if shared_context.get('render_scheduler') else {})
                 render_html_to_video(out_dir,video_path,**scheduling)
-                checked['quality'] = inspect_video(video_path)
+                checked['quality'] = _inspect_video(video_path,shared_context)
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
                 raise WorkerExecutionError('svg_render_or_visual_quality_failed:'+str(exc)) from exc
             return svg_text
@@ -866,7 +964,7 @@ class ManimWorkerAdapter:
         shared_context: dict[str, Any],
     ) -> dict[str, Any]:
         return {
-            'current_source':shared_context.get('_previous_source'),
+            'current_source':shared_context.get('_source_context'),
             "project_id": plan.project_id,
             "project_title": plan.title,
             "visual_references": visual_reference_context(),
@@ -908,6 +1006,7 @@ class ManimWorkerAdapter:
         out_dir.mkdir(parents=True, exist_ok=True)
         environment_key = shared_context.get('_render_environment_key') or _render_environment_key(
             self.backend, quality=self.quality, executable=manim_bin)
+        render_inputs = _render_environment_key(self.backend, quality=self.quality, executable=manim_bin, details=True)
         media_dir = out_dir / "media" / self.backend / environment_key
         media_dir.mkdir(parents=True, exist_ok=True)
 
@@ -955,11 +1054,16 @@ class ManimWorkerAdapter:
                 from .execution_control import digest
                 from .runtime_store import _write_json
                 render_key = digest([current_code, environment_key])
+                if current_task():
+                    current_task().setdefault('render_measurement', {}).update(render_key=render_key)
                 cached = media_dir/(render_key+'.json')
                 with _work_lock(out_dir):
                     saved = json.loads(cached.read_text(encoding='utf-8')) if cached.is_file() else {}
                     reused = bool(saved.get('bindings') and all(Path(p).is_file() and
                         hashlib.sha256(Path(p).read_bytes()).hexdigest()==value for p,value in saved['bindings'].items()))
+                    from .performance import cache_observation
+                    checked['cache'] = cache_observation(media_dir, {'source':hashlib.sha256(current_code.encode()).hexdigest(), **render_inputs},
+                        layer='render', hit=reused, artifact_sha256=saved.get('video_sha256'))
                     checked.update(render_key=render_key, render_reused=reused, render_started=False)
                     if reused:
                         source_mp4 = Path(saved['video_path'])
@@ -991,7 +1095,7 @@ class ManimWorkerAdapter:
                                 for p in (frozen_video,attempt_scene,attempt_log)}})
                     shutil.copyfile(frozen_video,output_mp4)
                 checked.update(render_key=render_key, render_reused=reused)
-                checked['quality'] = inspect_video(frozen_video)
+                checked['quality'] = _inspect_video(frozen_video,shared_context)
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
                 from .failure import failure_feedback
                 feedback = failure_feedback(exc)
@@ -1149,7 +1253,8 @@ def render_html_to_video(html_dir: Path, output_path: Path, *, fps: int = 30, sa
     from contextlib import nullcontext
     from .performance import render_allocation, render_environment
     from .execution_control import run_logged_process
-    slot = scheduler.slot('html',task_id or output_path.stem,priority=priority) if scheduler else nullcontext(render_allocation(1)['threads_per_worker'])
+    slot = scheduler.slot('html',task_id or output_path.stem,priority=priority,
+                          phase='preflight' if sample_fractions else 'render') if scheduler else nullcontext(render_allocation(1)['threads_per_worker'])
     with slot as threads:
         env = render_environment(threads)
         if task_id:env['MANIMIND_RENDER_TASK_ID'] = task_id

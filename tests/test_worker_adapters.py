@@ -1,5 +1,6 @@
 """真实 worker 适配层测试。"""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -123,7 +124,9 @@ def test_worker_cache_rechecks_media_and_keeps_the_original_rework_source(tmp_pa
 
     @_controlled_worker
     def render(**kwargs):
-        starting_sources.append(kwargs['shared_context']['_previous_source'])
+        context = kwargs['shared_context']
+        assert '_previous_source' not in context
+        starting_sources.append(Path(context['_source_context']['source_artifact']).read_text(encoding='utf-8'))
         previous.write_text('current generated candidate', encoding='utf-8')
         artifact.write_bytes(b'verified fixture media')
         return WorkerRunResult(task.owner_role, segment.id, 'complete', [str(artifact)], {'attempts': 1})
@@ -142,9 +145,16 @@ def test_worker_cache_rechecks_media_and_keeps_the_original_rework_source(tmp_pa
         assert '_previous_source' not in shared
         origin = next(iter(state['agent_work_refs'].values()))
         assert origin['origin_session'] == 'origin'
-        assert json.loads(Path(origin['path'], 'initial-source.json').read_text(encoding='utf-8')) == {
-            'source': 'original approved source'}
+        frozen = json.loads(Path(origin['path'], 'initial-source.json').read_text(encoding='utf-8'))
+        assert Path(frozen['source_artifact']).read_text(encoding='utf-8')=='original approved source'
+        assert frozen['parent_source_sha256']==hashlib.sha256(b'original approved source').hexdigest()
         assert not (Path(plan.runtime_layout.session_context_root) / 'reopened' / 'agent-work').exists()
+        frozen = Path(origin['path'], 'initial-source.json')
+        changed = json.loads(frozen.read_text(encoding='utf-8'))
+        Path(changed['source_artifact']).write_bytes(b'modified frozen original')
+        with pytest.raises(requests.RequestBlocked, match='repair_parent_source_changed'):
+            render(plan=plan, segment=segment, task=task, session_id='reopened', shared_context=shared)
+        assert starting_sources == ['original approved source', 'original approved source']
     finally:
         plan.production_context = None
 
@@ -178,7 +188,10 @@ def _worker_tool_reply(text: str, messages: list[dict]) -> dict:
     source_sha = next((value['source_sha256'] for _, value in reversed(results)
                        if 'source_sha256' in value), None)
     if not results:
-        name, arguments = 'write_source', {'content': text}
+        restored = any(message['role']=='user' and '已恢复未提交候选' in str(message.get('content')) for message in messages)
+        name, arguments = ('read_source', {}) if restored else ('write_source', {'content': text})
+    elif results[-1][0] == 'read_source':
+        name, arguments = 'write_source', {'content': text, 'expected_sha256':source_sha}
     elif results[-1][0] == 'write_source':
         name, arguments = 'check_source', {'source_sha256': source_sha}
     elif results[-1][0] == 'check_source':
@@ -266,6 +279,82 @@ def test_svg_adapter_renders_svg_file(
     )
     assert result.artifact_files
     assert Path(result.artifact_files[0]).exists()
+
+
+@pytest.mark.parametrize('kind', ['html', 'svg', 'manim'])
+def test_rework_can_patch_the_complete_original_source_without_rewriting(tmp_path, monkeypatch, kind):
+    from test_execution_control import Response
+    from production_fixtures import swiss_slots
+
+    _install_text_stub(monkeypatch)
+    plan = _plan(tmp_path)
+    segment, shared = plan.segments[0], _shared_context()
+    preserved = 'preserve unchanged content ' * 1200
+    if kind == 'html':
+        slots = swiss_slots()
+        slots['markup'] += '<!--' + preserved + '--><div>old-label</div>'
+        original = json.dumps(slots, ensure_ascii=False)
+        previous = Path(plan.runtime_layout.output_dir) / kind / segment.id / shared['swiss_shots'][0]['shot_id'] / 'slots.json'
+        adapter = HtmlWorkerAdapter()
+    elif kind == 'svg':
+        original = '<svg xmlns="http://www.w3.org/2000/svg"><!--' + preserved + '--><text>old-label</text></svg>'
+        previous = Path(plan.runtime_layout.output_dir) / kind / segment.id / 'scene.svg'
+        adapter = SvgWorkerAdapter()
+    else:
+        original = ("from manim import *\nclass SegmentSeg1Scene(Scene):\n"
+                    "    def construct(self):\n        self.add(Text('old-label'))\n# " + preserved + '\n')
+        original = original.replace('\n', '\r\n')
+        previous = Path(plan.runtime_layout.output_dir) / kind / segment.id / 'scene.py'
+        monkeypatch.setenv('MANIMIND_MANIM_BACKEND', 'manimce')
+        monkeypatch.setenv('MANIMIND_MANIM_PATH', str(tmp_path / 'manim'))
+        (tmp_path / 'manim').write_bytes(b'fixture executable; rendering is replaced below')
+        def render(**kwargs):
+            (kwargs['media_dir'] / 'SegmentSeg1Scene.mp4').write_bytes(b'fixture video')
+            return True, 'ok'
+        monkeypatch.setattr('manimind.worker_adapters._render_scene', render)
+        adapter = ManimWorkerAdapter()
+    previous.parent.mkdir(parents=True, exist_ok=True)
+    previous.write_bytes(original.encode('utf-8'))
+    monkeypatch.setattr('manimind.production_control.load_control', lambda _: {'revisions': {segment.id: 1}})
+    revised = original.replace('old-label', 'new-label')
+    source_sha = hashlib.sha256(revised.encode()).hexdigest()
+    calls, pages = [], []
+
+    def send(req, timeout):
+        messages = json.loads(req.data)['messages']
+        result = next((json.loads(message['content']) for message in reversed(messages) if message['role'] == 'tool'), None)
+        if not calls:
+            name, arguments = 'read_source', {}
+        elif calls[-1] == 'read_source':
+            assert result['source_sha256'] == hashlib.sha256(original.encode()).hexdigest()
+            assert result['offset'] == sum(len(page) for page in pages)
+            pages.append(result['source'])
+            if result['next_offset'] is not None:
+                name, arguments = 'read_source', {'offset': result['next_offset']}
+            else:
+                assert ''.join(pages) == original, 'rework must start with the complete original source'
+                name, arguments = 'patch_source', {'expected_sha256': result['source_sha256'], 'old': 'old-label', 'new': 'new-label'}
+        elif calls[-1] == 'patch_source':
+            assert result['source_sha256'] == source_sha
+            name, arguments = 'render_candidate', {'source_sha256': source_sha}
+        else:
+            assert calls[-1] == 'render_candidate' and result['status'] == 'pass'
+            name, arguments = 'submit_candidate', {'source_sha256': source_sha}
+        calls.append(name)
+        return Response({'choices': [{'message': {'role': 'assistant', 'content': '', 'tool_calls': [
+            {'id': f'rework-{len(calls)}', 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(arguments)}}]}}],
+            'usage': {'prompt_tokens': 10, 'completion_tokens': 4}})
+
+    monkeypatch.setattr('manimind.llm_client._open_model_http', send)
+    adapter.render(plan=plan, segment=segment, task=_task('render.seg-1.' + kind, kind + '_worker'),
+        session_id='rework', shared_context=shared)
+    assert calls == ['read_source'] * ((len(original) + 11999) // 12000) + [
+        'patch_source', 'render_candidate', 'submit_candidate']
+    candidate = next(Path(plan.runtime_layout.session_context_root).glob('rework/agent-work/*/candidate.txt'))
+    assert candidate.read_bytes().decode('utf-8') == revised
+    parent = json.loads(candidate.with_name('parent-source.json').read_text(encoding='utf-8'))
+    assert Path(parent['source_artifact']).read_bytes() == original.encode('utf-8')
+    assert parent['parent_source_sha256'] == hashlib.sha256(original.encode('utf-8')).hexdigest()
 
 
 def test_manim_adapter_raises_when_binary_missing(
@@ -383,6 +472,31 @@ def test_html_execution_failure_is_repaired_and_never_bypassed(tmp_path,monkeypa
     if repair_passes:
         assert 'preflight' in inspected[0].parts and 'preflight' in inspected[1].parts
         assert 'preflight' not in inspected[-1].parts
+
+
+def test_swiss_layout_problem_times_are_included_in_actual_qa_frames(tmp_path,monkeypatch):
+    from production_fixtures import visual_report
+    _install_text_stub(monkeypatch)
+    original = __import__('manimind.worker_adapters',fromlist=['render_html_to_video']).render_html_to_video
+    inspected=[]
+    def render(folder,path,**kwargs):
+        original(folder,path,**kwargs)
+        report=path.with_suffix('.render.json')
+        browser=json.loads(report.read_text(encoding='utf-8'))
+        browser['layout_samples']=[{'time_seconds':.3,'text_overlap_warnings':[{'a_selector':'#a','b_selector':'#b'}]}]
+        report.write_text(json.dumps(browser),encoding='utf-8')
+    def inspect(path,**kwargs):
+        inspected.append((path,kwargs['key_times']))
+        return visual_report(path,**kwargs)
+    monkeypatch.setattr('manimind.worker_adapters.render_html_to_video',render)
+    monkeypatch.setattr('manimind.worker_adapters.inspect_video',inspect)
+    plan=_plan(tmp_path)
+    shared=_shared_context()
+    shared['_swiss_shot']=shared['swiss_shots'][0]
+    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
+        session_id='session-1',shared_context=shared)
+    assert .3 in inspected[-1][1] and result.metadata['visual_quality']['layout_diagnostics']
+    assert Path(result.metadata['visual_quality']['layout_report_path']).is_file()
 
 
 def test_swiss_browser_errors_return_to_worker_with_failure_evidence(tmp_path,monkeypatch):

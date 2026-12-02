@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import platform
@@ -11,6 +10,69 @@ import statistics
 import time
 from contextlib import contextmanager
 from threading import Condition, RLock, get_ident
+
+
+@contextmanager
+def render_measurement(**bindings):
+    """Bind local measurements to one tool; never change production state."""
+    from .execution_control import _task, current_task
+    scope = current_task()
+    if scope is None:
+        yield
+        return
+    token = _task.set({**scope, 'render_measurement': {**scope.get('render_measurement', {}), **bindings}})
+    try:
+        yield
+    finally:
+        _task.reset(token)
+
+
+def render_event(event, *, log_path=None, **fields):
+    from .execution_control import current_task, now
+    from .runtime_store import _append_jsonl
+    scope = current_task() or {}
+    identity = scope.get('identity', {})
+    log_path = log_path or scope.get('render_event_path')
+    if log_path is None and scope:
+        log_path = Path(scope['plan'].runtime_layout.session_context_root) / scope['session_id'] / 'render-events.jsonl'
+    if log_path is None:
+        return
+    row = {key: None for key in ('task_id', 'work_id', 'invocation_id', 'tool_call_id',
+           'render_job_id', 'render_key', 'source_sha256', 'backend', 'phase', 'threads', 'config_version')}
+    row.update(task_id=identity.get('task_id'), work_id=scope.get('agent_work_id'),
+               invocation_id=scope.get('invocation_id'), production_work_id=(scope.get('work') or {}).get('work_id'))
+    row.update(scope.get('render_measurement', {}))
+    _append_jsonl(Path(log_path), {**row, **fields, 'event': event, 'at': now(),
+                                 'monotonic_ns': time.monotonic_ns(), 'pid': os.getpid()})
+
+
+def cache_observation(folder, dependencies, *, layer, hit, artifact_sha256=None):
+    """Disposable miss diagnostics; artifact bindings alone authorize reuse."""
+    from .execution_control import digest
+    from .runtime_store import _write_json
+    path = Path(folder)/'latest-cache-inputs.json'
+    history_invalid = False
+    try:
+        previous = json.loads(path.read_text(encoding='utf-8'))['dependencies'] if path.exists() else None
+        if previous is not None and not isinstance(previous,dict):
+            raise ValueError('cache_dependency_history_invalid')
+    except (OSError, ValueError, KeyError, TypeError):
+        previous = {}
+        history_invalid = True
+    names = {'source':'source_changed', 'assets':'assets_or_fonts_changed',
+             'parameters':'render_parameters_changed', 'implementation':'render_implementation_changed',
+             'qa_rules':'qa_rules_changed'}
+    reasons = ([] if hit else ['cache_history_missing_or_changed'] if history_invalid else
+               ['first_generation'] if previous is None else
+               [names.get(key, 'dependency_changed') for key,value in dependencies.items() if previous.get(key)!=value])
+    if not hit and not reasons:
+        reasons = ['cache_artifact_missing_or_changed']
+    row = {'cache_layer':layer, 'eligible':True, 'hit':hit,
+           'miss_reason':reasons[0] if reasons else None, 'miss_reasons':reasons,
+           'dependency_key':digest(dependencies), 'reused_artifact_sha256':artifact_sha256 if hit else None}
+    _write_json(path, {'dependencies':dependencies})
+    render_event('cache_lookup', **row)
+    return row
 
 
 def available_resources() -> dict:
@@ -91,7 +153,7 @@ def render_allocation(count: int, *, background_jobs=0) -> dict:
     render = profile.get('render', {}) if profile.get('renderer_identity') == renderer_identity() else {}
     memory_per_worker = (_positive_override('MANIMIND_RENDER_WORKER_MEMORY_MB', 1) * 1024**2
                          if os.environ.get('MANIMIND_RENDER_WORKER_MEMORY_MB') else render.get('peak_memory_bytes'))
-    capacity = min(cpus, _positive_override('MANIMIND_RENDER_MAX_WORKERS', render.get('capacity', max(1, math.isqrt(cpus)))))
+    capacity = min(cpus, _positive_override('MANIMIND_RENDER_MAX_WORKERS', 1))
     if available and memory_per_worker:
         capacity = min(capacity, max(1, int(available / memory_per_worker)))
     background = min(background_jobs, max(0, capacity - 1))
@@ -102,7 +164,7 @@ def render_allocation(count: int, *, background_jobs=0) -> dict:
     return {**resources, 'workers': workers, 'threads_per_worker': threads,
             'background_jobs': background, 'background_threads': 1 if background else 0,
             'memory_per_worker_bytes': memory_per_worker,
-            'basis': 'host bounds, observed renderer memory/throughput; cold start uses CPU square root until measurements exist'}
+            'basis': 'one local heavy task by default; explicit worker limit remains bounded by host and observed memory'}
 
 
 def renderer_identity():
@@ -125,9 +187,13 @@ class RenderScheduler:
         self.active, self.waiting = {}, []
         self.reserved = {}
         self.memory_capacity = self.allocation.get('memory_available_bytes')
+        self.observed_memory_per_worker = self.allocation.get('memory_per_worker_bytes') or 0
         self.sequence = 0
         self.log_path, self.stop_path = log_path, stop_path
+        self.event_path = Path(log_path).with_name('render-events.jsonl') if log_path else None
+        self.config_version = hashlib.sha256(json.dumps(self.allocation, sort_keys=True).encode()).hexdigest()
         self.observations = []
+        self.preflight_streak = 0
         self.profile = load_profile()
         self.profile.setdefault('version', 1)
         self.profile.setdefault('hardware', _identity(available_resources()))
@@ -172,11 +238,15 @@ class RenderScheduler:
                 self.condition.notify_all()
 
     @contextmanager
-    def slot(self, kind, task, *, priority=0):
+    def slot(self, kind, task, *, priority=0, phase=None):
         from .execution_control import progress_event, RequestBlocked
+        phase = phase or ('qa' if kind == 'qa' else 'assembly' if kind == 'ffmpeg' else 'render')
+        enqueued = time.monotonic()
+        render_event('render_enqueued', log_path=self.event_path, backend=kind, phase=phase,
+                     config_version=self.config_version)
         with self.condition:
             self.sequence += 1
-            ticket = (float(priority), self.sequence, task)
+            ticket = (float(priority), self.sequence, task, phase, enqueued)
             self.waiting.append(ticket)
             progress_event('task', task, '等待渲染资源', state='queued', detail=kind)
             try:
@@ -184,12 +254,17 @@ class RenderScheduler:
                     if self.stop_path and Path(self.stop_path).exists():
                         raise RequestBlocked('execution_stop_requested')
                     resources = available_resources()
-                    expected = self.allocation.get('memory_per_worker_bytes') or 0
+                    expected = self.observed_memory_per_worker
                     free = resources.get('memory_available_bytes')
                     capacity = max(self.memory_capacity or 0, free or 0)
                     reserved_threads = sum(row['threads'] for row in self.reserved.values())
                     used_memory = sum(row.get('memory_bytes',0) for row in self.active.values()) + sum(row['memory_bytes'] for row in self.reserved.values())
-                    head = max(self.waiting, key=lambda item: (item[0], -item[1]))
+                    aged = [item for item in self.waiting if time.monotonic()-item[4]>=30]
+                    preflights = [item for item in self.waiting if item[3]=='preflight']
+                    regular = [item for item in self.waiting if item[3]!='preflight']
+                    head = (min(aged,key=lambda item:item[1]) if aged else
+                            min(preflights,key=lambda item:item[1]) if preflights and (not regular or self.preflight_streak<2) else
+                            max(regular,key=lambda item:(item[0],-item[1])))
                     if (head == ticket and len(self.active) < self.allocation['workers']
                             and sum(row['threads'] for row in self.active.values())+reserved_threads < self.allocation['cpu_count']
                             and (not capacity or used_memory+expected <= capacity)
@@ -201,22 +276,31 @@ class RenderScheduler:
                 self.condition.notify_all()
                 raise
             self.waiting.remove(ticket)
-            threads = max(1, min(self.allocation['cpu_count']//self.allocation['workers'],
+            threads = max(1, min(self.allocation['threads_per_worker'],
                 self.allocation['cpu_count']-sum(row['threads'] for row in self.active.values())-reserved_threads,
-                _positive_override('MANIMIND_RENDER_THREADS', self.allocation['cpu_count'])))
+                2 if phase=='preflight' else self.allocation['threads_per_worker']))
+            self.preflight_streak = self.preflight_streak+1 if phase=='preflight' else 0
             self.active[ticket[1]] = {'kind':kind, 'task':task, 'started':time.monotonic(), 'overlap':len(self.active)+1,
                                     'threads':threads, 'thread_id':get_ident(), 'memory_bytes':expected}
+            render_event('render_admitted', log_path=self.event_path, backend=kind, phase=phase,
+                         threads=threads, config_version=self.config_version,
+                         queue_seconds=time.monotonic()-enqueued, expected_memory_bytes=expected)
             for row in self.active.values():
                 row['overlap'] = max(row['overlap'], len(self.active))
             progress_event('resources','render.pool','本地渲染资源',active=len(self.active),workers=self.allocation['workers'],queued=len(self.waiting))
-            progress_event('task', task, {'html':'HTML 渲染', 'svg':'SVG 渲染', 'manim':'Manim 渲染', 'captions':'字幕渲染'}.get(kind, '媒体渲染'),
+            progress_event('task', task, {'html':'HTML 渲染', 'svg':'SVG 渲染', 'manim':'Manim 渲染',
+                           'captions':'字幕渲染', 'qa':'媒体完整性检查', 'ffmpeg':'媒体拼接'}.get(kind, '媒体渲染'),
                            state='started', detail=f'CPU 预算 {threads} 线程 · 本地并行 {len(self.active)}/{self.allocation["workers"]}')
         try:
-            yield threads
+            with render_measurement(backend=kind, phase=phase, threads=threads, config_version=self.config_version):
+                yield threads
         finally:
             with self.condition:
                 row = self.active.pop(ticket[1])
                 row['elapsed_seconds'] = time.monotonic() - row.pop('started')
+                render_event('slot_finished', log_path=self.event_path, backend=kind, phase=phase,
+                             threads=threads, config_version=self.config_version,
+                             elapsed_seconds=row['elapsed_seconds'])
                 self.observations.append(row)
                 progress_event('resources','render.pool','本地渲染资源',active=len(self.active),workers=self.allocation['workers'],queued=len(self.waiting))
                 self.condition.notify_all()
@@ -227,6 +311,11 @@ class RenderScheduler:
         metrics = getattr(result, 'metrics', {})
         row = {'kind':kind, **metrics, 'frames':frames, 'success':result.returncode == 0,
                'threads':self.allocation['threads_per_worker']}
+        from .execution_control import current_task, now
+        scope = current_task() or {}
+        row.update(at=now(), task_id=scope.get('identity', {}).get('task_id'),
+                   work_id=scope.get('agent_work_id'), invocation_id=scope.get('invocation_id'),
+                   **scope.get('render_measurement', {}))
         with self.condition:
             running = next((value for value in self.active.values() if value['thread_id']==get_ident()), {})
             row['overlap'] = running.get('overlap', self.allocation['workers'])
@@ -237,28 +326,17 @@ class RenderScheduler:
             peak = metrics.get('peak_memory_bytes', 0)
             if peak:
                 render['peak_memory_bytes'] = max(render.get('peak_memory_bytes', 0), peak)
+                self.observed_memory_per_worker = max(self.observed_memory_per_worker, peak)
             if row['success'] and kind=='html' and frames and metrics.get('elapsed_seconds'):
                 history = render.setdefault('measurements', [])
                 history.append({**row, 'capacity':self.allocation['workers']})
                 render['measurements'] = history[-64:]
-                # Learn from comparable frame throughput. Probe one extra slot
-                # only at a later admission boundary, never preempt active work.
-                groups = {}
-                for item in history:
-                    if item['kind'] == kind:
-                        groups.setdefault(item['capacity'], []).append(item['frames']/item['elapsed_seconds']*item.get('overlap',1))
-                scores = {level:statistics.median(values) for level,values in groups.items() if len(values)>=2}
-                if scores:
-                    best = max(scores, key=scores.get)
-                    tested = max(scores)
-                    proposed = best + 1 if best == tested else best
-                    render['capacity'] = min(self.allocation['cpu_count'], proposed)
             self.profile.update(writer='environment preparation and measured renderer tools',
                 consumers=['resource admission','local speech'], lifecycle='this host and renderer identity',
                 invalidation='hardware, renderer, style, tool path or explicit calibration change')
             write_json(profile_path(), self.profile)
-            updated = render_allocation(self.demand)
-            self.allocation.update(updated)
+            # A batch uses one immutable configuration. Measurements inform the
+            # next explicit calibration; free-memory probes still protect admission.
             self.condition.notify_all()
 
 

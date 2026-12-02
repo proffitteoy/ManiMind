@@ -7,6 +7,20 @@ from typing import Any
 from .models import FailureCategory
 
 
+FAILURE_LABELS = {
+    'request_limit':'请求容量或次数限制', 'request_budget':'费用限制',
+    'request_auth':'服务认证失败', 'request_unknown':'请求结果未确认',
+    'output_truncated':'模型回答被截断', 'rate_limited':'服务限流',
+    'input_missing':'输入文件缺失', 'pdf_extract_failed':'PDF 提取失败',
+    'llm_json_invalid':'模型响应格式错误', 'schema_validation_failed':'数据契约校验失败',
+    'worker_output_invalid':'制作产物无效', 'html_render_failed':'HTML 渲染失败',
+    'manim_latex_error':'Manim 公式编译失败', 'manim_syntax_error':'Manim 代码错误',
+    'ffmpeg_merge_failed':'视频合成失败', 'audio_video_duration_mismatch':'音画时长不匹配',
+    'review_not_completed':'审核未完成', 'missing_required_outputs':'必要产物缺失',
+    'tts_synthesis_failed':'语音合成失败', 'timeout':'执行超时', 'unknown':'未归类异常',
+}
+
+
 def failure_feedback(error: Exception) -> dict[str, Any]:
     """Keep the actual exception chain available to the repairing role."""
     import traceback
@@ -18,9 +32,10 @@ def failure_feedback(error: Exception) -> dict[str, Any]:
         if isinstance(value,dict):return {redact_log(str(key)):redact_value(item) for key,item in value.items()}
         if isinstance(value,list):return [redact_value(item) for item in value]
         return value
-    tool_results, quality_diagnostics, seen, current = [], [], set(), error
+    tool_results, quality_diagnostics, cause_types, seen, current = [], [], [], set(), error
     while current is not None and id(current) not in seen:
         seen.add(id(current))
+        if type(current).__name__ not in cause_types:cause_types.append(type(current).__name__)
         diagnostic=getattr(current,'quality_diagnostic',None)
         if isinstance(diagnostic,dict):
             diagnostic=redact_value(diagnostic)
@@ -41,12 +56,39 @@ def failure_feedback(error: Exception) -> dict[str, Any]:
         current = current.__cause__ or current.__context__
     if tool_results:feedback['tool_results'] = tool_results
     if quality_diagnostics:feedback['quality_diagnostics'] = quality_diagnostics
+    feedback['cause_types']=cause_types
     return feedback
+
+
+def worker_failure_category(feedback: dict, tool_name: str) -> str:
+    """Separate known execution failures from candidate defects before any summary is shortened."""
+    if feedback.get('category'):return feedback['category']
+    if tool_name=='read_evidence':return 'evidence_access'
+    if feedback.get('message','').startswith(('candidate_source_changed_or_missing','source_edit_requires_its_own_tool_batch')):
+        return 'source_conflict'
+    diagnostics=feedback.get('quality_diagnostics',[])
+    stages={feedback.get('stage'),*[row.get('stage') for row in diagnostics]}
+    if tool_name in {'write_source','patch_source','check_source'} or 'source_check' in stages:return 'source_repair'
+    detail=' '.join([feedback.get('message',''),*[str(row.get('stderr_tail',''))+' '+str(row.get('issues','')) for row in diagnostics],
+                     *[str(row.get('stderr',''))+' '+str(row.get('stdout','')) for row in feedback.get('tool_results',[])]]).lower()
+    source_types={'SyntaxError','NameError','TypeError','AttributeError','AssertionError','IndexError','KeyError'}
+    if (source_types.intersection(feedback.get('cause_types',[])) or any(token in detail for token in (
+            'syntaxerror:','nameerror:','typeerror:','attributeerror:','assertionerror:','indexerror:','keyerror:',
+            'latex error','undefined control sequence','pageerror:','console:','error initializing filter'))):
+        return 'source_repair'
+    if stages.intersection({'preflight','visual_quality'}):return 'media_quality'
+    if (stages.intersection({'browser_load','browser_launch','fonts','frame_export','encoding'})
+            or set(feedback.get('cause_types',[])).intersection({'OSError','PermissionError','FileNotFoundError','BrokenPipeError','TimeoutExpired','MemoryError'})
+            or any(token in detail for token in ('brokenpipeerror','no space left','out of memory','resource temporarily unavailable'))):
+        return 'infrastructure'
+    return 'source_repair' if 'manim_render' in stages else 'protocol'
 
 
 def classify_failure(reason: str | Exception | None) -> FailureCategory:
     if reason is None:
         return FailureCategory.UNKNOWN
+    if isinstance(reason,FileNotFoundError):
+        return FailureCategory.INPUT_MISSING
     if isinstance(reason, Exception):
         text = f"{type(reason).__name__}:{reason}"
     else:
@@ -87,7 +129,8 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
     if any(value in lowered for value in ('model_output_not_json_object','empty_output_text','empty_model_output')):
         return FailureCategory.LLM_JSON_INVALID
     if any(part in lowered for part in ('schema_validation_failed','humanizer_annotation','humanizer_review_',
-                                       'coordinator_segment_coverage','review_protocol:')):
+                                       'coordinator_segment_coverage','review_protocol:',
+                                       'shot_math_spec_invalid','shot_visual_elements_invalid')):
         return FailureCategory.SCHEMA_VALIDATION_FAILED
     if any(value in lowered for value in ('html_render_failed','html_render_or_visual_quality_failed',
                                           'visual_quality_failed','too_much_screen_text','too_many_small_labels')):
@@ -104,6 +147,8 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
         return FailureCategory.TIMEOUT
     if "input" in lowered and ("missing" in lowered or "not_found" in lowered):
         return FailureCategory.INPUT_MISSING
+    if code in {'agent_content_repair_limit','agent_source_conflict_limit','agent_evidence_access_limit','agent_submission_required'}:
+        return FailureCategory.WORKER_OUTPUT_INVALID
     return FailureCategory.UNKNOWN
 
 
@@ -134,10 +179,14 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         FailureCategory.LLM_JSON_INVALID:'模型输出仍无法解析；原始响应与修复记录已保存。',
         FailureCategory.RATE_LIMITED:'模型服务限流，当前结果和请求次数已保留。',
         FailureCategory.TIMEOUT:'请求超时，结果尚未确认，已停止自动重发。',
+        FailureCategory.INPUT_MISSING:'输入文件不存在，请检查路径后重新提交操作。',
         FailureCategory.TTS_SYNTHESIS_FAILED:'本地配音遇到运行故障，已保留合格块与返修位置。',
     }
     stopped=isinstance(reason,KeyboardInterrupt) or 'stop_requested' in text or 'execution_stop' in text
     message='已停止本轮执行，合格缓存和检查点已保留。' if stopped else messages.get(category,'这一部分未完成，已保存诊断和可复用结果。')
+    local_timeout=(category==FailureCategory.TIMEOUT and 'codex_cli_timeout' not in text
+                   and any(row['type']=='TimeoutExpired' for row in chain))
+    if local_timeout:message='本地工具执行超时，候选与已有产物保留，由执行 Agent 核对工具诊断并恢复。'
     if 'interrupted_run' in text:
         message='上次执行已中断；输入继续可恢复，未确认的付费请求不会自动重发。'
     if 'tool_result_unknown' in text:
@@ -165,12 +214,12 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
     if 'visual_quality_failed' in text or 'too_much_screen_text' in text:
         message='镜头画面质量检查未通过，已停止本批制作。具体错误列出镜头、时间和实测值/上限，完整报告保留逐行OCR文字与阅读量；继续修正当前镜头，保留其他合格镜头、讲稿和录音。'
     if 'visual_unit_review_blocked' in text or 'swiss_image_review_blocked' in text:
-        message='独立画面审核已退回具体镜头；继续后由原制作 Agent 自动返修并重审，原讲稿、录音及其他镜头保留。'
+        message='这是历史独立画面审核记录；现行流程不以该记录否决制作。技术检查及用户明确的返修仍保留。'
         for unit in getattr(reason,'quality_diagnostic',{}).get('blocked_units',[])[:2]:
             evidence=unit.get('check',{}).get('evidence','')
             message+=' '+unit['unit_id']+'：'+str(evidence)[:240]
     if 'visual_unit_repair_exhausted' in text:
-        message='本轮已达到自动返修轮数，仍未通过独立画面审核，具体意见已保存。输入“继续”可再尝试自动返修；无需手动修改源码，讲稿和录音保留。'
+        message='这是历史自动画面返修耗尽记录；由执行流程退役旧标记，不要求人类监工或恢复独立 AI 画面关卡。'
     if 'agent_source_conflict_limit' in text or 'candidate_source_changed_or_missing' in text:
         message='制作 Agent 连续使用了过期的候选源码哈希，当前候选和已完成镜头保留。修复后的工具会返回当前哈希并要求逐次修改；输入“继续”恢复未完成镜头，无需手动改源码。'
     if 'tts_formula_reading_required' in text:
@@ -198,18 +247,41 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         if path and path not in reports:reports.append(redact_log(str(path)))
     if checks:detail=f'画面检测共 {issue_count} 处问题；以下列出 {min(len(checks),6)} 处，各项实测值与要求见下表。'
     next_step = ('核对原工具回执和产物，明确需要重做时仅退回该镜头。' if 'tool_result_unknown' in text else
+        '由执行 Agent 检查本地工具日志、资源占用和超时设置，恢复当前步骤。' if local_timeout else
+        '核对文件是否存在、路径和扩展名是否正确，再重新输入命令。' if category==FailureCategory.INPUT_MISSING else
         '核对供应商记录并执行请求对账；确认结果前不要重复发送。'
         if category in {FailureCategory.REQUEST_UNKNOWN,FailureCategory.TIMEOUT} else
         '核对当前模型路由和认证配置后继续。' if category==FailureCategory.REQUEST_AUTH else
         '运行 scripts/setup-local-speech.ps1 准备语音环境，检查权重和参考音频后继续。' if 'local_speech_setup_required' in text else
         '等待相关代码修改完成后重新预检；保留现有账本、响应和已批准产物。' if 'work_inputs_changed' in text else
-        '按下表修正目标镜头，输入继续执行当前校验；其他合格镜头和录音保留。' if checks else
-        '根据具体原因修复后输入继续；完整异常链、请求与工具输出见诊断文件。')
+        '制作 Agent 按下表定位并修正当前镜头；其他合格镜头和录音保留。' if checks else
+        '由执行 Agent 根据已保存的异常链和工具证据修复当前步骤，无需人类手工修改镜头源码。')
+    worker_repair=any(code in text for code in ('agent_content_repair_limit','agent_source_conflict_limit',
+        'agent_evidence_access_limit','agent_submission_required','invalid_tool_arguments','invalid_tool_identity','empty_model_output'))
+    infrastructure_limit='agent_infrastructure_repair_limit' in text
+    planning_repair=any(code in text for code in ('shot_math_spec_invalid','shot_visual_elements_invalid'))
+    human_required=(category in {FailureCategory.REQUEST_LIMIT,FailureCategory.REQUEST_BUDGET,FailureCategory.REQUEST_AUTH,
+        FailureCategory.REQUEST_UNKNOWN,FailureCategory.TIMEOUT,FailureCategory.INPUT_MISSING} and not local_timeout)
+    owner='harness' if infrastructure_limit or local_timeout else 'coordinator' if planning_repair else 'worker' if worker_repair else 'human' if human_required else 'harness'
+    if infrastructure_limit:
+        message='本地执行恢复达到本轮上限，候选与完整诊断保留；该问题归 Harness 工程恢复，不是内容取舍或人工验收。'
+        next_step='由执行 Agent 处理原工具环境并恢复当前步骤，保留候选源码；无需人类手工修改镜头。'
+        human_required=False
+    elif worker_repair:
+        message='制作 Agent 尚未完成当前候选的源码或工具协议修复，候选和定位证据已保存；无需人类手工改代码。'
+        next_step='由原制作 Agent 根据当前源码 SHA 和具体诊断继续修复；人类仅在缺少内容输入或需取舍时决定。'
+        human_required=False
+    elif planning_repair:
+        message='分镜 Agent 尚未完成数学构造或组件对应契约的修复，具体镜头、字段及候选已保存；无需人类填写内部结构。'
+        next_step='由原分镜 Agent 根据镜头与字段诊断修复候选，保留讲稿、录音及已有批准。'
+        human_required=False
     return {'category':category.value,'message':message,'error_type':type(reason).__name__,
+            'recovery_owner':owner,'human_action_required':human_required,
             'reason':redact_log(detail if len(detail)<=2200 else detail[:300]+'\n…\n'+detail[-1800:]),
             'context':{key:redact_log(str(value)) if isinstance(value,str) else value for key,value in context.items()},
             'causes':[{'type':row['type'],'message':row['message'][:1000]} for row in chain[-3:]],
             'checks':checks[:6], 'reports':reports,'next_step':next_step,
             'retry_mode':'inspect_tool_result' if 'tool_result_unknown' in text else
+                'resume_after_fix' if local_timeout else
                 'reconcile_request' if category in {FailureCategory.REQUEST_UNKNOWN,FailureCategory.TIMEOUT}
                 else 'local_replay' if 'send_limit' in text else 'resume_after_fix'}

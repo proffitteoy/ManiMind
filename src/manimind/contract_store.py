@@ -53,6 +53,9 @@ def load_contract_for_role(role_id: str, recipe_name: str = '') -> dict[str, Any
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         return None
+    if role_id == 'coordinator' and recipe_name == 'visual-preparation':
+        return {'type': 'object', 'required': ['units'],
+                'properties': {'units': {'type': 'array', 'minItems': 1, 'items': {'type': 'object'}}}}
     if role_id == 'planner' and recipe_name == 'narrative-options':
         return {'type': 'object', 'required': ['content_selection', 'routes'], 'properties': {
             'content_selection': {'type': 'array', 'minItems': 1, 'items': {'type': 'object'}},
@@ -397,6 +400,71 @@ def default_storyboard_outline(plan: ProjectPlan) -> list[dict[str, Any]]:
 
 
 
+def validate_math_spec(shot: dict) -> None:
+    """Validate a construction plan, not the truth of its mathematics; never eval model expressions."""
+    spec = shot.get('worker_instructions', {}).get('math_spec')
+    strings = {'type':'string','minLength':1}
+    object_fields = ('id','definition','source','domain','units')
+    parameter_fields = ('name','value','domain','units')
+    schema = {'type':'object','required':['version','objects','parameters','display_map','invariants',
+        'continuity','checks','approximation'], 'properties':{
+        'version':{'type':'integer','enum':[1]},
+        'objects':{'type':'array','minItems':1,'items':{'type':'object','required':list(object_fields),
+            'properties':{name:strings for name in object_fields}}},
+        'parameters':{'type':'array','items':{'type':'object','required':list(parameter_fields),
+            'properties':{name:strings for name in parameter_fields}}},
+        'display_map':{'type':'object','required':['mapping','metric','justification'], 'properties':{
+            'mapping':strings,'justification':strings,
+            'metric':{'type':'string','enum':['equal_units','projection','non_metric']}}},
+        'invariants':{'type':'array','minItems':1,'items':strings},'continuity':strings,
+        'checks':{'type':'array','minItems':1,'items':{'type':'object',
+            'required':['id','object_id','expression','expected','tolerance'],'properties':{
+                **{name:strings for name in ('id','object_id','expression')},
+                'expected':{'type':'number'},'tolerance':{'type':'number'}}}},
+        'approximation':{'type':'object','required':['method','error_bound','justification'],'properties':{
+            'method':{'type':'string','enum':['exact','numerical']},'error_bound':{'type':'number'},
+            'justification':strings}}}}
+    error = _validate_schema(spec, schema, 'math_spec')
+    if not error:
+        ids=[row['id'] for row in spec['objects']]
+        check_ids=[row['id'] for row in spec['checks']]
+        names=[row['name'] for row in spec['parameters']]
+        if any(len(items)!=len(set(items)) for items in (ids,check_ids,names)):
+            error='duplicate_object_parameter_or_check_id'
+        elif any(row['object_id'] not in ids for row in spec['checks']):
+            error='unknown_check_object_id'
+        elif any(row['tolerance']<0 for row in spec['checks']):
+            error='negative_check_tolerance'
+        elif (spec['approximation']['error_bound']<0 or
+              (spec['approximation']['method']=='exact' and spec['approximation']['error_bound']!=0)):
+            error='invalid_approximation_error_bound'
+    if error:
+        raise ValueError('shot_math_spec_invalid:'+str(shot.get('shot_id','unknown'))+':'+error)
+
+
+def validate_visual_elements(shot: dict) -> None:
+    """Require traceable component intent; content meaning still belongs to the worker and user."""
+    fields=('id','locator','represents','source','narration_quote','action','conclusion')
+    elements=shot.get('worker_instructions',{}).get('visual_elements')
+    error=_validate_schema(elements,{'type':'array','minItems':1,'items':{
+        'type':'object','required':list(fields),'properties':{
+            name:{'type':'string','minLength':1} for name in (*fields,'math_object_id')}}},'visual_elements')
+    if not error:
+        ids=[row['id'] for row in elements]
+        if len(ids)!=len(set(ids)):
+            error='duplicate_element_id'
+        else:
+            objects=({row['id'] for row in shot.get('worker_instructions',{}).get('math_spec',{}).get('objects',[])}
+                     if shot.get('renderer')=='manim' else set())
+            for row in elements:
+                if row['narration_quote'] not in shot.get('narration',''):
+                    error='quote_outside_shot:'+row['id'];break
+                if shot.get('renderer')=='manim' and row.get('math_object_id') not in objects:
+                    error='unknown_math_object:'+row['id'];break
+    if error:
+        raise ValueError('shot_visual_elements_invalid:'+str(shot.get('shot_id','unknown'))+':'+error)
+
+
 def normalize_storyboard_outline(
     plan: ProjectPlan,
     candidate_outline: Any,
@@ -453,6 +521,7 @@ def normalize_storyboard_outline(
                 "visual_beats": item.get("visual_beats") if isinstance(item.get("visual_beats"), list) else [],
                 "scene_beats": coerce_str_list(item.get("scene_beats"), limit=10),
                 "worker_instructions": {
+                    **{name:worker_instructions[name] for name in ('math_spec','visual_elements') if name in worker_instructions},
                     "html": str(worker_instructions.get("html") or "").strip(),
                     "manim": str(worker_instructions.get("manim") or "").strip(),
                     "svg": str(worker_instructions.get("svg") or "").strip(),

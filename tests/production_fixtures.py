@@ -11,6 +11,24 @@ from manimind.production_quality import fingerprint, text_units
 NARRATIVE={"central_question":"如何得到结论", "throughline":"从给定对象经过构造得到结论", "ending_answer":"该构造在给定条件下得到结论"}
 
 
+def math_spec():
+    return {'version':1,'objects':[{'id':'line','definition':'(t,2*t)',
+        'source':'constructed example, not experimental data','domain':'0<=t<=1','units':'dimensionless'}],
+        'parameters':[{'name':'t','value':'0','domain':'[0,1]','units':'dimensionless'}],
+        'display_map':{'mapping':'(x,y) -> origin+scale*(x,y)', 'metric':'equal_units',
+                       'justification':'one shared scale preserves Euclidean distance ratios'},
+        'invariants':['y=2*x'],'continuity':'first shot; no previous parameterization',
+        'checks':[{'id':'midpoint','object_id':'line','expression':'2*0.5','expected':1,'tolerance':0}],
+        'approximation':{'method':'exact','error_bound':0,'justification':'affine construction; binary-exact test inputs'}}
+
+
+def visual_elements(narration):
+    return [{'id':'main-object','locator':'main_object','represents':'declared construction',
+        'source':'math_spec.objects.line','narration_quote':narration,
+        'action':'show the same construction from initial to final state',
+        'conclusion':'the declared relation is preserved','math_object_id':'line'}]
+
+
 def final_review_reply(reply, payload=None):
     reply['overall_quality']='pass'
     reply['script_quality']={key:True for key in ['has_hooks','has_motivation_before_formulas',
@@ -127,6 +145,7 @@ def wrap_role(call):
                     'start_sample':span['source_start_sample'],'end_sample':span['source_end_sample'],
                     'renderer':'manim' if refs else 'html','title':row.get('title','fixture'),
                     'reason':'fixture measured shot','formula_refs':refs,
+                    'worker_instructions':{'math_spec':math_spec(),'visual_elements':visual_elements(row['narration'])},
                     'visual_beats':[{'action':'fixture','start_fraction':0,'end_fraction':1}]})
                 cursor=end
             return {'shots':shots,'storyboard_master':{'theme':'fixture'},
@@ -275,7 +294,8 @@ def install_voice(monkeypatch):
 def visual_report(video, *, key_times=None):
     video=Path(video)
     frame=video.with_suffix('.frame.png')
-    frame.write_bytes(b'external OCR fixture frame')
+    import base64
+    frame.write_bytes(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='))
     report={'version':2,'status':'pass','video_sha256':hashlib.sha256(video.read_bytes()).hexdigest(),
             'samples':[{'path':str(frame),'frame_sha256':hashlib.sha256(frame.read_bytes()).hexdigest(),'text_units':4,
                         'time_seconds':t} for t in key_times or [0]]}

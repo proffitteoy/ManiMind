@@ -18,6 +18,7 @@ RenderPromptSection = Callable[[], str | None]
 def validate_narrative_options(plan, value: dict, *, route_count=(2, 3)) -> dict:
     """Validate selectable facts and exact source spans before human review."""
     from .ingest import load_source_context
+    from .humanizer import _resolve_anchors
     documents = {doc.path: doc.text for doc in load_source_context(plan)['docs']}
 
     def text(item, key):
@@ -52,13 +53,17 @@ def validate_narrative_options(plan, value: dict, *, route_count=(2, 3)) -> dict
             source = documents[anchor['path']]
             start, end = anchor.get('start_char'), anchor.get('end_char')
             if start is None and end is None:
-                start = source.find(quote)
-                if start < 0 or source.find(quote, start + 1) >= 0:
-                    raise ValueError('narrative_source_quote_ambiguous_or_missing')
-                end = start + len(quote)
+                resolved, issues = _resolve_anchors(
+                    {'document_id': anchor['path'], 'quote': quote},
+                    [{'document_id': anchor['path'], 'source': anchor['path'], 'text': source}])
+                if issues:
+                    raise ValueError('narrative_source_quote_ambiguous_or_missing:'
+                        f"content_id={identity};path={anchor['path']};reason={issues[0]['error']};quote={quote!r}")
+                start, end, quote = resolved['start'], resolved['end'], resolved['quote']
             if (type(start) is not int or type(end) is not int or not 0 <= start < end <= len(source)
                     or source[start:end] != quote):
-                raise ValueError('narrative_source_quote_mismatch')
+                raise ValueError('narrative_source_quote_mismatch:'
+                    f"content_id={identity};path={anchor['path']};start_char={start};end_char={end};quote={quote!r}")
             sources.append({'path': anchor['path'], 'start_char': start, 'end_char': end, 'quote': quote})
         if item['decision'] != 'OMIT' and not sources:
             raise ValueError('narrative_selected_source_required:' + identity)
@@ -346,6 +351,10 @@ def build_context_packet(
         if database_path(plan).exists() or plan.production_context is not None:
             records=[r for r in active_feedback(plan) if matches(r)]
             payload=records[-1] if records else None
+            if payload and payload.get('repairs') and role_id.endswith('_worker'):
+                repair=next((row for row in payload['repairs'] if row['shot_id']==segment),None)
+                if repair:
+                    payload={**payload,'reason':repair.get('reason', '更新明确指定的标题'),'repairs':[repair]}
         else:
             payload=json.loads(latest_return_path.read_text(encoding='utf-8')) if latest_return_path.exists() else None
         if payload is not None:

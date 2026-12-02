@@ -254,6 +254,9 @@ def review_input_bindings(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     }
     files = {evidence_path, script_path, *(Path(p) for p in plan.source_bundle.source_paths())}
     if board_path.is_file():files.add(board_path)
+    transitions=output_path_for_key(plan,session_id,f'{plan.project_id}.visual.transitions')
+    if transitions.is_file():
+        files.update((transitions,Path(__file__).with_name('post_produce.py')))
     from .caption_track import current_caption_track
     captions = current_caption_track(plan)
     if captions:

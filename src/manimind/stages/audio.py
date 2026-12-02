@@ -353,11 +353,7 @@ def synthesize_and_build_timing(
         with request_task(plan, session_id, task_id='audio.complete_narration', stage='plan',
                 profile='tts', target='audio', dependencies={'text':text,'provider':provider,
                 'synthesis_scope':'complete_narration','revision':revision,'reading':reading_sha}):
-            from ..streaming_audio import enabled, run_streamed_take
-            if provider=='vibevoice' and enabled() and (plan.production_context or {}).get('active_work',{}).get('stream_candidates'):
-                result, stream_reference = run_streamed_take(plan,session_id,job,build_tts_adapter(provider),rows)
-            else:
-                result = Path(build_tts_adapter(provider).synthesize(job))
+            result = Path(build_tts_adapter(provider).synthesize(job))
     except Exception as exc:
         prefix = 'remote_tts' if provider in {'remote_speech','elevenlabs'} else provider if provider.endswith('_tts') else 'tts'
         failure = RuntimeError(f'{prefix}_failed:{exc}')
@@ -410,6 +406,9 @@ def analyze_complete_audio(plan, session_id, *, storyboard_outline=None, timing=
         from ..failure import failure_feedback
         review={'status':'unavailable','issues':[str(exc)],'wav_sha256':timing['complete_audio_sha256'],
                 'failure':failure_feedback(exc)}
+        for key in ('raw_transcript', 'audio_diagnostic'):
+            if hasattr(exc, key):
+                review[key] = getattr(exc, key)
     transcript=review.get('transcript')
     try:
         segments=split_complete_audio(result,rows,transcript=transcript,allow_partial=True)
@@ -462,12 +461,15 @@ def run_audio_action(plan, state):
     if reuse:
         timing=json.loads(timing_path.read_text(encoding='utf-8'))
         from ..audio_quality import COMPLETE_TAKE_POLICY
-        if timing.get('audio_quality',{}).get('complete_take_review',{}).get('policy')!=COMPLETE_TAKE_POLICY:
+        previous_review=timing.get('audio_quality',{}).get('complete_take_review',{})
+        if previous_review.get('status')!='unavailable' and previous_review.get('policy')!=COMPLETE_TAKE_POLICY:
             timing=analyze_complete_audio(plan,session_id,timing=timing)
     else:
-        timing=synthesize_and_build_timing(plan=plan,session_id=session_id,
-            storyboard_outline=script['script_outline'],handoff_notes={},cfg=None,
-            only_segments=state.get('targets') if state.get('redo_audio') else None)
+        from ..visual_preparation import during_audio
+        with during_audio(plan, session_id):
+            timing=synthesize_and_build_timing(plan=plan,session_id=session_id,
+                storyboard_outline=script['script_outline'],handoff_notes={},cfg=None,
+                only_segments=state.get('targets') if state.get('redo_audio') else None)
     state['audio_master']=timing['complete_audio_path']
     state['warnings']=list(timing.get('audio_quality',{}).get('issues',[]))
     try:

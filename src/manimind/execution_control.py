@@ -34,6 +34,7 @@ PART_LABELS = {
     'humanizer-editorial': '讲稿语言编辑', 'script-preflight': '讲稿独立审核',
     'script-repair': '讲稿定向修订', 'coordinator-storyboard': '讲稿结构整理',
     'approved-visual-plan': '视觉规划', 'audio-visual-plan': '按实测录音规划镜头',
+    'visual-preparation': '画面方案与代码准备',
     'swiss-shot-plan': '卡片墙镜头设计', 'review-draft': '汇总全片审核',
     'visual-unit-review': '镜头图片独立审核', 'html-worker': 'HTML 画面制作',
     'svg-worker': 'SVG 画面制作', 'manim-generate': 'Manim 动画制作',
@@ -157,6 +158,7 @@ def _create_windows_process_job():
         ('AssignProcessToJobObject', [wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL),
         ('TerminateJobObject', [wintypes.HANDLE, wintypes.UINT], wintypes.BOOL),
         ('QueryInformationJobObject', [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)], wintypes.BOOL),
+        ('IsProcessInJob', [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)], wintypes.BOOL),
         ('CloseHandle', [wintypes.HANDLE], wintypes.BOOL),
     ):
         function = getattr(api, name)
@@ -173,8 +175,32 @@ def _create_windows_process_job():
     return job, api
 
 
+def _windows_job_process_ids(job, api, deadline):
+    import ctypes
+    from ctypes import wintypes
+
+    capacity = 16
+    while True:
+        class ProcessIds(ctypes.Structure):
+            _fields_ = [('assigned', wintypes.DWORD), ('count', wintypes.DWORD),
+                        ('pids', ctypes.c_size_t * capacity)]
+
+        ids = ProcessIds()
+        if api.QueryInformationJobObject(job, 3, ctypes.byref(ids), ctypes.sizeof(ids), None):
+            if ids.count >= ids.assigned:
+                return ids.pids[:ids.count]
+        else:
+            error = ctypes.get_last_error()
+            if error not in (122, 234):  # ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA
+                raise ctypes.WinError(error)
+        if time.monotonic() >= deadline:
+            raise TimeoutError('owned_process_job_snapshot_timeout')
+        capacity = max(capacity * 2, ids.assigned)
+
+
 def _terminate_windows_process_job(job, api):
-    """Wait for the owned processes to exit; termination itself is asynchronous."""
+    """Terminate the job and wait for the process objects, not just job accounting."""
+    import _winapi
     import ctypes
     from ctypes import wintypes
 
@@ -184,18 +210,50 @@ def _terminate_windows_process_job(job, api):
         _fields_ += [(name, wintypes.DWORD) for name in (
             'TotalPageFaultCount', 'TotalProcesses', 'ActiveProcesses', 'TotalTerminatedProcesses')]
 
-    if not api.TerminateJobObject(job, 1):
-        raise ctypes.WinError(ctypes.get_last_error())
     deadline = time.monotonic() + 5
-    while True:
-        accounting = Accounting()
-        if not api.QueryInformationJobObject(job, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None):
-            raise ctypes.WinError(ctypes.get_last_error())
-        if accounting.ActiveProcesses == 0:
-            return
-        if time.monotonic() >= deadline:
-            raise TimeoutError('owned_process_job_exit_timeout')
-        time.sleep(.01)
+    handles = []
+    try:
+        # The job may report zero active members before their process handles
+        # signal. Open handles while the job still exposes the descendant PIDs.
+        try:
+            for pid in _windows_job_process_ids(job, api, deadline):
+                try:
+                    synchronize, query_limited = 0x00100000, 0x1000
+                    handle = _winapi.OpenProcess(synchronize | query_limited, False, pid)
+                except OSError as exc:
+                    if exc.winerror == 87:  # The process disappeared during the snapshot.
+                        continue
+                    raise
+                handles.append(handle)
+                in_job = wintypes.BOOL()
+                if not api.IsProcessInJob(handle, job, ctypes.byref(in_job)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                if not in_job.value:  # The PID was recycled before OpenProcess.
+                    handles.pop()
+                    _winapi.CloseHandle(handle)
+        finally:
+            # Terminate the entire job even if collecting a handle failed or
+            # another child was launched after the PID snapshot.
+            if not api.TerminateJobObject(job, 1):
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        for handle in handles:
+            remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+            if _winapi.WaitForSingleObject(handle, remaining_ms) != _winapi.WAIT_OBJECT_0:
+                raise TimeoutError('owned_process_job_exit_timeout')
+
+        while True:
+            accounting = Accounting()
+            if not api.QueryInformationJobObject(job, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if accounting.ActiveProcesses == 0:
+                return
+            if time.monotonic() >= deadline:
+                raise TimeoutError('owned_process_job_exit_timeout')
+            time.sleep(.01)
+    finally:
+        for handle in handles:
+            _winapi.CloseHandle(handle)
 
 
 def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_path=None,
@@ -205,6 +263,7 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
     import subprocess
     import threading
     from collections import deque
+    from .performance import render_event
     if stop_path is None and current_task() is not None:
         stop_path = current_task()['root']/'stop-requested'
     if stop_path is not None and Path(stop_path).exists():
@@ -233,6 +292,9 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             if not job_api.AssignProcessToJobObject(job, int(child._handle)):
                 raise ctypes.WinError(ctypes.get_last_error())
             psutil.Process(child.pid).resume()
+        process_started = time.monotonic()
+        process_started_at = now()
+        render_event('process_started', process_pid=child.pid)
     except BaseException:
         if job is not None:job_api.CloseHandle(job)
         if child is not None:
@@ -261,7 +323,9 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             enqueue(None)
     collector = threading.Thread(target=collect,daemon=True)
     collector.start()
-    peak_memory, last_memory = 0, 0
+    peak_memory, last_memory, peak_threads = 0, 0, 0
+    sampled_cpu = {}
+    minimum_available_memory = None
     try:
         import psutil
     except ImportError:
@@ -271,6 +335,7 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             observed_process = psutil.Process(child.pid)
         except psutil.Error:
             observed_process = None
+    host_cpu_start = psutil.cpu_times() if observed_process is not None else None
     def terminate_tree():
         if job is not None:
             _terminate_windows_process_job(job, job_api)
@@ -292,8 +357,14 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             if observed_process is not None and time.monotonic()-last_memory >= .5:
                 last_memory = time.monotonic()
                 try:
-                    peak_memory = max(peak_memory, sum(process.memory_info().rss for process in
-                        [observed_process, *observed_process.children(recursive=True)] if process.is_running()))
+                    processes = [p for p in [observed_process, *observed_process.children(recursive=True)] if p.is_running()]
+                    peak_memory = max(peak_memory, sum(p.memory_info().rss for p in processes))
+                    peak_threads = max(peak_threads, sum(p.num_threads() for p in processes))
+                    for process in processes:
+                        cpu = process.cpu_times()
+                        sampled_cpu[process.pid] = max(sampled_cpu.get(process.pid,0), cpu.user+cpu.system)
+                    free_memory = psutil.virtual_memory().available
+                    minimum_available_memory = min(minimum_available_memory or free_memory, free_memory)
                 except (psutil.Error, OSError):
                     pass
             if timeout and time.monotonic()-started>timeout:
@@ -347,9 +418,22 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
                     print(f'[manimind][{progress_label or "外部任务"}] 仍在处理，已用时 {clock}',flush=True)
                 last=time.monotonic()
         result = subprocess.CompletedProcess(command,child.wait(),''.join(lines),'')
-        result.metrics = {'elapsed_seconds':time.monotonic()-started, 'peak_memory_bytes':peak_memory}
+        process_finished_at = now()
+        process_seconds = time.monotonic()-process_started
+        render_event('process_finished', process_pid=child.pid, returncode=result.returncode,
+                     process_seconds=process_seconds)
+        result.metrics = {'elapsed_seconds':time.monotonic()-started, 'peak_memory_bytes':peak_memory,
+                          'process_started_at':process_started_at, 'process_finished_at':process_finished_at,
+                          'process_seconds':process_seconds, 'peak_process_threads':peak_threads,
+                          'sampled_process_cpu_seconds':sum(sampled_cpu.values()),
+                          'system_memory_available_min_bytes':minimum_available_memory}
+        if host_cpu_start is not None:
+            host_cpu_end = psutil.cpu_times()
+            total = sum(host_cpu_end)-sum(host_cpu_start)
+            idle = host_cpu_end.idle-host_cpu_start.idle
+            result.metrics['system_cpu_utilization_percent'] = (100*(1-idle/total) if total>0 else None)
         return result
-    except BaseException:
+    except BaseException as exc:
         if stop_path:
             Path(stop_path).write_text('stop',encoding='utf-8')
         terminate_tree()
@@ -357,6 +441,8 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             child.wait(timeout=5)
         except subprocess.TimeoutExpired:
             child.kill(); child.wait()
+        render_event('process_finished', process_pid=child.pid, returncode=child.returncode,
+                     process_seconds=time.monotonic()-process_started, error_type=type(exc).__name__)
         raise
     finally:
         output_closed.set()
@@ -639,6 +725,11 @@ def _cost(usage: dict, price: dict | None) -> float | None:
             + usage['output_tokens'] * price['output_per_million']) / 1_000_000
 
 
+def _usage_complete(usage):
+    return usage.get('valid') is not False and (usage.get('input_characters') is not None or
+        usage.get('input_tokens') is not None and usage.get('output_tokens') is not None)
+
+
 def request_reservation(limits: dict, text_bytes: int, image_count: int, price: dict | None) -> tuple[int, float | None]:
     # UTF-8 bytes conservatively bound text tokens; provider-specific image
     # expansion must be configured before claiming any monetary upper bound.
@@ -764,6 +855,8 @@ def request_size(payload: dict) -> dict:
     encoded=json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False)
     text=re.sub(r'data:image/[^;]+;base64,[A-Za-z0-9+/=]+','<image>',encoded)
     components = {}
+    if payload.get('tools'):
+        components['tool_definitions'] = len(json.dumps(payload['tools'],ensure_ascii=False,separators=(',',':')).encode())
     for message in payload.get('messages', payload.get('input', [])) if isinstance(payload.get('messages', payload.get('input', [])),list) else []:
         if not isinstance(message,dict):
             continue
@@ -826,6 +919,10 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                     raise RequestBlocked('cached_response_missing_or_changed')
                 result=json.loads(path.read_text(encoding='utf-8'))
             metadata = {**json.loads(cached['metadata']), 'cache_hit': True, 'new_sends': 0}
+            stored = json.loads(cached['response'])
+            metadata['cache'] = {'cache_layer':'response','eligible':True,'hit':True,
+                'miss_reason':None,'dependency_key':request_hash,
+                'reused_artifact_sha256':stored.get('sha256') if isinstance(stored,dict) else None}
             if response_truncated(result):
                 # Legacy rows may call a truncated response successful. Keep
                 # the usage, but let an explicit new run request a complete one.
@@ -907,6 +1004,14 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                         'payload': json.loads(redact_log(encoded))})
         attempt_info = {'request_hash': request_hash, 'route': route, 'endpoint': redact_log(endpoint),
                         'model': model, 'price': price,
+                        'cache':{'cache_layer':'response','eligible':True,'hit':False,
+                            'miss_reason':'first_request' if count==0 else 'request_changed_or_prior_not_successful',
+                            'dependency_key':request_hash,'reused_artifact_sha256':None},
+                        'price_provenance': {key: (price or {}).get(key) for key in
+                            ('provider', 'source', 'version', 'effective_at', 'currency', 'image_metering')},
+                        'input_bytes': text_bytes, 'context_bytes': size['components'],
+                        'wire_bytes': size['wire_bytes'], 'image_count': image_count,
+                        'image_evidence': scope.get('image_evidence', []) if image_count else [],
                         'wire_api': 'chat_completions' if 'messages' in payload else
                                     'responses' if 'input' in payload else None}
         if prepared_request is not None:
@@ -962,6 +1067,8 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                 'sends': count + 1, 'new_sends': 1, 'usage': usage,
                 'send_finished_at': now(), 'elapsed_seconds': time.perf_counter() - send_started,
                 'cost': cost, 'currency': (price or {}).get('currency'),
+                'calculated_cost': cost, 'cost_basis': 'usage_and_price' if cost is not None else 'unknown',
+                'cost_unknown_reason': 'price_missing' if price is None else 'usage_missing_or_incomplete' if cost is None else None,
                 'request_id': response.get('_request_id') or response.get('id'),
                 'model': response.get('model') or model, 'input_bytes': text_bytes,
                 'context_bytes': size['components'], 'wire_bytes': size['wire_bytes'],
@@ -1012,7 +1119,7 @@ def work_request_summary(root: Path, work_id: str, invocation_id: str | None = N
             currency = row['currency'] or 'unpriced'
             costs[currency] = costs.get(currency, 0) + row['cost']
         counts = json.loads(row['usage'] or '{}')
-        unknown_usage += not counts or counts.get('valid') is False
+        unknown_usage += not _usage_complete(counts)
         if counts.get('valid') is not False:
             for key, value in counts.items():
                 if type(value) is int:
@@ -1075,9 +1182,16 @@ def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
         rows = db.execute('SELECT * FROM attempts').fetchall()
     finally:
         db.close()
-    known, reserved, tokens = {}, {}, {}
+    known, reserved, tokens, calculated, settled = {}, {}, {}, {}, {}
     for row in rows:
+        meta = json.loads(row['metadata'] or '{}')
         currency = row['currency'] or 'unpriced'
+        if meta.get('calculated_cost') is not None:
+            calculated_currency = (meta.get('price') or {}).get('currency') or currency
+            calculated[calculated_currency] = calculated.get(calculated_currency, 0) + meta['calculated_cost']
+        if meta.get('cost_reconciliation') or meta.get('reconciliation'):
+            if row['cost'] is not None and meta.get('cost_basis') == 'provider_settlement':
+                settled[currency] = settled.get(currency, 0) + row['cost']
         if row['cost'] is not None:
             known[currency] = known.get(currency, 0) + row['cost']
         elif row['reservation'] is not None:
@@ -1089,7 +1203,10 @@ def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
             if key not in {'raw','valid'} and isinstance(value,int) and not isinstance(value,bool):
                 tokens[key] = tokens.get(key, 0) + value
     return {**legacy,'sends': len(rows), 'known_cost': known, 'reserved_unknown': reserved,
+            'calculated_cost': calculated, 'provider_settled_cost': settled,
+            'pending_settlement_attempts': sum(json.loads(r['metadata'] or '{}').get('cost_basis') != 'provider_settlement' for r in rows),
             'unknown_cost_attempts': sum(r['cost'] is None for r in rows), 'token_usage': tokens,
+            'unknown_usage_attempts':sum(not _usage_complete(json.loads(r['usage'] or '{}')) for r in rows),
             'unresolved_sends': sum(r['status'] in {'sent', 'unknown'} for r in rows)}
 
 
@@ -1116,6 +1233,9 @@ def pending_requests(plan, *, costs=False) -> list[dict]:
                            'request_hash': row['request_hash'], 'status': row['status'],
                            'identity': json.loads(row['identity']), 'session_id': row['session_id'],
                            'model': meta.get('model'), 'route': meta.get('route'),
+                           'transport': {key: meta[key] for key in ('endpoint', 'phase', 'http_status',
+                               'request_id', 'response_bytes_received', 'send_started_at', 'send_finished_at',
+                               'error_type') if key in meta},
                            'kind': 'cost' if costs else 'execution', 'currency': row['currency'],
                            'created_at': row['created_at']})
         return result
@@ -1231,6 +1351,11 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
                 if normalized['valid']:
                     usage = json.dumps(normalized)
                     computed_cost = _cost(normalized, meta.get('price'))
+                    if computed_cost is not None:
+                        meta['calculated_cost'] = computed_cost
+                        if meta.get('cost_basis')!='provider_settlement':
+                            meta['cost_basis'] = 'usage_and_price'
+                        meta['cost_unknown_reason'] = None
                     if computed_cost is not None and cost is None:
                         cost = computed_cost
             normalized = json.loads(usage) if usage else normalize_usage(None)
@@ -1250,6 +1375,7 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
             result_status = row['status'] if resolution == 'settle_cost' else resolution
         if settlement is not None:
             cost, currency = settlement['cost'], settlement['currency']
+            meta['cost_basis'] = 'provider_settlement'
         from .bootstrap import sanitize_identifier
         from .runtime_store import _write_json
         record = {**decision, 'decision_id': decision_id, 'original_status': row['status'],

@@ -32,13 +32,14 @@ RECIPE_SKILLS = {
     "script-repair": ("mathematician-humanizer",),
     "script-preflight": ("production-review",),
     "coordinator-storyboard": ("storyboard",),
-    "approved-visual-plan": ("storyboard",),
-    "audio-visual-plan": ("storyboard",),
-    "swiss-shot-plan": ("storyboard",),
-    "html-worker": ("html-animation",),
-    "svg-worker": ("svg-animation",),
-    "manim-generate": ("manim",),
-    "manim-repair": ("manim",),
+    "approved-visual-plan": ("storyboard", "html-animation"),
+    "audio-visual-plan": ("storyboard", "html-animation", "visual-layout"),
+    "visual-preparation": ("storyboard", "html-animation", "manim", "svg-animation"),
+    "swiss-shot-plan": ("storyboard", "html-animation", "visual-layout"),
+    "html-worker": ("html-animation", "visual-layout"),
+    "svg-worker": ("svg-animation", "visual-layout"),
+    "manim-generate": ("manim", "visual-layout"),
+    "manim-repair": ("manim", "visual-layout"),
     "review-draft": ("production-review", "delivery"),
     "visual-unit-review": ("production-review",),
 }
@@ -258,6 +259,12 @@ def build_prompt_bundle(
         session_id=session_id,
         allow_disallowed_stage=allow_disallowed_stage,
     )
+    if recipe.name in {'html-worker', 'svg-worker', 'manim-generate', 'manim-repair'}:
+        from .visual_preparation import reference
+        drafts = reference(plan, payload.get('storyboard_entry') or {})
+        if drafts.get('units'):
+            payload = {**payload, 'visual_preparation': drafts}
+            packet['constraints'].append('visual_preparation仅是原稿绑定的未测时代码/SVG参考；适配当前实测镜头，保留current_source优先，不复用媒体或批准。')
     if plan.source_bundle.creative_brief and recipe.name == 'coordinator-storyboard':
         raise ValueError('narrative_first_requires_continuous_script')
     if plan.source_bundle.creative_brief and recipe.name in {'continuous-script', 'humanizer-editorial', 'script-repair'}:

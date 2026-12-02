@@ -73,14 +73,28 @@ def worker(plan):
             'source': source, 'media': media, 'report': report, 'frame': frame}
 
 
-def run(worker, *, session='origin', validate=None, source_check=None, limit=None):
+def run(worker, *, session='origin', validate=None, source_check=None, limit=None, visual_checkpoint=False,
+        initial_source=None, cfg=None, programmatic=None, parent=None, require_frame_reads=False):
     plan = worker['plan']
     with request_task(plan, session, task_id='render.s2.manim', stage='dispatch', profile='manim',
                       target='s2', dependencies='fixed-input', recipe='render'):
-        return harness.run_worker_agent(cfg=config(), role_id='manim_worker', instructions='fixed rules',
+        if visual_checkpoint:
+            from manimind.execution_control import current_task
+            current_task()['work'] = {'visual_checkpoint':{'enabled':True, 'require_frame_reads':require_frame_reads}}
+        if programmatic is not None:
+            from manimind.execution_control import current_task
+            current_task()['programmatic_source'] = programmatic
+        if parent is not None:
+            from manimind.execution_control import current_task
+            parent_path = Path(plan.runtime_layout.session_context_root)/'frozen-parent.txt'
+            parent_path.parent.mkdir(parents=True, exist_ok=True)
+            parent_path.write_bytes(parent.encode('utf-8'))
+            current_task()['parent_source'] = {'source_artifact':str(parent_path), 'parent_source_sha256':sha(parent)}
+        return harness.run_worker_agent(cfg=cfg or (None if programmatic is not None else config()), role_id='manim_worker', instructions='fixed rules',
             prompt='fixed task', validate=validate or worker['validate'],
             validation=lambda: dict(worker['checked']), artifacts=worker['artifacts'],
-            repairable=(ValueError,), source_check=source_check, max_repair_rounds=limit)
+            repairable=(ValueError,), source_check=source_check, max_repair_rounds=limit,
+            initial_source=initial_source)
 
 
 def install(monkeypatch, replies):
@@ -89,9 +103,91 @@ def install(monkeypatch, replies):
     return model
 
 
-def happy(text='good'):
+def test_programmatic_candidate_uses_the_same_validation_without_model(worker, monkeypatch):
+    model = install(monkeypatch, [])
+    text, meta = run(worker, programmatic='unchanged slots', visual_checkpoint=True, require_frame_reads=True)
+    assert text=='unchanged slots' and not model.seen and worker['renders']==[text]
+    assert meta['execution_kind']=='title_only' and meta['request']['new_sends']==0
+    run(worker, programmatic=text, visual_checkpoint=True, require_frame_reads=True)
+    assert worker['renders']==[text] and not model.seen
+
+
+def test_repair_starts_with_complete_long_parent_and_can_read_its_tail(worker, monkeypatch):
+    parent = 'prefix\n'+'x'*26000+'\ndef tail():\n    return "old"\n'
+    updated = parent.replace('return "old"', 'return "new"')
+    model = install(monkeypatch, [call('read_source', {'offset':0}),
+        call('read_source', {'offset':12000}, 'middle'), call('read_source', {'offset':24000}, 'tail'),
+        call('patch_source', {'expected_sha256':sha(parent), 'old':'return "old"', 'new':'return "new"'}),
+        call('render_candidate', {'source_sha256':sha(updated)}),
+        call('submit_candidate', {'source_sha256':sha(updated)})])
+    text, meta = run(worker, parent=parent)
+    pages = [json.loads(m.content) for m in model.seen[-1] if isinstance(m,ToolMessage) and m.name=='read_source']
+    assert ''.join(page['source'] for page in pages)==parent and pages[-1]['next_offset'] is None
+    assert all(page['source_sha256']==sha(parent) for page in pages)
+    assert text==updated and worker['renders']==[updated]
+
+
+@pytest.mark.parametrize('bom', [False, True])
+@pytest.mark.parametrize('unknown_render', [False, True])
+def test_parent_file_recovery_accepts_a_verified_redundant_legacy_source_hash(worker, monkeypatch, bom, unknown_render):
+    initial = 'original\r\n'
+    parent = ('\ufeff' if bom else '')+initial
+    corrected = 'corrected\r\n'
+    patch = call('patch_source', {'expected_sha256':sha(initial), 'old':'original', 'new':'corrected'})
+    def validate(text):
+        if unknown_render:
+            worker['renders'].append(text)
+            raise RequestBlocked('fixture interrupted render')
+        worker['validate'](text)
+    install(monkeypatch, [patch, call('render_candidate', {'source_sha256':sha(corrected)})]
+            if unknown_render else [patch, RuntimeError('fixture stopped after patch')])
+    with pytest.raises((RequestBlocked, RuntimeError), match='fixture'):
+        run(worker, parent=parent, initial_source=initial, validate=validate)
+    model = install(monkeypatch, [] if unknown_render else [call('read_source'),
+        call('render_candidate', {'source_sha256':sha(corrected)}),
+        call('submit_candidate', {'source_sha256':sha(corrected)})])
+    if unknown_render:
+        with pytest.raises(RequestBlocked, match='tool_result_unknown:render_candidate'):
+            run(worker, session='reopened', parent=parent)
+        assert model.cursor==0 and worker['renders']==[corrected]
+    else:
+        text, _ = run(worker, session='reopened', parent=parent)
+        assert text==corrected and worker['renders']==[corrected]
+        assert json.loads(model.seen[1][-1].content)['source']==corrected
+
+
+def test_parent_file_recovery_rejects_a_changed_redundant_legacy_source_hash(worker, monkeypatch):
+    install(monkeypatch, [call('patch_source', {'expected_sha256':sha('original'), 'old':'original', 'new':'corrected'}),
+                           RuntimeError('fixture stopped after patch')])
+    with pytest.raises(RuntimeError, match='fixture'):
+        run(worker, parent='original', initial_source='original')
+    old = next(Path(worker['plan'].runtime_layout.session_context_root).glob('origin/agent-work/*/binding.json'))
+    binding = json.loads(old.read_text(encoding='utf-8'))
+    binding['initial_source_sha256'] = sha('another original')
+    old.write_text(json.dumps(binding),encoding='utf-8')
+    model = install(monkeypatch, [])
+    with pytest.raises(RequestBlocked, match='agent_initial_source_changed'):
+        run(worker, session='reopened', parent='original')
+    assert model.cursor==0 and worker['renders']==[]
+
+
+def test_late_render_cannot_validate_or_submit_a_changed_source(worker, monkeypatch):
+    from manimind.execution_control import current_task
+    def late(text):
+        worker['validate'](text)
+        (current_task()['agent_work_dir']/'candidate.txt').write_bytes(b'new source')
+    install(monkeypatch, happy()[:3])
+    with pytest.raises(harness.CandidateRejected):
+        run(worker, validate=late, limit=0)
+    folders = Path(worker['plan'].runtime_layout.session_context_root)/'origin/agent-work'
+    work = next(folders.iterdir())
+    assert (work/'candidate.txt').read_bytes()==b'new source'
+    assert not (work/'validation.json').exists() and not (work/'submission.json').exists()
+
+
+def happy(text='good', expected_sha256=''):
     digest = sha(text)
-    return [call('write_source', {'content': text}, 'write'),
+    return [call('write_source', {'content': text, 'expected_sha256':expected_sha256}, 'write'),
             call('check_source', {'source_sha256': digest}, 'check'),
             call('render_candidate', {'source_sha256': digest}, 'render'),
             call('submit_candidate', {'source_sha256': digest}, 'submit')]
@@ -113,6 +209,123 @@ def test_real_loop_requires_validated_submission_and_preserves_history(worker, m
     progress = [json.loads(line) for line in events.read_text(encoding='utf-8').splitlines()]
     assert any(row['payload'].get('kind') == 'tool_started' for row in progress)
     assert any(row['payload'].get('kind') == 'candidate_submitted' for row in progress)
+
+
+def test_initial_rework_source_needs_a_current_render_before_submission(worker, monkeypatch):
+    model = install(monkeypatch, [call('read_source'),
+        call('submit_candidate', {'source_sha256':sha('original')}, 'premature'),
+        call('render_candidate', {'source_sha256':sha('original')}),
+        call('submit_candidate', {'source_sha256':sha('original')}, 'verified')])
+    text, _ = run(worker, initial_source='original')
+    assert text == 'original' and worker['renders'] == ['original']
+    assert model.seen[0][-2].content == 'fixed task'
+    assert json.loads(model.seen[1][-1].content)['source'] == 'original'
+    assert 'render_and_quality_required_before_submission' in model.seen[2][-1].content
+
+
+def test_interrupted_rework_initialization_does_not_expose_a_partial_candidate(worker, monkeypatch):
+    replace = harness.os.replace
+    def fail_publish(source, target):
+        if Path(target).name == 'candidate.txt':
+            raise OSError('fixture stopped before candidate publication')
+        return replace(source, target)
+    model = install(monkeypatch, [])
+    monkeypatch.setattr(harness.os, 'replace', fail_publish)
+    with pytest.raises(OSError, match='fixture stopped before candidate publication'):
+        run(worker, initial_source='original')
+    root = Path(worker['plan'].runtime_layout.session_context_root)
+    assert not list(root.glob('origin/agent-work/*/candidate.txt')) and model.cursor == 0
+    monkeypatch.setattr(harness.os, 'replace', replace)
+    model = install(monkeypatch, [call('read_source'),
+        call('render_candidate', {'source_sha256':sha('original')}),
+        call('submit_candidate', {'source_sha256':sha('original')})])
+    text, _ = run(worker, initial_source='original')
+    assert text == 'original' and worker['renders'] == ['original']
+    assert json.loads(model.seen[1][-1].content)['source'] == 'original'
+
+
+def test_reopening_rework_keeps_the_newer_patch_instead_of_resetting_to_original(worker, monkeypatch):
+    install(monkeypatch, [call('patch_source', {'expected_sha256':sha('original'), 'old':'original', 'new':'corrected'}),
+                         RuntimeError('fixture stopped after patch')])
+    with pytest.raises(RuntimeError, match='fixture stopped after patch'):
+        run(worker, initial_source='original')
+    model = install(monkeypatch, [call('read_source'),
+        call('render_candidate', {'source_sha256':sha('corrected')}),
+        call('submit_candidate', {'source_sha256':sha('corrected')})])
+    text, _ = run(worker, session='reopened', initial_source='original')
+    assert text == 'corrected' and worker['renders'] == ['corrected']
+    assert json.loads(model.seen[1][-1].content)['source'] == 'corrected'
+
+
+def test_changed_initial_rework_source_does_not_reuse_another_original(worker, monkeypatch):
+    for original in ('first', 'second'):
+        model = install(monkeypatch, [call('read_source'),
+            call('render_candidate', {'source_sha256':sha(original)}),
+            call('submit_candidate', {'source_sha256':sha(original)})])
+        text, _ = run(worker, initial_source=original)
+        assert text == original
+        assert json.loads(model.seen[1][-1].content)['source'] == original
+    assert worker['renders'] == ['first', 'second']
+
+
+@pytest.mark.parametrize('unknown_render', [False, True])
+def test_legacy_rework_recovers_source_but_never_repeats_an_unknown_render(worker, monkeypatch, unknown_render):
+    def validate(text):
+        if unknown_render:
+            raise RequestBlocked('fixture interrupted render')
+        return worker['validate'](text)
+    install(monkeypatch, [*happy('corrected')[:3], RuntimeError('fixture stopped after render')])
+    with pytest.raises((RequestBlocked, RuntimeError), match='fixture'):
+        run(worker, validate=validate)
+    old = next(Path(worker['plan'].runtime_layout.session_context_root).glob('origin/agent-work/*/binding.json'))
+    (old.parent.parent/'initial-source.json').write_text(json.dumps({'source':'original'}), encoding='utf-8')
+    model = install(monkeypatch, [] if unknown_render else [call('read_source'),
+        call('render_candidate', {'source_sha256':sha('corrected')}),
+        call('submit_candidate', {'source_sha256':sha('corrected')})])
+    if unknown_render:
+        with pytest.raises(RequestBlocked, match='tool_result_unknown:render_candidate'):
+            run(worker, initial_source='original')
+        assert model.cursor == 0
+    else:
+        text, meta = run(worker, initial_source='original')
+        assert text == 'corrected' and worker['renders'] == ['corrected', 'corrected']
+        assert Path(meta['agent_work_dir']) != old.parent
+        assert json.loads(model.seen[1][-1].content)['source'] == 'corrected'
+
+
+@pytest.mark.parametrize('frozen_source', [None, 'a different original'])
+def test_legacy_rework_requires_proof_of_the_same_original_before_resuming(worker, monkeypatch, frozen_source):
+    install(monkeypatch, happy('corrected'))
+    run(worker)
+    old = next(Path(worker['plan'].runtime_layout.session_context_root).glob('origin/agent-work/*/binding.json'))
+    if frozen_source is not None:
+        (old.parent.parent/'initial-source.json').write_text(json.dumps({'source':frozen_source}), encoding='utf-8')
+    model = install(monkeypatch, [])
+    with pytest.raises(RequestBlocked, match='agent_initial_source_'):
+        run(worker, initial_source='original')
+    assert model.cursor == 0 and worker['renders'] == ['corrected']
+
+
+def test_render_receipt_supplies_the_current_technical_checkpoint(worker, monkeypatch):
+    replies = happy()
+    model = install(monkeypatch, replies)
+    text, meta = run(worker, visual_checkpoint=True)
+    assert text == 'good' and model.cursor == 4
+    checkpoint = json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
+    assert checkpoint['source_sha256'] == sha('good')
+
+
+def test_visual_checkpoint_does_not_accept_an_inspection_of_previous_source(worker,monkeypatch):
+    replies=happy()[:3]+[call('inspect_candidate',{'source_sha256':sha('good')},'inspect-old')]
+    replacement=happy('new')
+    replacement[0].tool_calls[0]['args']['expected_sha256']=sha('good')
+    replies+=replacement+[call('inspect_candidate',{'source_sha256':sha('new')},'inspect-new'),
+                           call('submit_candidate',{'source_sha256':sha('new')},'submit-new')]
+    model=install(monkeypatch,replies)
+    text,meta=run(worker,visual_checkpoint=True)
+    assert text=='new' and model.cursor==8
+    checkpoint=json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
+    assert checkpoint['source_sha256']==sha('new')
 
 
 def test_repeated_call_id_in_new_model_turn_counts_as_new_failure(worker, monkeypatch):
@@ -319,7 +532,8 @@ def test_real_worker_prompt_resumes_after_progress_and_rework_source_changes(wor
         return WorkerRunResult(task.owner_role, segment.id, text, worker['artifacts'](), meta)
 
     try:
-        install(monkeypatch, [*happy()[:3], RuntimeError('fixture rejected after durable render')])
+        install(monkeypatch, [*happy(expected_sha256=sha('old approved source') if rework else '')[:3],
+                              RuntimeError('fixture rejected after durable render')])
         with pytest.raises(RuntimeError, match='fixture rejected'):
             actual_worker(plan=plan, segment=segment, task=task, session_id='origin', shared_context={})
         task.status, task.blocked_reason, task.blocked_at = TaskStatus.IN_PROGRESS, 'fixture failure', 'later'
@@ -329,7 +543,10 @@ def test_real_worker_prompt_resumes_after_progress_and_rework_source_changes(wor
         result = actual_worker(plan=plan, segment=segment, task=task, session_id='reopened', shared_context={})
         assert result.summary == 'good' and worker['renders'] == ['good'] and model.cursor == 1
         assert prompts[0] == prompts[1]
-        assert previous_sources == ['old approved source' if rework else None] * 2
+        assert previous_sources[0]==previous_sources[1]
+        assert previous_sources[0]['source_exists'] is rework
+        if rework:
+            assert previous_sources[0]['parent_source_sha256']==sha('old approved source')
         assert 'origin' in Path(result.metadata['agent_work_dir']).parts
         assert any(isinstance(message, ToolMessage) and message.name == 'render_candidate'
                    for message in model.seen[0])
@@ -479,6 +696,80 @@ def test_repeated_source_conflicts_are_still_bounded(worker,monkeypatch):
     with pytest.raises(harness.CandidateRejected,match='agent_source_conflict_limit'):
         run(worker,limit=1)
     assert worker['renders']==[]
+
+
+def test_infrastructure_retry_does_not_consume_source_correction_budget(worker,monkeypatch):
+    attempts=[]
+    def validate(text):
+        attempts.append(text)
+        if len(attempts)<=2:
+            error=ValueError('TypeError: invalid scene argument' if len(attempts)==1 else 'BrokenPipeError: encoder stopped')
+            error.quality_diagnostic={'stage':'manim_render' if len(attempts)==1 else 'encoding'}
+            raise error
+        worker['validate'](text)
+    install(monkeypatch,[call('write_source',{'content':'bad'},'write-bad'),
+        call('render_candidate',{'source_sha256':sha('bad')},'source-error'),
+        call('write_source',{'content':'good','expected_sha256':sha('bad')},'write-good'),
+        call('render_candidate',{'source_sha256':sha('good')},'environment-error'),
+        call('render_candidate',{'source_sha256':sha('good')},'environment-retry'),
+        call('submit_candidate',{'source_sha256':sha('good')},'submit')])
+    text,meta=run(worker,validate=validate,limit=1)
+    assert text=='good' and meta['correction_rounds']==1
+    state=json.loads((Path(meta['agent_work_dir'])/'work-status.json').read_text(encoding='utf-8'))
+    assert state['error_counts']['infrastructure']==1 and state['error_counts']['source_repair']==1
+
+
+def test_exhausted_infrastructure_recovery_keeps_the_correct_owner(worker,monkeypatch):
+    from manimind.failure import failure_summary
+    def fail(text):
+        error=ValueError('BrokenPipeError: encoder stopped')
+        error.quality_diagnostic={'stage':'encoding'}
+        raise error
+    install(monkeypatch,[call('write_source',{'content':'good'},'write'),
+        call('render_candidate',{'source_sha256':sha('good')},'env-1'),
+        call('render_candidate',{'source_sha256':sha('good')},'env-2')])
+    with pytest.raises(harness.CandidateRejected,match='agent_infrastructure_repair_limit') as caught:
+        run(worker,validate=fail,limit=1)
+    summary=failure_summary(caught.value)
+    assert summary['recovery_owner']=='harness' and summary['human_action_required'] is False
+    state=json.loads((Path(caught.value.metadata['agent_work_dir'])/'work-status.json').read_text(encoding='utf-8'))
+    assert state['failures']==0 and state['error_counts']['infrastructure']==2
+
+
+def test_replaying_a_prior_environment_error_does_not_recount_or_consume_source_budget(worker,monkeypatch):
+    attempts=[]
+    def validate(text):
+        attempts.append(text)
+        if len(attempts)==1:
+            error=ValueError('BrokenPipeError: stopped')
+            error.quality_diagnostic={'stage':'encoding'}
+            raise error
+        worker['validate'](text)
+    install(monkeypatch,[call('write_source',{'content':'good'},'write'),
+        call('render_candidate',{'source_sha256':sha('good')},'failed'),RuntimeError('fixture interruption')])
+    with pytest.raises(RuntimeError,match='fixture interruption'):run(worker,validate=validate,limit=1)
+    install(monkeypatch,[call('render_candidate',{'source_sha256':sha('good')},'retry'),
+        call('submit_candidate',{'source_sha256':sha('good')},'submit')])
+    _,meta=run(worker,validate=validate,limit=1)
+    state=json.loads((Path(meta['agent_work_dir'])/'work-status.json').read_text(encoding='utf-8'))
+    assert state['failures']==0 and state['error_counts']['infrastructure']==1
+
+
+@pytest.mark.parametrize('detail',['NameError: missing_point','TypeError: invalid color','LaTeX Error: Undefined control sequence'])
+def test_manim_source_and_tex_errors_are_not_environment_failures(worker,monkeypatch,detail):
+    def fail(text):
+        error=ValueError(detail)
+        error.quality_diagnostic={'stage':'manim_render','stderr_tail':detail}
+        raise error
+    install(monkeypatch,[call('write_source',{'content':'bad'},'write'),
+        call('render_candidate',{'source_sha256':sha('bad')},'render')])
+    with pytest.raises(harness.CandidateRejected,match='agent_content_repair_limit') as caught:
+        run(worker,validate=fail,limit=0)
+    from manimind.failure import failure_summary
+    summary=failure_summary(caught.value)
+    assert summary['recovery_owner']=='worker' and summary['human_action_required'] is False
+    state=json.loads((Path(caught.value.metadata['agent_work_dir'])/'work-status.json').read_text(encoding='utf-8'))
+    assert state['error_counts']['source_repair']==1 and not state['error_counts'].get('infrastructure')
 
 
 def test_checkpoint_reclamation_releases_disk_but_keeps_latest_state_and_pending_writes(tmp_path):

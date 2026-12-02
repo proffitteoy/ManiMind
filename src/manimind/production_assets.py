@@ -23,6 +23,8 @@ def visual_bindings() -> dict:
     from .swiss_production import SKILL
     root=Path(__file__).resolve().parents[2]
     paths=[root/'configs/visual-style.json',*[p for p in SKILL.rglob('*') if p.is_file()]]
+    paths += [root/'resources/skills/manim'/name for name in (
+        'SKILL.md', 'references/components.md', 'components.py', 'SOURCE.json')]
     return {str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
@@ -227,6 +229,9 @@ def migrate_shots(plan):
 
 def capture_versions(plan, state):
     state.setdefault('versions', {})
+    transitions = _read(plan, 'visual.transitions')
+    if transitions:
+        state['versions']['transitions'] = version(plan, 'transitions', transitions)
     script = _read(plan, 'narration.script')
     if script:
         text = script.get('full_narration') or ''.join(r['narration'] for r in script['script_outline'])

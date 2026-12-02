@@ -28,10 +28,30 @@ def test_component_scenes_do_not_require_a_full_screen_card(composition,body):
     shot=shot_plan_reply([entry(6)])['swiss_shots'][0]
     shot['composition']=composition
     page=compose_shot(slots,shot)
-    assert slots['markup'] in page
+    assert body in page and '语音的形状' in page
     assert '#shot-content .tpl-filter.in' in page
     assert '#shot-content .tpl-doc .dh' in page
     assert '#shot-content .tpl-wall.show .slot::before' in page
+
+
+@pytest.mark.parametrize('heading', [
+    '<div class="title" style="color:#211F1C">旧标题</div>',
+    '<div class="h1"><span style="opacity:0">隐藏的标题</span></div>',
+    '直接写在标题框里的旧文字',
+])
+def test_main_heading_is_owned_by_the_composer_for_all_worker_formats(heading):
+    from html.parser import HTMLParser
+    slots=swiss_slots()
+    slots['markup']=slots['markup'].replace('<div class="h1">语音的形状</div>',heading)
+    # Fixture titles can vary; replace the entire original head content.
+    import re
+    slots['markup']=re.sub(r'<div id="head">.*?</div>\s*</div>', '<div id="head">'+heading+'</div>', slots['markup'], count=1, flags=re.S)
+    shot=shot_plan_reply([entry(6)])['swiss_shots'][0]
+    shot['title']='两个采样值 → 同一个点'
+    page=compose_shot(slots,shot)
+    assert 'data-manimind-title' in page and '两个采样值 → 同一个点' in page
+    assert ':not([data-manimind-title])' in page
+    assert 'opacity:1!important' in page
 
 
 def test_planned_filter_scene_cannot_silently_become_another_card():
@@ -51,15 +71,20 @@ def test_shot_plan_requires_an_explicit_composition():
 
 def test_skill_loads_full_workflow_and_selected_type_without_reading_gallery():
     context = skill_context('builtin:flow')
-    assert context['skill'] == (SKILL/'SKILL.md').read_text(encoding='utf-8-sig')
+    from manimind.prompt_system import load_skill_prompt
+    assert 'skill' not in context
+    assert (SKILL/'SKILL.md').read_text(encoding='utf-8-sig') in load_skill_prompt('html-animation')
     css = context['references']['component_css']
     assert '.mini.dim{' in css and '.attr.fill{' in css and '.ctag.stick{' in css
     assert '.attr{' in css and '.cardFrame{' in css and '.slot{' in css
+    for component in ('notebook','note','station-label','stamp','folder','dossier','postcard','balance','gears','progress'):
+        assert f'#shot-content .lib-{component}' in css
     assert '#stage{' not in css and '<script>' not in css
     assert context['source']['style_id'] == 'ai-animation-card-wall-v1'
     assert context['source']['template_sha256'] == 'b49a44c2477cf9dcab250ed755bff29d58d4e1a9291017ef50d0d81f284f2067'
     assert len(context['font_paths']) == 3
-    assert len(json.dumps(context,ensure_ascii=False)) < 36000
+    # Ten selected motifs and their motion recipe stay bounded; upstream pages are excluded.
+    assert len(json.dumps(context,ensure_ascii=False)) < 48000
     assert 'template.html' not in context
 
 
@@ -204,6 +229,42 @@ def test_real_swiss_worker_render(tmp_path,monkeypatch,multiple):
         session_id='swiss-browser-smoke',shared_context=context)
     require_swiss_evidence({'worker_role':'html_worker','metadata':result.metadata,'artifact_files':result.artifact_files})
     assert result.metadata['swiss_production']['shots']
+
+
+@pytest.mark.skipif(os.environ.get('MANIMIND_RUN_RENDER_SMOKE')!='1',reason='explicit real Chrome/FFmpeg layout smoke')
+def test_layout_diagnostics_locate_a_short_overlap_between_old_keyframes(tmp_path):
+    import shutil
+    import subprocess
+    root = Path(__file__).resolve().parents[1]
+    source = tmp_path/'index.html'
+    source.write_text('''<!doctype html><style>
+body{margin:0}#stage,#shot-content{position:relative;width:1920px;height:1080px}
+#heading{position:absolute;top:20px;left:20px;font:40px Arial}
+#chart{position:absolute;top:100px;left:0;width:1920px;height:740px}
+#chart span{position:absolute;top:100px;font:40px Arial;white-space:nowrap}
+#label-a{left:100px}#label-b{left:500px}#off-stage{left:1900px}
+</style><div id="stage"><div id="shot-content"><div id="heading" data-manimind-title>Title</div>
+<div id="chart"><span id="label-a">alpha</span><span id="label-b">beta</span>
+<span id="off-stage">clipped label</span></div></div></div>
+<script>window.__timelines={test:{duration:()=>1.2,seek:t=>{
+document.querySelector('#label-b').style.left=(t>=.3&&t<.5?100:500)+'px';
+}}};</script>''',encoding='utf-8')
+    output = tmp_path/'layout.mp4'
+    result = subprocess.run([shutil.which('node'),str(root/'scripts/html_to_video.js'),str(tmp_path),str(output),
+        '--fps','10','--width','1920','--height','1080'],capture_output=True,text=True,timeout=60)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(output.with_suffix('.render.json').read_text(encoding='utf-8'))
+    samples = [row for row in report['layout_samples'] if .3 <= row['time_seconds'] < .5]
+    assert samples, 'diagnostics must inspect the motion between the former four keyframes'
+    overlap = next(issue for row in samples for issue in row['text_overlap_warnings'])
+    assert {overlap['a_selector'],overlap['b_selector']} == {'#label-a','#label-b'}
+    assert overlap['a_bbox']['left'] == overlap['b_bbox']['left'] == 100
+    assert samples[0]['end_seconds'] == .4 and samples[0]['frames_scanned'] == 2
+    assert report['layout_scope']['scope'] == 'every_exported_frame'
+    assert sum(row['frames_scanned'] for row in report['layout_samples']) == 12
+    assert len(report['layout_samples']) == 3  # clean / overlap / clean intervals
+    clipped = next(row for row in samples[0]['text_visibility_warnings'] if row['selector']=='#off-stage')
+    assert clipped['visible_fraction'] < .5 and clipped['bbox']['left'] == 1900
 
 
 @pytest.mark.skipif(os.environ.get('MANIMIND_RUN_LIVE_SKILL_SMOKE')!='1',reason='explicit official DeepSeek integration smoke')
@@ -371,3 +432,17 @@ def test_composed_shots_have_no_corner_overlays_and_keep_source_metadata():
     assert 'chap' not in elements.ids and 'src' not in elements.ids
     assert {'head','chart','shot-content'} <= set(elements.ids)
     assert shot['source'] not in page and shot==original
+@pytest.mark.parametrize('changes', [{'title':'明确新标题'}, {'title':'标题', 'markup':'不能改正文'}])
+def test_title_only_repair_checks_parent_and_exact_fields(changes):
+    import hashlib
+    from manimind.swiss_production import title_only_slots
+    parent = json.dumps({'css':'css','markup':'原标题也在正文中','cue_code':'动画原件'}, ensure_ascii=False).encode()
+    repair = {'kind':'title_only','shot_id':'shot-05',
+              'base_candidate_sha256':hashlib.sha256(parent).hexdigest(), 'changes':changes}
+    if len(changes)>1:
+        with pytest.raises(ValueError, match='fields_invalid'):
+            title_only_slots(repair, parent)
+    else:
+        assert title_only_slots(repair, parent)==parent.decode()
+        with pytest.raises(ValueError, match='parent_changed'):
+            title_only_slots(repair, parent+b' ')

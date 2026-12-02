@@ -1,0 +1,86 @@
+/* Selected physical motifs from AI_Animation@3d17ba3, adapted to the fixed card-wall palette.
+ * Notebook + taped notes: shot-1-1. Route stations: shot-5-1. Stamps: shot-4-6.
+ * Original MIT notice: ../LICENSE. Selection and changes: ../SOURCE.json, ../ADAPTATION.md.
+ * Motion uses the existing cue/tws clock; no standalone stage, player or theme. */
+#shot-content .lib-notebook{position:relative;width:1200px;height:560px;display:flex;transform:rotate(-.4deg);filter:drop-shadow(0 20px 25px rgba(90,70,35,.25))}
+#shot-content .lib-page{position:relative;width:50%;height:100%;padding:42px 42px 32px 78px;background:linear-gradient(90deg,transparent 52px,rgba(208,69,62,.32) 52px,rgba(208,69,62,.32) 54px,transparent 54px),repeating-linear-gradient(180deg,transparent 0 42px,rgba(80,130,190,.22) 42px 43px,transparent 43px 44px),#FFFDF4;background-position:0 0,0 43px,0 0;border-radius:10px 2px 2px 10px}
+#shot-content .lib-page-right{border-radius:2px 10px 10px 2px;transform-origin:0 50%}
+#shot-content .lib-spine{position:absolute;left:calc(50% - 10px);top:0;width:20px;height:100%;z-index:3;background:linear-gradient(90deg,rgba(60,45,20,.28),rgba(60,45,20,.05) 45%,rgba(60,45,20,.3));pointer-events:none}
+#shot-content .lib-rings{position:absolute;left:calc(50% - 12px);top:30px;z-index:4}
+#shot-content .lib-rings i{display:block;width:24px;height:24px;margin-bottom:46px;border:4px solid #9A9A98;border-radius:50%;box-shadow:inset 0 2px 3px rgba(0,0,0,.25),0 2px 3px rgba(90,70,35,.4)}
+#shot-content .lib-hand-title{font-family:'ZCOOL KuaiLe';font-size:38px;color:#211F1C;line-height:1.2;margin-bottom:28px}
+#shot-content .lib-handwriting{font-family:'Long Cang';font-size:40px;color:#8A6A3A;line-height:1.35}
+#shot-content .lib-note{position:relative;width:350px;min-height:154px;background:#FFFDF4;border-radius:3px;box-shadow:0 12px 26px rgba(90,70,30,.3);padding:32px 24px 22px;transform:rotate(-3deg)}
+#shot-content .lib-note .lib-tape{position:absolute;left:50%;top:-14px;width:126px;height:30px;transform:translateX(-50%) rotate(-2deg);border-radius:2px;background:rgba(62,99,221,.72);box-shadow:0 2px 5px rgba(60,45,15,.15)}
+#shot-content .lib-note .lib-note-title{font-family:'ZCOOL KuaiLe';font-size:32px;color:#211F1C;line-height:1.2}
+#shot-content .lib-note .lib-note-text{font-family:'Microsoft YaHei';font-size:28px;color:#8A6A3A;line-height:1.35;margin-top:12px}
+#shot-content .lib-note-green .lib-tape{background:rgba(14,159,110,.65)}
+#shot-content .lib-note-red .lib-tape{background:rgba(208,69,62,.65)}
+#shot-content .lib-route{position:relative;width:1500px;height:500px}
+#shot-content .lib-route svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+#shot-content .lib-route-line{fill:none;stroke:#3E63DD;stroke-width:10;stroke-linecap:round;stroke-linejoin:round}
+#shot-content .lib-station{position:absolute;width:0;height:0;z-index:2;color:#3E63DD}
+#shot-content .lib-station-dot{position:absolute;left:-19px;top:-19px;width:38px;height:38px;border-radius:50%;background:#FFFDF4;border:7px solid currentColor;box-shadow:0 4px 12px rgba(33,31,28,.2)}
+#shot-content .lib-station-label{position:absolute;left:34px;top:-34px;white-space:nowrap;background:#FFFDF4;border:2px solid #211F1C;border-left:7px solid currentColor;border-radius:9px;box-shadow:5px 5px 0 rgba(33,31,28,.12);padding:12px 22px}
+#shot-content .lib-station-name{font-family:'ZCOOL KuaiLe';font-size:32px;color:#211F1C;line-height:1.2}
+#shot-content .lib-station-detail{margin-top:8px;font-family:'Microsoft YaHei';font-size:26px;color:#8A6A3A;line-height:1.3}
+#shot-content .lib-stamp{position:relative;width:196px;height:196px;color:#3E63DD;transform:rotate(-6deg)}
+#shot-content .lib-stamp .lib-stamp-box{width:100%;height:100%;border-radius:24px;display:flex;flex-direction:column;align-items:center;justify-content:center;border:6px solid currentColor;background:rgba(62,99,221,.08);box-shadow:0 12px 24px rgba(90,70,35,.18),inset 0 0 0 3px rgba(255,255,255,.45)}
+#shot-content .lib-stamp .lib-stamp-title{font-family:'ZCOOL KuaiLe';font-size:56px;letter-spacing:4px;line-height:1}
+#shot-content .lib-stamp .lib-stamp-detail{font-family:'Baloo 2';font-size:20px;letter-spacing:2px;margin-top:14px}
+#shot-content .lib-stamp-green{color:#0E9F6E;transform:rotate(4deg)}
+#shot-content .lib-stamp-green .lib-stamp-box{background:rgba(14,159,110,.08)}
+#shot-content .lib-stamp-red{color:#D0453E;transform:rotate(-3deg)}
+#shot-content .lib-stamp-red .lib-stamp-box{background:rgba(208,69,62,.08)}
+/* Same pinned AI_Animation series: shot-0-1 folder; shot-0-4 dossier;
+ * shot-5-2 postcard; shot-1-1b balance; shot-4-6 gears; shot-5-1 progress. */
+#shot-content .lib-folder{position:relative;width:460px;height:330px}
+#shot-content .lib-folder-paper{position:absolute;width:150px;height:196px;background:#FFFDF4;border:3px solid #E3D5AE;border-radius:10px;box-shadow:0 8px 18px rgba(90,70,35,.22);padding:18px 12px;color:#211F1C;font-family:'Microsoft YaHei';font-size:26px}
+#shot-content .lib-folder-paper:nth-child(1){left:24px;top:-34px;transform:rotate(-9deg)}
+#shot-content .lib-folder-paper:nth-child(2){left:150px;top:-46px;transform:rotate(1deg)}
+#shot-content .lib-folder-paper:nth-child(3){left:280px;top:-32px;transform:rotate(9deg)}
+#shot-content .lib-folder-tab{position:absolute;left:0;top:30px;width:170px;height:44px;background:#E8B93A;border-radius:14px 14px 0 0}
+#shot-content .lib-folder-front{position:absolute;left:0;right:0;top:64px;height:266px;background:linear-gradient(150deg,#F7D774,#E8B93A);border-radius:18px;box-shadow:0 20px 40px rgba(90,70,35,.25);padding:130px 26px 22px;font-family:'ZCOOL KuaiLe';font-size:38px;color:#8A6A3A}
+#shot-content .lib-dossier{position:relative;width:380px;height:470px;perspective:1000px}
+#shot-content .lib-dossier-back{position:absolute;inset:0;border-radius:8px;background:#8A6A3A;box-shadow:0 24px 45px rgba(90,70,35,.28)}
+#shot-content .lib-dossier-paper{position:absolute;left:30px;top:30px;width:320px;height:400px;border:2px solid #E3D5AE;border-radius:4px;background:#FFFDF4;padding:30px 24px;font-family:'Microsoft YaHei';font-size:30px;line-height:1.5;z-index:1;box-shadow:0 10px 24px rgba(90,70,35,.18)}
+#shot-content .lib-dossier-front{position:absolute;inset:22px 0 0;z-index:2;border-radius:0 0 8px 8px;background:linear-gradient(150deg,#E3D5AE,#D9A441);box-shadow:inset 0 4px 10px rgba(90,70,35,.2);text-align:center;padding:105px 25px 30px}
+#shot-content .lib-dossier-title{font-family:'ZCOOL KuaiLe';font-size:50px;color:#211F1C;line-height:1.3}
+#shot-content .lib-dossier-caption{font-family:'Baloo 2';font-size:24px;color:#8A6A3A;margin-top:16px;letter-spacing:3px}
+#shot-content .lib-dossier-flap{position:absolute;left:0;right:0;top:0;height:132px;z-index:3;transform-origin:50% 0;transform-style:preserve-3d;clip-path:polygon(0 0,100% 0,50% 100%);background:linear-gradient(#D9A441,#8A6A3A)}
+#shot-content .lib-postcard{position:relative;width:1100px;height:520px;perspective:1500px}
+#shot-content .lib-postcard-rotor{position:absolute;inset:0;transform-style:preserve-3d;transform:rotate(-1.4deg)}
+#shot-content .lib-postcard-face{position:absolute;inset:0;backface-visibility:hidden;-webkit-backface-visibility:hidden;background:#FFFDF4;border-radius:6px;border:1.5px solid #E3D5AE;box-shadow:0 24px 48px rgba(90,70,35,.25);padding:50px 65px}
+#shot-content .lib-postcard-back{transform:rotateY(180deg)}
+#shot-content .lib-postcard-inset{position:absolute;inset:14px;border:1px dashed #A08C60;border-radius:4px;pointer-events:none}
+#shot-content .lib-postcard-title{font-family:'ZCOOL KuaiLe';font-size:44px;color:#211F1C;line-height:1.3}
+#shot-content .lib-postcard-message{font-family:'Long Cang';font-size:48px;color:#8A6A3A;line-height:1.5;margin-top:28px;max-width:750px}
+#shot-content .lib-postage{position:absolute;right:44px;top:40px;width:116px;height:140px;background:#FAF3DF;border:2px dashed #A08C60;padding:18px 12px;font-family:'Baloo 2';font-size:24px;color:#8A6A3A;text-align:center;transform:rotate(2deg)}
+#shot-content .lib-balance{position:relative;width:840px;height:370px}
+#shot-content .lib-balance-pillar{position:absolute;left:412px;bottom:0;width:16px;height:301px;background:linear-gradient(90deg,#8A6A3A,#D9A441,#8A6A3A);border-radius:4px 4px 0 0}
+#shot-content .lib-balance-base{position:absolute;left:330px;bottom:-10px;width:180px;height:24px;border-radius:8px;background:linear-gradient(#D9A441,#8A6A3A);box-shadow:0 8px 20px rgba(90,70,35,.24)}
+#shot-content .lib-balance-beam{position:absolute;left:100px;top:64px;width:640px;height:10px;transform-origin:50% 50%;background:linear-gradient(#E8B93A,#D9A441);border-radius:5px;box-shadow:0 4px 12px rgba(90,70,35,.2)}
+#shot-content .lib-balance-beam::before{content:'';position:absolute;left:310px;top:-10px;width:20px;height:20px;border-radius:50%;background:#F7D774;border:3px solid #D9A441}
+#shot-content .lib-pan{position:absolute;top:74px;width:200px;text-align:center}
+#shot-content .lib-pan-right{left:640px}
+#shot-content .lib-pan-chain{width:2px;height:180px;margin:0 auto;background:linear-gradient(#D9A441,#E3D5AE)}
+#shot-content .lib-pan-dish{height:26px;border-radius:0 0 100px 100px;background:linear-gradient(#F7D774,#D9A441);box-shadow:0 9px 20px rgba(90,70,35,.24),inset 0 3px rgba(255,255,255,.35)}
+#shot-content .lib-pan-load{position:absolute;left:50%;top:180px;transform:translate(-50%,-100%);width:142px;min-height:126px;background:#FFFDF4;border:3px solid #E3D5AE;border-radius:6px;padding:24px 10px;font-family:'ZCOOL KuaiLe';font-size:32px;color:#211F1C;box-shadow:0 8px 18px rgba(90,70,35,.2)}
+#shot-content .lib-pan-label{font-family:'Microsoft YaHei';font-size:28px;color:#8A6A3A;margin-top:16px;white-space:nowrap}
+#shot-content .lib-gears{position:relative;width:460px;height:340px}
+#shot-content .lib-gears svg{position:absolute;overflow:visible;transform-origin:50% 50%}
+#shot-content .lib-gear-large{left:125px;top:90px;width:210px}
+#shot-content .lib-gear-medium{left:270px;top:30px;width:136px}
+#shot-content .lib-gear-small{left:60px;top:20px;width:112px}
+#shot-content .lib-gears .tooth{fill:#D9A441}
+#shot-content .lib-gears .body{fill:#8A6A3A}
+#shot-content .lib-gears .body2{fill:#A08C60}
+#shot-content .lib-gears .hub{fill:#E8B93A}
+#shot-content .lib-progress{position:relative;display:inline-flex;align-items:flex-start}
+#shot-content .lib-progress-node{width:150px;text-align:center;flex:none}
+#shot-content .lib-progress-dot{width:58px;height:58px;margin:0 auto;border-radius:50%;background:#FFFDF4;border:3px solid #A08C60;color:#8A6A3A;display:grid;place-items:center;font-family:'Baloo 2';font-size:28px}
+#shot-content .lib-progress-label{font-family:'Microsoft YaHei';font-size:28px;line-height:1.3;margin-top:16px;color:#8A6A3A}
+#shot-content .lib-progress-link{position:relative;width:85px;height:5px;margin-top:27px;background:#E3D5AE;border-radius:3px;overflow:hidden;flex:none}
+#shot-content .lib-progress-link i{position:absolute;inset:0;background:#0E9F6E;transform:scaleX(0);transform-origin:left}
+#shot-content .lib-progress-done .lib-progress-dot{background:#0E9F6E;border-color:#0E9F6E;color:#FFFDF4}
+#shot-content .lib-progress-done .lib-progress-label{color:#0E9F6E}

@@ -31,6 +31,44 @@ from manimind.production_control import advance, load_control, state_path
 from manimind.runtime_store import _write_json
 
 
+def test_console_resume_clears_prior_stop_before_launching_child(plan, tmp_path, monkeypatch):
+    import sys
+    from manimind import execution_control
+    stop = Path(plan.runtime_layout.project_context_dir) / 'stop-requested'
+    stop.write_text('stop', encoding='utf-8')
+    completed = tmp_path / 'resumed.txt'
+    run = execution_control.run_logged_process
+    def child(command, **kwargs):
+        return run([sys.executable, '-c',
+            'from pathlib import Path; import sys; Path(sys.argv[1]).write_text("resumed")', str(completed)], **kwargs)
+    monkeypatch.setattr(execution_control, 'run_logged_process', child)
+    ui._run_part(plan, tmp_path / 'manifest.json', 'resume-stop', 'run-to-review')
+    assert completed.read_text() == 'resumed'
+    assert not stop.exists()
+
+
+@pytest.mark.parametrize('obstruction', ['stale_checkpoint', 'active_writer'])
+def test_console_resume_preserves_stop_when_admission_fails(plan, tmp_path, monkeypatch, obstruction):
+    from contextlib import nullcontext
+    from manimind import production_control as control
+    from manimind.production_graph import update
+    control.ensure_control(plan)
+    shown = control.status(plan)
+    stop = Path(plan.runtime_layout.project_context_dir) / 'stop-requested'
+    stop.write_text('stop', encoding='utf-8')
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',
+        lambda *args, **kwargs: pytest.fail('failed admission must not launch a child'))
+    if obstruction == 'stale_checkpoint':
+        state = control.load_control(plan)
+        state['batch_size'] += 1
+        with control.project_lock(plan): update(plan, state)
+        monkeypatch.setattr(ui, 'status', lambda _: shown)
+    lock = control.project_lock(plan) if obstruction == 'active_writer' else nullcontext()
+    with lock, pytest.raises((ValueError, RuntimeError), match='stale_production_checkpoint_or_version|project_execution_in_progress'):
+        ui._run_part(plan, tmp_path / 'manifest.json', 'resume-stop', 'run-to-review')
+    assert stop.read_text(encoding='utf-8') == 'stop'
+
+
 def test_live_panel_keeps_part_shot_and_real_progress_through_model_and_tool_events(monkeypatch):
     import io
     from rich.console import Console
@@ -74,6 +112,33 @@ def test_preflight_percent_does_not_leak_into_next_render_and_unknown_tts_has_no
     console.print(display.renderable())
     snapshot=console.export_text()
     assert '4624 令牌' in snapshot and '%' not in snapshot and '余00:' not in snapshot
+
+
+def test_unknown_progress_has_no_bar_and_step_clock_does_not_include_model_wait(monkeypatch):
+    import io
+    from rich.console import Console
+    from rich.text import Text
+    now=[10.0]
+    monkeypatch.setattr(ui.time,'monotonic',lambda:now[0])
+    console=Console(file=io.StringIO(),width=160,record=True)
+    display=ui.ProgressDisplay('画面批量制作',part='batch',console=console,
+                              completed_parts=['script','audio'])
+    def emit(**event):display.update('[manimind-progress] '+json.dumps(event))
+    emit(kind='task',task='render.s1.html',label='模型请求',state='waiting_model')
+    console.print(display.renderable())
+    task=display.progress.tasks[0]
+    assert isinstance(display.wide_columns[4].render(task),Text)
+    assert display.wide_columns[4].render(task).plain=='—'
+    now[0]=70.0
+    emit(kind='task',task='render.s1.html',label='HTML 渲染',state='started')
+    now[0]=72.0
+    emit(kind='task',task='render.s1.html',label='HTML 渲染',completed=2,total=10,unit='帧')
+    console.print(display.renderable())
+    assert display.progress.tasks[0].fields['timing'].startswith('00:00:02')
+    assert display.progress.tasks[0].fields['measured'] is True
+    snapshot=console.export_text()
+    assert '总量未知' in snapshot and '进度条只表示当前子步骤' in snapshot
+    assert '✓ 完整讲稿' in snapshot and '✓ 完整配音' in snapshot
 
 
 def test_redirected_frame_progress_is_throttled_and_still_identifies_the_shot():
@@ -148,6 +213,31 @@ def test_error_panel_exposes_measurements_context_and_recovery_without_credentia
     assert all(value in snapshot for value in ('分镜 05/18','shot-05','1.25 秒','104','<= 70',
         '需要精简的具体段落','F:/diagnostic/shot-05.json','F:/diagnostic/console.log','下一步'))
     assert secret not in snapshot
+
+
+def test_local_tool_timeout_and_missing_file_do_not_recommend_provider_reconciliation():
+    import subprocess
+    from manimind.failure import failure_summary
+    summary=failure_summary(subprocess.TimeoutExpired(['ffmpeg','-i','clip.mp4'],30))
+    assert summary['category']=='timeout' and summary['retry_mode']=='resume_after_fix'
+    assert '本地工具' in summary['message'] and '供应商' not in summary['next_step']
+    summary=failure_summary(FileNotFoundError('receipt.json'))
+    assert summary['category']=='input_missing' and '路径' in summary['next_step']
+
+
+@pytest.mark.parametrize('reason,owner,human',[
+    ('agent_content_repair_limit:bad source','worker',False),
+    ('agent_infrastructure_repair_limit:BrokenPipeError','harness',False),
+    ('shot_math_spec_invalid:shot-1:checks','coordinator',False),
+    ('shot_visual_elements_invalid:shot-2:quote_outside_shot','coordinator',False),
+    ('request_result_unknown_or_in_flight','human',True),
+    ('tool_result_unknown:render_candidate','human',True),
+    ('request_budget_exceeded','human',True),
+])
+def test_failure_ownership_distinguishes_agent_repairs_from_necessary_human_decisions(reason,owner,human):
+    from manimind.failure import failure_summary
+    result=failure_summary(RuntimeError(reason))
+    assert result['recovery_owner']==owner and result['human_action_required'] is human
 
 
 def mount(plan, tmp_path, monkeypatch):
@@ -578,7 +668,8 @@ def test_blocked_console_and_reader_show_detailed_error_once_without_changing_st
     ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=lambda _:None,
                    run_part=lambda *_:pytest.fail('viewing diagnostics must not execute production'))
     output=capsys.readouterr().out
-    assert output.count('具体错误：')==output.count('完整诊断：')==1
+    assert output.count('错误分类：')==output.count('具体原因：')==1
+    assert '数据契约校验失败' in output and 'schema_validation_failed' in output
     assert 'missing_segment_ids' in output and 'visual-2' in output and 'source-block' in output
     assert str(failure) in output
     page=ui.review_page(plan,current).read_text(encoding='utf-8')
@@ -606,10 +697,10 @@ def test_audio_checkpoint_hints_match_next_stage_and_do_not_repeat_on_empty_inpu
         run_part=lambda *args:pytest.fail('empty input must not approve or restart audio'))
     output=capsys.readouterr().out
     assert output.count('输入“继续”确认后进入分镜制作。')==1
-    assert output.count('可亲自修改讲稿：')==1
+    assert '可亲自修改讲稿：' not in output
     assert output.count('只更新时间，保留录音。')==1
     assert '讲稿确认后输入“继续”开始配音。' not in output
-    assert '已有录音保留，但后续需要重新配音' in output
+    assert '已有录音保留，但后续需要重新配音' not in output
     assert '执行程序已停止' not in output
     assert len(opened)==1
     assert (state_path(plan).read_bytes(),audio.read_bytes())==before
@@ -625,7 +716,7 @@ def test_editable_manuscript_survives_reopen_without_overwriting_changes(plan,tm
     path.write_text(text,encoding='utf-8')
     before=state_path(plan).read_bytes()
     opened=[]
-    answers=iter(['编辑讲稿','继续','退出'])
+    answers=iter(['编辑讲稿','','退出'])
     ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=opened.append,
         run_part=lambda *args:pytest.fail('unsubmitted edits must not approve or run'))
     assert str(path) in opened
@@ -634,17 +725,28 @@ def test_editable_manuscript_survives_reopen_without_overwriting_changes(plan,tm
     assert ui._editable_script(plan,current)==(path,base)
 
 
-def test_console_import_runs_only_review_and_returns_to_script_checkpoint(plan,tmp_path,monkeypatch):
+@pytest.mark.parametrize('entry', ['导入讲稿', '继续'])
+@pytest.mark.parametrize('blocked', [False, True])
+def test_console_adopts_human_edit_without_any_model_review(plan,tmp_path,monkeypatch,entry,blocked):
     from test_executor_review_flow import _install_executor_stubs
+    from manimind import role_executor, production_control as control
+    from production_fixtures import freeze_control
     _install_executor_stubs(monkeypatch)
     manifest=mount(plan,tmp_path,monkeypatch)
     current=advance(plan,'one',str(manifest))
+    if blocked:
+        state=load_control(plan)
+        state.update(status='blocked',action='script',error='ValueError:focus_coverage_invalid')
+        freeze_control(plan,state)
+        current=control.status(plan)
     path,_=ui._editable_script(plan,current)
-    text=path.read_text(encoding='utf-8')+'\n\n这是由我亲自编辑的一段。'
-    path.write_text(text,encoding='utf-8')
+    text=path.read_text(encoding='utf-8')+'\r\n\r\n这是由我亲自编辑的一段，设 𝑥=2。'
+    path.write_bytes(text.encode('utf-8'))
     submitted=path.read_bytes().decode('utf-8')
     calls=[]
-    answers=iter(['导入讲稿','退出'])
+    answers=iter([entry,'退出'])
+    monkeypatch.setattr(role_executor,'load_llm_runtime_config',lambda:pytest.fail('human text must not load a model'))
+    monkeypatch.setattr(role_executor,'call_json_role',lambda **_:pytest.fail('human text must not be audited or edited'))
     def run(p,manifest,session,command):
         calls.append(command)
         advance(p,session,str(manifest))
@@ -653,7 +755,8 @@ def test_console_import_runs_only_review_and_returns_to_script_checkpoint(plan,t
     assert load_control(plan)['checkpoint']=='script' and not load_control(plan)['approvals']
     assert ui._read(plan,'narration.script')['full_narration']==submitted
     assert len(ui._read(plan,'narration.script')['script_outline'])==3
-    assert path.read_text(encoding='utf-8')==text
+    assert path.read_bytes()==text.encode('utf-8')
+    assert ui._read(plan,'narration.script')['production_quality']['human_authority']['decision']=='use_exact_text'
 
 
 @pytest.mark.parametrize('action',['storyboard','final'])

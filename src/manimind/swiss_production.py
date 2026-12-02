@@ -43,11 +43,29 @@ def _component_css(template: str) -> str:
             selected.append('#shot-content '+selector)
         if selected:
             rules.append(','.join(selected)+'{'+body+'}')
-    return '\n'.join(rules)
+    return '\n'.join(rules)+'\n'+(SKILL/'references/components.css').read_text(encoding='utf-8')
 
 
 def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def title_only_slots(repair: dict, parent: bytes) -> str:
+    """Validate a structured title edit against the complete current slots file."""
+    required = {'kind', 'shot_id', 'base_candidate_sha256', 'changes'}
+    if (not isinstance(repair, dict) or not required <= repair.keys()
+            or repair.keys() - required - {'reason'} or repair['kind'] != 'title_only'
+            or not isinstance(repair['shot_id'], str) or not repair['shot_id']
+            or not isinstance(repair['changes'], dict) or set(repair['changes']) != {'title'}
+            or not isinstance(repair['changes']['title'], str) or not repair['changes']['title'].strip()):
+        raise ValueError('title_only_fields_invalid')
+    if hashlib.sha256(parent).hexdigest() != repair['base_candidate_sha256']:
+        raise ValueError('title_only_parent_changed')
+    text = parent.decode('utf-8-sig')
+    slots = json.loads(text)
+    if not isinstance(slots, dict) or not all(isinstance(slots.get(k), str) for k in ('css', 'markup', 'cue_code')):
+        raise ValueError('title_only_complete_slots_required')
+    return text
 
 
 def skill_context(chart_type: str | None = None) -> dict:
@@ -58,7 +76,6 @@ def skill_context(chart_type: str | None = None) -> dict:
     template = (SKILL/'assets/template.html').read_text(encoding='utf-8-sig')
     component_css = _component_css(template)
     context = {'source': source,
-               'skill': (SKILL/'SKILL.md').read_text(encoding='utf-8-sig'),
                'adaptation': (SKILL/'ADAPTATION.md').read_text(encoding='utf-8'),
                'font_paths': {p.stem: str(p.resolve()) for p in sorted((SKILL/'fonts').glob('*.ttf'))},
                'references': {'component_css': component_css},
@@ -194,6 +211,11 @@ def compose_shot(slots: dict, shot: dict) -> str:
             raise ValueError('swiss_css_must_be_scoped')
     if re.search(r'\bid=[\"\'](?:stage|cam|hud|introZ|chap|src|shot-content)[\"\']', markup):
         raise ValueError('swiss_reserved_id')
+    # Retain old nodes for existing cue selectors, but give the real heading one
+    # owner. Worker-specific classes, letter reveals or dark text cannot hide it.
+    heading = re.search(r'<[^>]+\bid=[\"\']head[\"\'][^>]*>', markup)
+    title = '<div data-manimind-title role="heading" aria-level="2">'+html.escape(shot['title'])+'</div>'
+    markup = markup[:heading.end()]+title+markup[heading.end():]
     document = (SKILL/'assets/template.html').read_text(encoding='utf-8-sig')
     # 保留所选卡片墙的原始CSS和底盘，只替换原片内容和专用cue。
     document = re.sub(r'<link\b[^>]*>', '', document)
@@ -234,7 +256,14 @@ window.__timelines={scene:{duration:()=>DUR/1000,seek(seconds){
                     'max-width:calc(100% - 520px);white-space:normal;'
                     'line-height:1.3;text-align:right}</style>'
                     if len(shot['source']) > 80 else '')
-    return document.replace('</body>', source_style+'<script>'+contract+'</script></body>')
+    heading_style = ('<style>#shot-content #head{opacity:1!important;visibility:visible!important;'
+        'font-size:0!important;width:max-content!important;max-width:1792px;box-sizing:border-box}'
+        '#shot-content #head>:not([data-manimind-title]){display:none!important}'
+        '#shot-content #head>[data-manimind-title]{display:block!important;opacity:1!important;'
+        'visibility:visible!important;color:#F7ECD2!important;font-family:"ZCOOL KuaiLe","Microsoft YaHei",sans-serif!important;'
+        f'font-size:{profile["sizes_px"]["title"]}px!important;line-height:1.2;letter-spacing:2px;white-space:nowrap'
+        '}</style>')
+    return document.replace('</body>', source_style+heading_style+'<script>'+contract+'</script></body>')
 
 
 def require_swiss_evidence(entry: dict) -> None:

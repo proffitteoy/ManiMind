@@ -15,6 +15,7 @@ from manimind.performance import RenderScheduler
 from test_execution_control import plan
 from test_performance import host
 from test_local_speech import local_runtime
+from production_fixtures import math_spec, visual_elements
 
 
 def recording(folder, pcm=None, *, count=1000, rate=100, binding=None, status='complete'):
@@ -269,6 +270,8 @@ def candidate_take(plan,host,monkeypatch,request):
     monkeypatch.setenv('MANIMIND_STREAM_AUDIO','1');monkeypatch.setenv('MANIMIND_TTS_PROVIDER','vibevoice')
     state=load_control(plan)
     state.update(status='running',action='audio',active_work=work_list(plan,'audio'))
+    # Recover a pre-retirement frozen take; new audio work no longer grants this.
+    state['active_work']['stream_candidates'] = {'enabled': True}
     plan.production_context=state
     def planner(**kwargs):
         if kwargs['recipe'].name=='swiss-shot-plan':
@@ -280,6 +283,7 @@ def candidate_take(plan,host,monkeypatch,request):
             shot={'shot_id':scope['shot_prefix']+'one','text_spans':[{'start_char':0,'end_char':len(payload['full_text'])}],
                 'start_sample':0,'end_sample':payload['measured_sample_markers'][-1],
                 'renderer':getattr(request,'param','manim'),'title':'measured candidate','reason':'fixture','formula_refs':[],
+                'worker_instructions':{'math_spec':math_spec(),'visual_elements':visual_elements(payload['full_text'])},
                 'visual_beats':[{'action':'show object','start_fraction':0,'end_fraction':1}]}
             shots=[shot]
         else:
@@ -288,6 +292,7 @@ def candidate_take(plan,host,monkeypatch,request):
             shots.append({'shot_id':'remaining','text_spans':[{'start_char':start,'end_char':len(payload['full_text'])}],
                 'start_sample':first,'end_sample':payload['measured_sample_markers'][-1],
                 'renderer':'manim','title':'remaining','reason':'fixture','formula_refs':[],
+                'worker_instructions':{'math_spec':math_spec(),'visual_elements':visual_elements(payload['full_text'][start:])},
                 'visual_beats':[{'action':'show remaining','start_fraction':0,'end_fraction':1}]})
         reply={'shots':shots,'storyboard_master':{},'handoff_notes':{}}
         kwargs['validate'](reply)
@@ -361,6 +366,9 @@ def test_candidate_isolated_gates_and_formal_adoption_reuses_media(candidate_tak
     assert len(candidate_checks)<=3
     monkeypatch.setattr(stream,'ready_candidates',ready)
     commit_storyboard(plan,'formal',master,previous,'offline')
+    # Match the Graph's post-commit completion; audio no longer owns this task.
+    from manimind.task_board import complete_task
+    complete_task(plan, 'formal', 'plan.storyboard', 'coordinator')
     board=read_project_output(plan,'storyboard.master')
     assert board['stream_adoptions'] and len(board['shots'])==2
     adopted=board['shots'][0]['shot_id']
