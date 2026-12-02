@@ -337,6 +337,9 @@ def _controlled_worker(function):
         shot = shared.get('_swiss_shot')
         entry = next((s for s in local.get('storyboard_outline', []) if s.get('segment_id') == segment.id), {})
         target = shot['shot_id'] if shot else segment.id
+        from .production_control import active_feedback
+        title_repair = next((r for feedback in reversed(active_feedback(plan)) for r in feedback.get('repairs', [])
+                             if r.get('shot_id')==target and r.get('kind')=='title_only'), None)
         previous_source = None
         if load_control(plan).get('revisions',{}).get(target,0) or load_control(plan).get('revisions',{}).get(segment.id,0):
             kind=task.owner_role.removesuffix('_worker')
@@ -361,6 +364,13 @@ def _controlled_worker(function):
                 'formulas': shared.get('formula_catalog'), 'revision': [load_control(plan).get('revisions',{}).get(segment.id,0),load_control(plan).get('revisions',{}).get(target,0)],
                 'timing': timing.get('segments', {}).get(segment.id),
                 'rules': hashlib.sha256((Path(__file__).resolve().parents[2] / 'configs/visual-style.json').read_bytes()).hexdigest()}
+        if title_repair:
+            if not shot or task.owner_role != 'html_worker' or previous_source is None:
+                raise ValueError('title_only_requires_parent_html_slots')
+            from .swiss_production import title_only_slots
+            local['_title_only_source'] = title_only_slots(title_repair, previous_source.read_bytes())
+            local['_swiss_shot'] = {**shot, 'title': title_repair['changes']['title']}
+            deps['title_only'] = title_repair
         from .visual_quality import _quality_environment_key
         adapter = args[0] if args else None
         backend = getattr(adapter, 'backend', task.owner_role.removesuffix('_worker'))
@@ -375,6 +385,8 @@ def _controlled_worker(function):
                           profile=task.owner_role.removesuffix('_worker'), target=target,
                           dependencies=deps, recipe='render'):
             current_task().update(render_environment_key=renderer_key, quality_environment_key=quality_key)
+            if title_repair:
+                current_task().update(programmatic_source=local['_title_only_source'], title_only_repair=title_repair)
             from .artifact_store import write_json as _write_json
             from .runtime_store import _append_jsonl
             from .production_assets import visual_bindings
@@ -542,7 +554,7 @@ class HtmlWorkerAdapter:
             packet=bundle.packet,
             prompt_sections=bundle.prompt_sections,
         )
-        cfg = load_llm_runtime_config()
+        cfg = None if current_task().get('programmatic_source') is not None else load_llm_runtime_config()
         t0 = time.perf_counter()
         artifact_files = [str(html_path)] + [str(p) for p in sorted((out_dir/'fonts').iterdir()) if p.is_file()]
         video_path = out_dir / 'scene.mp4'

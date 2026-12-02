@@ -50,6 +50,24 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def title_only_slots(repair: dict, parent: bytes) -> str:
+    """Validate a structured title edit against the complete current slots file."""
+    required = {'kind', 'shot_id', 'base_candidate_sha256', 'changes'}
+    if (not isinstance(repair, dict) or not required <= repair.keys()
+            or repair.keys() - required - {'reason'} or repair['kind'] != 'title_only'
+            or not isinstance(repair['shot_id'], str) or not repair['shot_id']
+            or not isinstance(repair['changes'], dict) or set(repair['changes']) != {'title'}
+            or not isinstance(repair['changes']['title'], str) or not repair['changes']['title'].strip()):
+        raise ValueError('title_only_fields_invalid')
+    if hashlib.sha256(parent).hexdigest() != repair['base_candidate_sha256']:
+        raise ValueError('title_only_parent_changed')
+    text = parent.decode('utf-8-sig')
+    slots = json.loads(text)
+    if not isinstance(slots, dict) or not all(isinstance(slots.get(k), str) for k in ('css', 'markup', 'cue_code')):
+        raise ValueError('title_only_complete_slots_required')
+    return text
+
+
 def skill_context(chart_type: str | None = None) -> dict:
     """提供固定风格、组件实际 CSS；不把整页母版交给模型重写。"""
     source = json.loads((SKILL/'SOURCE.json').read_text(encoding='utf-8'))

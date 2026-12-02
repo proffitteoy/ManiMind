@@ -88,7 +88,7 @@ def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation
         base = session_root / sanitize_identifier(scope['session_id']) / 'agent-work'
     if not base.is_relative_to(session_root):
         raise RequestBlocked('agent_work_path_outside_sessions')
-    route = cfg.route_for_role(role_id)
+    route = cfg.route_for_role(role_id) if cfg is not None else None
     session_path = str(session_root / scope['session_id'])
 
     def canonical(value):
@@ -96,7 +96,8 @@ def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation
 
     binding = {'scope': scope['identity'], 'resources': scope['profile'], 'role': role_id,
                'route': [route.route_name, route.base_url, route.wire_api, route.model,
-                         route.reasoning_effort, route.supports_images, route.disable_response_storage],
+                         route.reasoning_effort, route.supports_images, route.disable_response_storage] if route else ['programmatic'],
+               'title_only_repair': scope.get('title_only_repair'),
                'instructions': digest(canonical(instructions)), 'prompt': digest(canonical(prompt)),
                'tools': _sha(Path(__file__)),
                'renderer': scope.get('render_environment_key'), 'quality': scope.get('quality_environment_key'),
@@ -778,7 +779,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
 
     tools = [read_source, write_source, patch_source, check_source, render_candidate,
              inspect_candidate, read_evidence, submit_candidate]
-    supports_images = cfg.route_for_role(role_id).supports_images
+    supports_images = cfg is not None and cfg.route_for_role(role_id).supports_images
     if supports_images:
         tools.append(read_frame)
     harness_instructions = (
@@ -797,27 +798,51 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         + ('可以用 inspect_candidate 查看本次QA帧引用，再用 read_frame 按SHA读取实际画面。'
            if supports_images else '当前路由不支持图像，使用源码与文字诊断，不声明已看过图片。')
     )
-    connection_path = folder / 'checkpoints.sqlite3'
-    with SqliteSaver.from_conn_string(str(connection_path)) as saver:
-        saver.serde = JsonPlusSerializer(pickle_fallback=False)
-        agent = create_agent(ControlledChatModel(cfg=cfg, role_id=role_id), tools,
-                             system_prompt=instructions + harness_instructions,
-                             middleware=[durable_tool, finish_submitted, require_submission], checkpointer=saver)
-        config = {'configurable': {'thread_id': work_id}, 'max_concurrency': 1}
-        saved = agent.get_state(config)
-        initial = None if saved.next else {'messages': [('user', prompt)]}
-        if not saved.values and candidate.is_file():
-            initial = {'messages': [('user', prompt), ('user', '已恢复未提交候选，当前 source_sha256='+_sha(candidate)+
-                '。先 read_source 核对当前源码，再按当前工具重新验证并提交。')]}
-        if saved.values and not saved.next:
-            initial = {'messages': [('user', '继续当前候选：必须通过工具验证并提交，不重复无关工作。')]}
-        emit('work_resumed' if saved.values else 'work_started')
-        output = agent.invoke(initial, config, durability='sync')
+    def invoke_agent():
+        connection_path = folder / 'checkpoints.sqlite3'
+        with SqliteSaver.from_conn_string(str(connection_path)) as saver:
+            saver.serde = JsonPlusSerializer(pickle_fallback=False)
+            agent = create_agent(ControlledChatModel(cfg=cfg, role_id=role_id), tools,
+                                 system_prompt=instructions + harness_instructions,
+                                 middleware=[durable_tool, finish_submitted, require_submission], checkpointer=saver)
+            config = {'configurable': {'thread_id': work_id}, 'max_concurrency': 1}
+            saved = agent.get_state(config)
+            initial = None if saved.next else {'messages': [('user', prompt)]}
+            if not saved.values and candidate.is_file():
+                initial = {'messages': [('user', prompt), ('user', '已恢复未提交候选，当前 source_sha256='+_sha(candidate)+
+                    '。先 read_source 核对当前源码，再按当前工具重新验证并提交。')]}
+            if saved.values and not saved.next:
+                initial = {'messages': [('user', '继续当前候选：必须通过工具验证并提交，不重复无关工作。')]}
+            emit('work_resumed' if saved.values else 'work_started')
+            return agent.invoke(initial, config, durability='sync')
+
+    programmatic = scope.get('programmatic_source')
+    if programmatic is not None:
+        emit('work_started')
+        from .performance import render_measurement
+        with render_measurement(tool_call_id='title_only', render_job_id=work_id,
+                                backend='html', phase='render'):
+            receipt = write_source.func(programmatic, _sha(candidate) if candidate.exists() else '')
+            source_sha = receipt['source_sha256']
+            with render_measurement(source_sha256=source_sha):
+                receipt_path = folder / 'tools' / 'title-only-render.json'
+                if receipt_path.is_file() and not validation_path.is_file():
+                    raise RequestBlocked('tool_result_unknown:render_candidate')
+                _write_json(receipt_path, {'status':'started', 'source_sha256':source_sha})
+                render_candidate.func(source_sha)
+                _write_json(receipt_path, {'status':'completed', 'source_sha256':source_sha})
+                if visual_checkpoint:
+                    inspect_candidate.func(source_sha)
+                submit_candidate.func(source_sha)
+        output = {'messages': []}
+    else:
+        output = invoke_agent()
     if not submitted_path.exists():
         raise CandidateRejected('agent_submission_required', metadata={'agent_work_dir': str(folder)})
     saved = verified(submitted_path)
     messages = [m for m in output['messages'] if isinstance(m, AIMessage) and m.response_metadata]
     meta = dict(messages[-1].response_metadata) if messages else {}
+    meta['execution_kind'] = 'title_only' if programmatic is not None else 'model'
     meta['last_request'] = meta.get('request', {})
     meta['request'] = work_request_summary(scope['root'], work_id)
     meta['request']['new_sends'] = work_request_summary(scope['root'], work_id, invocation_id)['sends']
@@ -828,7 +853,6 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                 source_conflicts=state.get('source_conflicts',0)-initial_source_conflicts, worker_validation=saved['checked'])
     _write_json(submitted_path, {**saved, 'meta': {k: v for k, v in meta.items() if k != 'worker_validation'}})
     return candidate.read_bytes().decode('utf-8'), meta
-
 
 def _reclaim_checkpoints(folder):
     """Keep three complete worker recovery points, not every duplicated history."""

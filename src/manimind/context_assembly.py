@@ -354,7 +354,7 @@ def build_context_packet(
             if payload and payload.get('repairs') and role_id.endswith('_worker'):
                 repair=next((row for row in payload['repairs'] if row['shot_id']==segment),None)
                 if repair:
-                    payload={**payload,'reason':repair['reason'],'repairs':[repair]}
+                    payload={**payload,'reason':repair.get('reason', '更新明确指定的标题'),'repairs':[repair]}
         else:
             payload=json.loads(latest_return_path.read_text(encoding='utf-8')) if latest_return_path.exists() else None
         if payload is not None:
