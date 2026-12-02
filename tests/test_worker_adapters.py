@@ -124,7 +124,9 @@ def test_worker_cache_rechecks_media_and_keeps_the_original_rework_source(tmp_pa
 
     @_controlled_worker
     def render(**kwargs):
-        starting_sources.append(kwargs['shared_context']['_previous_source'])
+        context = kwargs['shared_context']
+        assert '_previous_source' not in context
+        starting_sources.append(Path(context['_source_context']['source_artifact']).read_text(encoding='utf-8'))
         previous.write_text('current generated candidate', encoding='utf-8')
         artifact.write_bytes(b'verified fixture media')
         return WorkerRunResult(task.owner_role, segment.id, 'complete', [str(artifact)], {'attempts': 1})
@@ -316,7 +318,7 @@ def test_rework_can_patch_the_complete_original_source_without_rewriting(tmp_pat
     monkeypatch.setattr('manimind.production_control.load_control', lambda _: {'revisions': {segment.id: 1}})
     revised = original.replace('old-label', 'new-label')
     source_sha = hashlib.sha256(revised.encode()).hexdigest()
-    calls = []
+    calls, pages = [], []
 
     def send(req, timeout):
         messages = json.loads(req.data)['messages']
@@ -324,9 +326,14 @@ def test_rework_can_patch_the_complete_original_source_without_rewriting(tmp_pat
         if not calls:
             name, arguments = 'read_source', {}
         elif calls[-1] == 'read_source':
-            assert result['source'] == original, 'rework must start with the complete original source'
             assert result['source_sha256'] == hashlib.sha256(original.encode()).hexdigest()
-            name, arguments = 'patch_source', {'expected_sha256': result['source_sha256'], 'old': 'old-label', 'new': 'new-label'}
+            assert result['offset'] == sum(len(page) for page in pages)
+            pages.append(result['source'])
+            if result['next_offset'] is not None:
+                name, arguments = 'read_source', {'offset': result['next_offset']}
+            else:
+                assert ''.join(pages) == original, 'rework must start with the complete original source'
+                name, arguments = 'patch_source', {'expected_sha256': result['source_sha256'], 'old': 'old-label', 'new': 'new-label'}
         elif calls[-1] == 'patch_source':
             assert result['source_sha256'] == source_sha
             name, arguments = 'render_candidate', {'source_sha256': source_sha}
@@ -341,9 +348,13 @@ def test_rework_can_patch_the_complete_original_source_without_rewriting(tmp_pat
     monkeypatch.setattr('manimind.llm_client._open_model_http', send)
     adapter.render(plan=plan, segment=segment, task=_task('render.seg-1.' + kind, kind + '_worker'),
         session_id='rework', shared_context=shared)
-    assert calls == ['read_source', 'patch_source', 'render_candidate', 'submit_candidate']
+    assert calls == ['read_source'] * ((len(original) + 11999) // 12000) + [
+        'patch_source', 'render_candidate', 'submit_candidate']
     candidate = next(Path(plan.runtime_layout.session_context_root).glob('rework/agent-work/*/candidate.txt'))
     assert candidate.read_bytes().decode('utf-8') == revised
+    parent = json.loads(candidate.with_name('parent-source.json').read_text(encoding='utf-8'))
+    assert Path(parent['source_artifact']).read_bytes() == original.encode('utf-8')
+    assert parent['parent_source_sha256'] == hashlib.sha256(original.encode('utf-8')).hexdigest()
 
 
 def test_manim_adapter_raises_when_binary_missing(
