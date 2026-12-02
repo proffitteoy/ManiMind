@@ -57,6 +57,23 @@ def renderer(worker, *, reject_bad=False, frame_bytes=PNG):
     return render
 
 
+def many_frame_renderer(worker):
+    original = renderer(worker)
+    def render(text):
+        original(text)
+        quality = worker['checked']['quality']
+        quality['samples'] = []
+        for second in range(9):
+            path = worker['frame'].with_name(f'frame-{second}.png')
+            chunk = b'tEXt'+b'sample\0'+str(second).encode()
+            data = PNG[:-12]+(len(chunk)-4).to_bytes(4,'big')+chunk+zlib.crc32(chunk).to_bytes(4,'big')+PNG[-12:]
+            path.write_bytes(data)
+            quality['samples'].append({'path':str(path), 'frame_sha256':hashlib.sha256(data).hexdigest(),
+                                       'time_seconds':second})
+        worker['report'].write_text(json.dumps(quality),encoding='utf-8')
+    return render
+
+
 def install_wire(monkeypatch, wire, calls, *, before_reply=None):
     captured = []
 
@@ -198,20 +215,7 @@ def test_render_receipt_limits_attached_images_and_replays_the_bound_subset(work
     if image_limit is not None:
         _write_json(Path(worker['plan'].runtime_layout.project_context_dir)/'execution-policy.json',
                     {'profiles':{'manim':{'images':image_limit}}})
-    original, write, crashed = renderer(worker), harness._write_json, []
-
-    def render(text):
-        original(text)
-        quality = worker['checked']['quality']
-        quality['samples'] = []
-        for second in range(9):
-            path = worker['frame'].with_name(f'frame-{second}.png')
-            chunk = b'tEXt'+b'sample\0'+str(second).encode()
-            data = PNG[:-12]+(len(chunk)-4).to_bytes(4,'big')+chunk+zlib.crc32(chunk).to_bytes(4,'big')+PNG[-12:]
-            path.write_bytes(data)
-            quality['samples'].append({'path':str(path), 'frame_sha256':hashlib.sha256(data).hexdigest(),
-                                       'time_seconds':second})
-        worker['report'].write_text(json.dumps(quality),encoding='utf-8')
+    render, write, crashed = many_frame_renderer(worker), harness._write_json, []
 
     def write_then_interrupt(path, value):
         write(path, value)
@@ -247,6 +251,38 @@ def test_render_receipt_limits_attached_images_and_replays_the_bound_subset(work
     with sqlite3.connect(Path(worker['plan'].runtime_layout.project_context_dir)/'request-ledger.sqlite3') as db:
         metadata = json.loads(db.execute('SELECT metadata FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
     assert metadata['image_evidence'][0]['frames'] == result['attached_frames']
+
+
+def test_one_image_budget_covers_the_required_inspection_frame(worker, monkeypatch):
+    from manimind.runtime_store import _write_json
+    _write_json(Path(worker['plan'].runtime_layout.project_context_dir)/'execution-policy.json',
+                {'profiles':{'manim':{'images':1}}})
+    render = many_frame_renderer(worker)
+    def reply(req, timeout):
+        payload = json.loads(req.data)
+        captured.append(payload)
+        step = len(captured)
+        if step<=2:
+            name, arguments = initial()[step-1]
+        elif step==3:
+            receipt = json.loads([row['content'] for row in payload['messages'] if row.get('role')=='tool'][-1])
+            target = receipt['required_frame_reads'][0]
+            assert target['time_seconds']==8
+            name, arguments = 'read_frame', {'source_sha256':sha('good'), 'path':target['path'],
+                                             'expected_sha256':target['frame_sha256']}
+        elif step==4:
+            name, arguments = 'inspect_candidate', {'source_sha256':sha('good')}
+        else:
+            assert step==5
+            name, arguments = 'submit_candidate', {'source_sha256':sha('good')}
+        return Response({'choices':[{'message':{'content':'', 'tool_calls':[{'id':f'call-{step}',
+            'type':'function', 'function':{'name':name, 'arguments':json.dumps(arguments)}}]}}]})
+    captured = []
+    monkeypatch.setattr('manimind.llm_client._open_model_http', reply)
+    text, meta = run(worker,validate=render,visual_checkpoint=True)
+    assert text=='good' and len(captured)==5 and all(len(images_in(payload,'chat_completions'))<=1 for payload in captured)
+    checkpoint = json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
+    assert checkpoint['inspection_mode']=='frame_reads' and checkpoint['frame_reads'][0]['time_seconds']==8
 
 
 @pytest.mark.parametrize('wire', ['chat_completions', 'responses'])
