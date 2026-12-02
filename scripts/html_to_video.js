@@ -55,10 +55,21 @@ function startServer(dir) {
       res.end(data);
     });
   });
-  return new Promise(resolve => {
-    server.listen(0, '127.0.0.1', () => {
+  return new Promise((resolve, reject) => {
+    let attempts = 0;
+    const listen = () => server.listen(crypto.randomInt(49152, 65536), '127.0.0.1');
+    const onError = error => {
+      if (error.code === 'EADDRINUSE' && ++attempts < 16) listen();
+      else reject(error);
+    };
+    server.on('error', onError);
+    server.once('listening', () => {
+      server.removeListener('error', onError);
       resolve({ server, port: server.address().port });
     });
+    // Some Windows hosts allocate port 0 from a low range containing Chromium
+    // blocked ports (observed: 1720). Use an explicit safe high range instead.
+    listen();
   });
 }
 

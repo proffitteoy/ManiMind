@@ -74,7 +74,7 @@ def _worker_task_payload(task: ExecutionTask) -> dict[str, Any]:
             if key not in {'status', 'blocked_reason', 'blocked_at', 'last_progress', 'last_progress_at'}}
 
 
-def _render_environment_key(backend, *, quality=None, executable=None):
+def _render_environment_key(backend, *, quality=None, executable=None, details=False):
     """Partition reusable renderer data independently of OCR and QA rules."""
     from .bootstrap import repo_root
     from .execution_control import digest
@@ -102,12 +102,20 @@ def _render_environment_key(backend, *, quality=None, executable=None):
         if tool:
             path = Path(tool).resolve()
             identities[str(path)] = [path.stat().st_size, path.stat().st_mtime_ns] if path.is_file() else None
-    return digest({'backend': backend, 'quality': quality,
+    inputs = {'backend': backend, 'quality': quality,
         'canvas': canvas,
         'adapter': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         'files': {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()},
         'tools': identities, 'fps': os.environ.get('MANIMIND_RENDER_FPS', '30') if backend in {'html','svg'} else None,
-        'chrome_gpu': os.environ.get('MANIMIND_CHROME_GPU')})
+        'chrome_gpu': os.environ.get('MANIMIND_CHROME_GPU')}
+    if details:
+        fonts = str((skill/'fonts').resolve())
+        assets = {name:value for name,value in inputs['files'].items() if str(Path(name).resolve()).startswith(fonts+os.sep)}
+        return {'assets':assets,
+                'parameters':{key:inputs[key] for key in ('backend','quality','canvas','fps','chrome_gpu')},
+                'implementation':{'adapter':inputs['adapter'],'tools':inputs['tools'],
+                    'files':{name:value for name,value in inputs['files'].items() if name not in assets}}}
+    return digest(inputs)
 
 
 def _manim_executable(backend):
@@ -348,9 +356,9 @@ def _controlled_worker(function):
         shot = shared.get('_swiss_shot')
         entry = next((s for s in local.get('storyboard_outline', []) if s.get('segment_id') == segment.id), {})
         target = shot['shot_id'] if shot else segment.id
-        from .production_control import active_feedback
-        title_repair = next((r for feedback in reversed(active_feedback(plan)) for r in feedback.get('repairs', [])
-                             if r.get('shot_id')==target and r.get('kind')=='title_only'), None)
+        from .production_control import latest_visual_repair
+        latest_repair = latest_visual_repair(plan, target)
+        title_repair = latest_repair if latest_repair and latest_repair.get('kind')=='title_only' else None
         previous_source = None
         if load_control(plan).get('revisions',{}).get(target,0) or load_control(plan).get('revisions',{}).get(segment.id,0):
             kind=task.owner_role.removesuffix('_worker')
@@ -464,13 +472,19 @@ def _controlled_worker(function):
                                             'metadata':record['metadata']}])
                     _append_jsonl(Path(plan.runtime_layout.session_context_root)/kwargs['session_id']/'reuse-events.jsonl',
                                   {'kind':'tool_result','task_id':task.id,'dependency':dependency,'at':now()})
-                    metadata = {**record['metadata'], 'tool_cache_hit': True}
+                    from .performance import cache_observation
+                    metadata = {**record['metadata'], 'tool_cache_hit': True,
+                        'tool_cache':cache_observation(cache.parent, {'inputs':dependency}, layer='tool_result', hit=True,
+                            artifact_sha256=digest(record['bindings']))}
                     if isinstance(metadata.get('llm_generation'), dict):
                         generation = metadata['llm_generation']
                         metadata['llm_generation'] = {**generation, 'request': {
                             **generation.get('request', {}), 'cache_hit': True, 'new_sends': 0}}
                     return WorkerRunResult(task.owner_role,segment.id,record['summary'],record['artifact_files'],metadata)
+            from .performance import cache_observation
+            tool_cache = cache_observation(cache.parent, {'inputs':dependency}, layer='tool_result', hit=False)
             result=function(*args, **kwargs)
+            result.metadata['tool_cache'] = tool_cache
             require_media_quality([{'segment_id':segment.id,'artifact_files':result.artifact_files,'metadata':result.metadata}])
             _write_json(cache,{'summary':result.summary,'artifact_files':result.artifact_files,'metadata':result.metadata,
                 'bindings':{p:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in result.artifact_files}})
@@ -602,6 +616,7 @@ class HtmlWorkerAdapter:
         slots_path = out_dir / 'slots.json'
         browser_report = video_path.with_suffix('.render.json')
         render_environment = shared_context.get('_render_environment_key') or _render_environment_key('html')
+        render_inputs = _render_environment_key('html', details=True)
         checked = {}
         def validate_html(html_text):
             attempt = checked.get('attempts',0)+1
@@ -623,6 +638,9 @@ class HtmlWorkerAdapter:
                 saved = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
                 reused = bool(saved.get('bindings') and all(Path(p).is_file() and sha(Path(p))==value
                     for p,value in saved.get('bindings',{}).items()))
+                from .performance import cache_observation
+                checked['cache'] = cache_observation(out_dir/'render-cache', {'source':sha(html_path), **render_inputs},
+                    layer='render', hit=reused, artifact_sha256=sha(frozen_video) if reused else None)
                 checked.update(render_key=render_key, render_reused=reused, render_started=False)
                 if reused:
                     shutil.copyfile(frozen_video, video_path)
@@ -993,6 +1011,7 @@ class ManimWorkerAdapter:
         out_dir.mkdir(parents=True, exist_ok=True)
         environment_key = shared_context.get('_render_environment_key') or _render_environment_key(
             self.backend, quality=self.quality, executable=manim_bin)
+        render_inputs = _render_environment_key(self.backend, quality=self.quality, executable=manim_bin, details=True)
         media_dir = out_dir / "media" / self.backend / environment_key
         media_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1047,6 +1066,9 @@ class ManimWorkerAdapter:
                     saved = json.loads(cached.read_text(encoding='utf-8')) if cached.is_file() else {}
                     reused = bool(saved.get('bindings') and all(Path(p).is_file() and
                         hashlib.sha256(Path(p).read_bytes()).hexdigest()==value for p,value in saved['bindings'].items()))
+                    from .performance import cache_observation
+                    checked['cache'] = cache_observation(media_dir, {'source':hashlib.sha256(current_code.encode()).hexdigest(), **render_inputs},
+                        layer='render', hit=reused, artifact_sha256=saved.get('video_sha256'))
                     checked.update(render_key=render_key, render_reused=reused, render_started=False)
                     if reused:
                         source_mp4 = Path(saved['video_path'])

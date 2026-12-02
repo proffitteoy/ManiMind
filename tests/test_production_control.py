@@ -270,6 +270,26 @@ def test_explicit_rework_preview_does_not_count_existing_facts_as_free_reuse(pla
     assert rework_preview(plan,'facts')['work_list']['totals']['estimated_sends']>0
 
 
+def test_title_return_preview_is_zero_send_and_ordinary_feedback_supersedes_it(plan,monkeypatch):
+    import hashlib
+    from manimind.production_control import latest_visual_repair
+    state_path(plan).unlink()
+    write(plan,'storyboard.master',{'shots':[
+        {'shot_id':'s1','text_spans':[{'start_char':0,'end_char':2}],'renderer':'html'}]})
+    source=Path(plan.runtime_layout.output_dir)/'html/s1/s1/slots.json'
+    source.parent.mkdir(parents=True,exist_ok=True)
+    source.write_bytes(json.dumps({'css':'css','markup':'markup','cue_code':'cue'}).encode())
+    repair={'kind':'title_only','shot_id':'s1','base_candidate_sha256':hashlib.sha256(source.read_bytes()).hexdigest(),
+            'changes':{'title':'明确新标题'}}
+    preview=rework_preview(plan,'final',repairs=[repair])
+    assert preview['work_list']['totals']['estimated_sends']==0
+    assert preview['work_list']['pricing']['unknown_cost_sends']==0
+    assert not state_path(plan).exists()
+    monkeypatch.setattr('manimind.production_control.active_feedback',lambda _: [
+        {'repairs':[repair]}, {'shot_targets':['s1'],'reason':'现在调整图形布局'}])
+    assert latest_visual_repair(plan,'s1') is None
+
+
 def test_interrupted_storyboard_keeps_first_request_inputs_stable_for_response_reuse(plan,monkeypatch):
     from test_executor_review_flow import _install_executor_stubs
     _install_executor_stubs(monkeypatch)

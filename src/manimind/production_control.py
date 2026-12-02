@@ -81,13 +81,24 @@ def active_feedback(plan) -> list[dict]:
         return records
     root=Path(plan.runtime_layout.session_context_root).resolve()
     for reference in references:
-        if reference.get('resolved'):
+        if reference.get('resolved') or reference.get('authority')=='independent_review':
             continue
         path=Path(reference['path']).resolve()
         if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest()!=reference['sha256']:
             raise ValueError('feedback_reference_changed')
         records.append(json.loads(path.read_text(encoding='utf-8')))
     return records
+
+
+def latest_visual_repair(plan, target):
+    """A newer ordinary return supersedes an older structured title edit."""
+    for feedback in reversed(active_feedback(plan)):
+        repair = next((r for r in feedback.get('repairs', []) if r.get('shot_id')==target), None)
+        if repair is not None:
+            return repair
+        if target in feedback.get('shot_targets', []) or target in {feedback.get('shot_id'),feedback.get('segment_id')}:
+            return None
+    return None
 
 
 @contextmanager
@@ -306,7 +317,8 @@ def _media_valid(plan,task_id: str) -> bool:
 
 
 def work_list(plan, action: str | None = None, targets: list[str] | None = None, *,
-              shot_id: str | None = None, new_revision: bool = False, read_only: bool = False) -> dict:
+              shot_id: str | None = None, new_revision: bool = False, read_only: bool = False,
+              repairs: list[dict] | None = None) -> dict:
     """Offline task estimates; finite limits exist only in explicit policy."""
     state = load_control(plan)
     action = action or state.get('action', 'facts')
@@ -426,9 +438,21 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
     from .llm_client import load_llm_runtime_config
     from .execution_control import _price, _valid_policy, request_reservation
     _valid_policy(policy)
-    cfg=load_llm_runtime_config(require_secrets=False)
+    for row in rows:
+        if row['profile']!='html' or row['stage']!='dispatch':
+            continue
+        requests = [(next((r for r in repairs if r['shot_id']==t),None) if repairs is not None
+                     else latest_visual_repair(plan,t)) for t in row.get('targets', [])]
+        if row['profile']=='html' and requests and all(r and r.get('kind')=='title_only' for r in requests):
+            row.update(execution_kind='title_only', estimated_sends=0, max_sends=0,
+                       max_input_bytes=0, max_output_tokens=0, max_images=0)
+    cfg=(None if rows and all(r.get('execution_kind')=='title_only' for r in rows)
+         else load_llm_runtime_config(require_secrets=False))
     known,unknown={},0
     for row in rows:
+        if row.get('execution_kind')=='title_only':
+            row.update(route={'name':'programmatic'},known_cost_upper={},unknown_cost_sends=0)
+            continue
         profile=row['profile']
         if row['task_id']=='audio.spoken-reading-audit':
             selected=cfg.review
@@ -951,7 +975,7 @@ def rework_preview(plan, checkpoint: str, segment_id: str | None = None, shot_id
               else list(CHECKPOINTS[CHECKPOINTS.index(checkpoint):]))
     return {'checkpoint':checkpoint,'segment_targets':targets,'physical_shot':physical,'shot_targets':targets,
             'affected':affected,'audio_locked':visual or checkpoint=='storyboard',
-            'work_list':work_list(plan,action,targets,shot_id=physical or '',new_revision=True,read_only=True)}
+            'work_list':work_list(plan,action,targets,shot_id=physical or '',new_revision=True,read_only=True,repairs=repairs)}
 
 
 def validate_decision(plan,state,answer):
@@ -987,7 +1011,9 @@ def validate_decision(plan,state,answer):
             from .review_workflow import require_current_review_draft
             require_current_review_draft(plan,state.get('session_id','manual-session'))
     elif decision=='return':
-        if not answer.get('reason','').strip():raise ValueError('return_feedback_required')
+        if not answer.get('reason','').strip() and not (answer.get('repairs') and
+                all(isinstance(r,dict) and r.get('kind')=='title_only' for r in answer['repairs'])):
+            raise ValueError('return_feedback_required')
         rework_preview(plan,checkpoint,answer.get('segment_id'),answer.get('shot_id'),answer.get('repairs'))
         active={'repair':'batch','samples':'storyboard','delivery':'final'}.get(state['action'],state['action'])
         available={state.get('checkpoint'),active,*(a['checkpoint'] for a in state.get('approvals',[]))}
@@ -1082,6 +1108,8 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
             _record_final_approval(plan,state.get('session_id',session_id),reason=reason)
             state.update(status='ready',action='delivery')
     elif decision == 'return':
+        if not reason.strip() and repairs and all(isinstance(r,dict) and r.get('kind')=='title_only' for r in repairs):
+            reason='更新明确指定的标题'
         if not reason.strip():
             raise ValueError('return_feedback_required')
         scope=rework_preview(plan,checkpoint,segment_id,shot_id,repairs)

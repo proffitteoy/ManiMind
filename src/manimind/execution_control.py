@@ -725,6 +725,11 @@ def _cost(usage: dict, price: dict | None) -> float | None:
             + usage['output_tokens'] * price['output_per_million']) / 1_000_000
 
 
+def _usage_complete(usage):
+    return usage.get('valid') is not False and (usage.get('input_characters') is not None or
+        usage.get('input_tokens') is not None and usage.get('output_tokens') is not None)
+
+
 def request_reservation(limits: dict, text_bytes: int, image_count: int, price: dict | None) -> tuple[int, float | None]:
     # UTF-8 bytes conservatively bound text tokens; provider-specific image
     # expansion must be configured before claiming any monetary upper bound.
@@ -914,6 +919,10 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                     raise RequestBlocked('cached_response_missing_or_changed')
                 result=json.loads(path.read_text(encoding='utf-8'))
             metadata = {**json.loads(cached['metadata']), 'cache_hit': True, 'new_sends': 0}
+            stored = json.loads(cached['response'])
+            metadata['cache'] = {'cache_layer':'response','eligible':True,'hit':True,
+                'miss_reason':None,'dependency_key':request_hash,
+                'reused_artifact_sha256':stored.get('sha256') if isinstance(stored,dict) else None}
             if response_truncated(result):
                 # Legacy rows may call a truncated response successful. Keep
                 # the usage, but let an explicit new run request a complete one.
@@ -995,6 +1004,9 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                         'payload': json.loads(redact_log(encoded))})
         attempt_info = {'request_hash': request_hash, 'route': route, 'endpoint': redact_log(endpoint),
                         'model': model, 'price': price,
+                        'cache':{'cache_layer':'response','eligible':True,'hit':False,
+                            'miss_reason':'first_request' if count==0 else 'request_changed_or_prior_not_successful',
+                            'dependency_key':request_hash,'reused_artifact_sha256':None},
                         'price_provenance': {key: (price or {}).get(key) for key in
                             ('provider', 'source', 'version', 'effective_at', 'currency', 'image_metering')},
                         'input_bytes': text_bytes, 'context_bytes': size['components'],
@@ -1107,7 +1119,7 @@ def work_request_summary(root: Path, work_id: str, invocation_id: str | None = N
             currency = row['currency'] or 'unpriced'
             costs[currency] = costs.get(currency, 0) + row['cost']
         counts = json.loads(row['usage'] or '{}')
-        unknown_usage += not counts or counts.get('valid') is False
+        unknown_usage += not _usage_complete(counts)
         if counts.get('valid') is not False:
             for key, value in counts.items():
                 if type(value) is int:
@@ -1194,6 +1206,7 @@ def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
             'calculated_cost': calculated, 'provider_settled_cost': settled,
             'pending_settlement_attempts': sum(json.loads(r['metadata'] or '{}').get('cost_basis') != 'provider_settlement' for r in rows),
             'unknown_cost_attempts': sum(r['cost'] is None for r in rows), 'token_usage': tokens,
+            'unknown_usage_attempts':sum(not _usage_complete(json.loads(r['usage'] or '{}')) for r in rows),
             'unresolved_sends': sum(r['status'] in {'sent', 'unknown'} for r in rows)}
 
 
@@ -1338,6 +1351,11 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
                 if normalized['valid']:
                     usage = json.dumps(normalized)
                     computed_cost = _cost(normalized, meta.get('price'))
+                    if computed_cost is not None:
+                        meta['calculated_cost'] = computed_cost
+                        if meta.get('cost_basis')!='provider_settlement':
+                            meta['cost_basis'] = 'usage_and_price'
+                        meta['cost_unknown_reason'] = None
                     if computed_cost is not None and cost is None:
                         cost = computed_cost
             normalized = json.loads(usage) if usage else normalize_usage(None)

@@ -40,10 +40,39 @@ def render_event(event, *, log_path=None, **fields):
     row = {key: None for key in ('task_id', 'work_id', 'invocation_id', 'tool_call_id',
            'render_job_id', 'render_key', 'source_sha256', 'backend', 'phase', 'threads', 'config_version')}
     row.update(task_id=identity.get('task_id'), work_id=scope.get('agent_work_id'),
-               invocation_id=scope.get('invocation_id'))
+               invocation_id=scope.get('invocation_id'), production_work_id=(scope.get('work') or {}).get('work_id'))
     row.update(scope.get('render_measurement', {}))
     _append_jsonl(Path(log_path), {**row, **fields, 'event': event, 'at': now(),
                                  'monotonic_ns': time.monotonic_ns(), 'pid': os.getpid()})
+
+
+def cache_observation(folder, dependencies, *, layer, hit, artifact_sha256=None):
+    """Disposable miss diagnostics; artifact bindings alone authorize reuse."""
+    from .execution_control import digest
+    from .runtime_store import _write_json
+    path = Path(folder)/'latest-cache-inputs.json'
+    history_invalid = False
+    try:
+        previous = json.loads(path.read_text(encoding='utf-8'))['dependencies'] if path.exists() else None
+        if previous is not None and not isinstance(previous,dict):
+            raise ValueError('cache_dependency_history_invalid')
+    except (OSError, ValueError, KeyError, TypeError):
+        previous = {}
+        history_invalid = True
+    names = {'source':'source_changed', 'assets':'assets_or_fonts_changed',
+             'parameters':'render_parameters_changed', 'implementation':'render_implementation_changed',
+             'qa_rules':'qa_rules_changed'}
+    reasons = ([] if hit else ['cache_history_missing_or_changed'] if history_invalid else
+               ['first_generation'] if previous is None else
+               [names.get(key, 'dependency_changed') for key,value in dependencies.items() if previous.get(key)!=value])
+    if not hit and not reasons:
+        reasons = ['cache_artifact_missing_or_changed']
+    row = {'cache_layer':layer, 'eligible':True, 'hit':hit,
+           'miss_reason':reasons[0] if reasons else None, 'miss_reasons':reasons,
+           'dependency_key':digest(dependencies), 'reused_artifact_sha256':artifact_sha256 if hit else None}
+    _write_json(path, {'dependencies':dependencies})
+    render_event('cache_lookup', **row)
+    return row
 
 
 def available_resources() -> dict:
@@ -158,6 +187,7 @@ class RenderScheduler:
         self.active, self.waiting = {}, []
         self.reserved = {}
         self.memory_capacity = self.allocation.get('memory_available_bytes')
+        self.observed_memory_per_worker = self.allocation.get('memory_per_worker_bytes') or 0
         self.sequence = 0
         self.log_path, self.stop_path = log_path, stop_path
         self.event_path = Path(log_path).with_name('render-events.jsonl') if log_path else None
@@ -224,7 +254,7 @@ class RenderScheduler:
                     if self.stop_path and Path(self.stop_path).exists():
                         raise RequestBlocked('execution_stop_requested')
                     resources = available_resources()
-                    expected = self.allocation.get('memory_per_worker_bytes') or 0
+                    expected = self.observed_memory_per_worker
                     free = resources.get('memory_available_bytes')
                     capacity = max(self.memory_capacity or 0, free or 0)
                     reserved_threads = sum(row['threads'] for row in self.reserved.values())
@@ -254,7 +284,7 @@ class RenderScheduler:
                                     'threads':threads, 'thread_id':get_ident(), 'memory_bytes':expected}
             render_event('render_admitted', log_path=self.event_path, backend=kind, phase=phase,
                          threads=threads, config_version=self.config_version,
-                         queue_seconds=time.monotonic()-enqueued)
+                         queue_seconds=time.monotonic()-enqueued, expected_memory_bytes=expected)
             for row in self.active.values():
                 row['overlap'] = max(row['overlap'], len(self.active))
             progress_event('resources','render.pool','本地渲染资源',active=len(self.active),workers=self.allocation['workers'],queued=len(self.waiting))
@@ -296,6 +326,7 @@ class RenderScheduler:
             peak = metrics.get('peak_memory_bytes', 0)
             if peak:
                 render['peak_memory_bytes'] = max(render.get('peak_memory_bytes', 0), peak)
+                self.observed_memory_per_worker = max(self.observed_memory_per_worker, peak)
             if row['success'] and kind=='html' and frames and metrics.get('elapsed_seconds'):
                 history = render.setdefault('measurements', [])
                 history.append({**row, 'capacity':self.allocation['workers']})
