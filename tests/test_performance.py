@@ -112,10 +112,10 @@ def test_observed_renderer_metrics_are_separate_from_production_state(host,tmp_p
     scheduler.observe(result,kind='html',frames=60)
     data=json.loads(perf.profile_path().read_text(encoding='utf-8'))
     assert data['render']['peak_memory_bytes']==512*1024**2
-    assert len(data['render']['measurements'])==2 and data['render']['capacity']==2
+    assert len(data['render']['measurements'])==2 and 'capacity' not in data['render']
     # Measured hints cannot silently raise the default local concurrency.
     assert scheduler.allocation['workers']==1
-    assert scheduler.allocation['memory_per_worker_bytes']==512*1024**2
+    assert scheduler.allocation['memory_per_worker_bytes'] is None
     assert not list(tmp_path.rglob('production-state.sqlite3'))
 
 
@@ -190,4 +190,47 @@ def test_process_measurements_bind_queue_process_and_work(host, plan):
                and row['render_job_id']=='job' and row['source_sha256']=='sha' and row['render_key']=='key' for row in rows)
     assert [row['monotonic_ns'] for row in rows] == sorted(row['monotonic_ns'] for row in rows)
     assert rows[1]['queue_seconds'] >= 0 and result.metrics['process_seconds'] > 0
-    assert rows[2]['phase']=='preflight' and rows[2]['threads']==8 and result.returncode==0
+    assert rows[2]['phase']=='preflight' and rows[2]['threads']==2 and result.returncode==0
+
+
+def test_configuration_is_frozen_after_observation_and_environment_change(host, monkeypatch):
+    scheduler = perf.RenderScheduler(8)
+    original = dict(scheduler.allocation)
+    monkeypatch.setenv('MANIMIND_RENDER_MAX_WORKERS','3')
+    monkeypatch.setenv('MANIMIND_RENDER_THREADS','1')
+    with scheduler.slot('html','first') as threads:
+        assert threads==8
+        scheduler.observe(SimpleNamespace(returncode=0, metrics={'elapsed_seconds':1,'peak_memory_bytes':1024}), kind='html', frames=30)
+    assert scheduler.allocation==original
+    with scheduler.slot('html','second') as threads:
+        assert threads==8
+    assert perf.RenderScheduler(8).allocation['workers']==3
+
+
+def test_preflight_priority_has_a_bounded_burst_and_smaller_budget(host):
+    scheduler = perf.RenderScheduler(5)
+    ready, release = threading.Event(), threading.Event()
+    order = []
+    def first():
+        with scheduler.slot('html','current'):
+            ready.set()
+            assert release.wait(3)
+    def queued(name, phase):
+        with scheduler.slot('html', name, phase=phase, priority=99 if phase=='render' else 0) as threads:
+            order.append(name)
+            assert threads==(2 if phase=='preflight' else 8)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        current = pool.submit(first)
+        assert ready.wait(3)
+        futures = [pool.submit(queued, name, phase) for name,phase in
+                   [('p1','preflight'),('p2','preflight'),('p3','preflight'),('long','render')]]
+        for _ in range(100):
+            with scheduler.condition:
+                if len(scheduler.waiting)==4:
+                    break
+                scheduler.condition.wait(.01)
+        assert len(scheduler.waiting)==4
+        release.set()
+        for future in [current,*futures]:
+            future.result()
+    assert order[2]=='long' and set(order[:2]+order[3:])=={'p1','p2','p3'}

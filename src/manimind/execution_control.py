@@ -323,7 +323,9 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             enqueue(None)
     collector = threading.Thread(target=collect,daemon=True)
     collector.start()
-    peak_memory, last_memory = 0, 0
+    peak_memory, last_memory, peak_threads = 0, 0, 0
+    sampled_cpu = {}
+    minimum_available_memory = None
     try:
         import psutil
     except ImportError:
@@ -333,6 +335,7 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             observed_process = psutil.Process(child.pid)
         except psutil.Error:
             observed_process = None
+    host_cpu_start = psutil.cpu_times() if observed_process is not None else None
     def terminate_tree():
         if job is not None:
             _terminate_windows_process_job(job, job_api)
@@ -354,8 +357,14 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             if observed_process is not None and time.monotonic()-last_memory >= .5:
                 last_memory = time.monotonic()
                 try:
-                    peak_memory = max(peak_memory, sum(process.memory_info().rss for process in
-                        [observed_process, *observed_process.children(recursive=True)] if process.is_running()))
+                    processes = [p for p in [observed_process, *observed_process.children(recursive=True)] if p.is_running()]
+                    peak_memory = max(peak_memory, sum(p.memory_info().rss for p in processes))
+                    peak_threads = max(peak_threads, sum(p.num_threads() for p in processes))
+                    for process in processes:
+                        cpu = process.cpu_times()
+                        sampled_cpu[process.pid] = max(sampled_cpu.get(process.pid,0), cpu.user+cpu.system)
+                    free_memory = psutil.virtual_memory().available
+                    minimum_available_memory = min(minimum_available_memory or free_memory, free_memory)
                 except (psutil.Error, OSError):
                     pass
             if timeout and time.monotonic()-started>timeout:
@@ -415,7 +424,14 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
                      process_seconds=process_seconds)
         result.metrics = {'elapsed_seconds':time.monotonic()-started, 'peak_memory_bytes':peak_memory,
                           'process_started_at':process_started_at, 'process_finished_at':process_finished_at,
-                          'process_seconds':process_seconds}
+                          'process_seconds':process_seconds, 'peak_process_threads':peak_threads,
+                          'sampled_process_cpu_seconds':sum(sampled_cpu.values()),
+                          'system_memory_available_min_bytes':minimum_available_memory}
+        if host_cpu_start is not None:
+            host_cpu_end = psutil.cpu_times()
+            total = sum(host_cpu_end)-sum(host_cpu_start)
+            idle = host_cpu_end.idle-host_cpu_start.idle
+            result.metrics['system_cpu_utilization_percent'] = (100*(1-idle/total) if total>0 else None)
         return result
     except BaseException as exc:
         if stop_path:
