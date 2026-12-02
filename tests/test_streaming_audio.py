@@ -15,6 +15,7 @@ from manimind.performance import RenderScheduler
 from test_execution_control import plan
 from test_performance import host
 from test_local_speech import local_runtime
+from production_fixtures import math_spec
 
 
 def recording(folder, pcm=None, *, count=1000, rate=100, binding=None, status='complete'):
@@ -282,6 +283,7 @@ def candidate_take(plan,host,monkeypatch,request):
             shot={'shot_id':scope['shot_prefix']+'one','text_spans':[{'start_char':0,'end_char':len(payload['full_text'])}],
                 'start_sample':0,'end_sample':payload['measured_sample_markers'][-1],
                 'renderer':getattr(request,'param','manim'),'title':'measured candidate','reason':'fixture','formula_refs':[],
+                'worker_instructions':{'math_spec':math_spec()},
                 'visual_beats':[{'action':'show object','start_fraction':0,'end_fraction':1}]}
             shots=[shot]
         else:
@@ -290,6 +292,7 @@ def candidate_take(plan,host,monkeypatch,request):
             shots.append({'shot_id':'remaining','text_spans':[{'start_char':start,'end_char':len(payload['full_text'])}],
                 'start_sample':first,'end_sample':payload['measured_sample_markers'][-1],
                 'renderer':'manim','title':'remaining','reason':'fixture','formula_refs':[],
+                'worker_instructions':{'math_spec':math_spec()},
                 'visual_beats':[{'action':'show remaining','start_fraction':0,'end_fraction':1}]})
         reply={'shots':shots,'storyboard_master':{},'handoff_notes':{}}
         kwargs['validate'](reply)
