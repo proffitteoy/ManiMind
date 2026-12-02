@@ -114,6 +114,33 @@ def test_preflight_percent_does_not_leak_into_next_render_and_unknown_tts_has_no
     assert '4624 令牌' in snapshot and '%' not in snapshot and '余00:' not in snapshot
 
 
+def test_unknown_progress_has_no_bar_and_step_clock_does_not_include_model_wait(monkeypatch):
+    import io
+    from rich.console import Console
+    from rich.text import Text
+    now=[10.0]
+    monkeypatch.setattr(ui.time,'monotonic',lambda:now[0])
+    console=Console(file=io.StringIO(),width=160,record=True)
+    display=ui.ProgressDisplay('画面批量制作',part='batch',console=console,
+                              completed_parts=['script','audio'])
+    def emit(**event):display.update('[manimind-progress] '+json.dumps(event))
+    emit(kind='task',task='render.s1.html',label='模型请求',state='waiting_model')
+    console.print(display.renderable())
+    task=display.progress.tasks[0]
+    assert isinstance(display.wide_columns[4].render(task),Text)
+    assert display.wide_columns[4].render(task).plain=='—'
+    now[0]=70.0
+    emit(kind='task',task='render.s1.html',label='HTML 渲染',state='started')
+    now[0]=72.0
+    emit(kind='task',task='render.s1.html',label='HTML 渲染',completed=2,total=10,unit='帧')
+    console.print(display.renderable())
+    assert display.progress.tasks[0].fields['timing'].startswith('00:00:02')
+    assert display.progress.tasks[0].fields['measured'] is True
+    snapshot=console.export_text()
+    assert '总量未知' in snapshot and '进度条只表示当前子步骤' in snapshot
+    assert '✓ 完整讲稿' in snapshot and '✓ 完整配音' in snapshot
+
+
 def test_redirected_frame_progress_is_throttled_and_still_identifies_the_shot():
     import io
     output=io.StringIO()
@@ -186,6 +213,16 @@ def test_error_panel_exposes_measurements_context_and_recovery_without_credentia
     assert all(value in snapshot for value in ('分镜 05/18','shot-05','1.25 秒','104','<= 70',
         '需要精简的具体段落','F:/diagnostic/shot-05.json','F:/diagnostic/console.log','下一步'))
     assert secret not in snapshot
+
+
+def test_local_tool_timeout_and_missing_file_do_not_recommend_provider_reconciliation():
+    import subprocess
+    from manimind.failure import failure_summary
+    summary=failure_summary(subprocess.TimeoutExpired(['ffmpeg','-i','clip.mp4'],30))
+    assert summary['category']=='timeout' and summary['retry_mode']=='resume_after_fix'
+    assert '本地工具' in summary['message'] and '供应商' not in summary['next_step']
+    summary=failure_summary(FileNotFoundError('receipt.json'))
+    assert summary['category']=='input_missing' and '路径' in summary['next_step']
 
 
 def mount(plan, tmp_path, monkeypatch):
@@ -616,7 +653,8 @@ def test_blocked_console_and_reader_show_detailed_error_once_without_changing_st
     ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=lambda _:None,
                    run_part=lambda *_:pytest.fail('viewing diagnostics must not execute production'))
     output=capsys.readouterr().out
-    assert output.count('具体错误：')==output.count('完整诊断：')==1
+    assert output.count('错误分类：')==output.count('具体原因：')==1
+    assert '数据契约校验失败' in output and 'schema_validation_failed' in output
     assert 'missing_segment_ids' in output and 'visual-2' in output and 'source-block' in output
     assert str(failure) in output
     page=ui.review_page(plan,current).read_text(encoding='utf-8')
@@ -644,10 +682,10 @@ def test_audio_checkpoint_hints_match_next_stage_and_do_not_repeat_on_empty_inpu
         run_part=lambda *args:pytest.fail('empty input must not approve or restart audio'))
     output=capsys.readouterr().out
     assert output.count('输入“继续”确认后进入分镜制作。')==1
-    assert output.count('可亲自修改讲稿：')==1
+    assert '可亲自修改讲稿：' not in output
     assert output.count('只更新时间，保留录音。')==1
     assert '讲稿确认后输入“继续”开始配音。' not in output
-    assert '已有录音保留，但后续需要重新配音' in output
+    assert '已有录音保留，但后续需要重新配音' not in output
     assert '执行程序已停止' not in output
     assert len(opened)==1
     assert (state_path(plan).read_bytes(),audio.read_bytes())==before

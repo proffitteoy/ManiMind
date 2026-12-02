@@ -243,6 +243,15 @@ loopback for this setup.
 | Stale approval or changed inputs | Read current status and review the new version; do not clear the ledger or reuse an old approval |
 | Unknown API outcome | Inspect the request evidence and reconcile it before another send; a timeout does not prove the provider did no work |
 
+In the plain terminal, enter `帮助` for available commands, `请求列表` to list
+unresolved requests, `请求详情 16` to inspect the recorded transport evidence,
+or `请求对账 16` for guided reconciliation. You can claim an original provider
+JSON response, confirm no execution, explicitly authorize a retry, or record
+only a bill. Retry authorization requires typing `接受重复费用`; `返回` cancels.
+Saving never sends a request or approves production. Historical unresolved
+requests protect overlapping work from resends; they do not imply that the
+current stage failed. The original `请求对账 <JSON path>` command remains available.
+
 Source material, narration and generated code require human checking. Offline
 CI validates contracts and recovery with fixtures; it is not an evaluation of
 live mathematical accuracy, speech quality or final video quality.

@@ -1117,6 +1117,9 @@ def pending_requests(plan, *, costs=False) -> list[dict]:
                            'request_hash': row['request_hash'], 'status': row['status'],
                            'identity': json.loads(row['identity']), 'session_id': row['session_id'],
                            'model': meta.get('model'), 'route': meta.get('route'),
+                           'transport': {key: meta[key] for key in ('endpoint', 'phase', 'http_status',
+                               'request_id', 'response_bytes_received', 'send_started_at', 'send_finished_at',
+                               'error_type') if key in meta},
                            'kind': 'cost' if costs else 'execution', 'currency': row['currency'],
                            'created_at': row['created_at']})
         return result

@@ -356,11 +356,16 @@ def _time_feedback(plan, sid, feedback):
 class ProgressDisplay:
     """One child's Rich live screen; all view state expires when it closes."""
 
-    def __init__(self, label, *, stream=None, part=None, shots=(), parts=None, project='', console=None):
+    def __init__(self, label, *, stream=None, part=None, shots=(), parts=None, project='', console=None,
+                 completed_parts=()):
         from rich.console import Console
         from rich.progress import BarColumn, Progress, TextColumn
         from rich.table import Column
+        from rich.text import Text
         from threading import RLock
+        class MeasuredBarColumn(BarColumn):
+            def render(self, task):
+                return super().render(task) if task.fields.get('measured') else Text('—',style='dim')
         self.stream = stream or (console.file if console is not None else sys.stdout)
         self.console = console or Console(file=self.stream)
         self.tty = self.console.is_terminal and not self.console.is_dumb_terminal
@@ -371,7 +376,7 @@ class ProgressDisplay:
         self.catalog = {str(shot['shot_id']):dict(shot) for shot in shots}
         self.notices, self.raw_tail = deque(maxlen=2), deque(maxlen=24)
         self.started = self.part_started = self.last_note = time.monotonic()
-        self.completed_parts, self.live, self._closed = set(), None, False
+        self.completed_parts, self.live, self._closed = set(completed_parts), None, False
         self.lock = RLock()
         self.progress = Progress(
             TextColumn('{task.fields[part]}', style='cyan', markup=False,table_column=Column('PART',no_wrap=True)),
@@ -380,7 +385,7 @@ class ProgressDisplay:
             TextColumn('{task.description}', markup=False,
                        table_column=Column('当前子步骤',min_width=8,max_width=18,overflow='ellipsis',no_wrap=True)),
             TextColumn('{task.fields[status]}',table_column=Column('状态',no_wrap=True)),
-            BarColumn(bar_width=None,style='grey23 on grey23',complete_style='cyan on cyan',
+            MeasuredBarColumn(bar_width=None,style='grey23 on grey23',complete_style='cyan on cyan',
                 finished_style='green on green',pulse_style='yellow on dark_goldenrod',
                 table_column=Column('进度',ratio=1,min_width=10)),
             TextColumn('{task.fields[counts]}',markup=False,table_column=Column('实测计数',no_wrap=True)),
@@ -443,7 +448,10 @@ class ProgressDisplay:
         changed = previous is None or row.get('step')!=step or event.get('attempt',row.get('attempt'))!=row.get('attempt')
         if changed:
             row.pop('completed',None);row.pop('total',None)
+            row.pop('tokens',None);row.pop('detail',None)
+            row['step_started']=time.monotonic()
         row.update(event,step=step)
+        row['updated_at']=time.monotonic()
         row.setdefault('part',self.part)
         if event.get('job_done'):row['job_done']=True
         elif event['state'] not in {'completed','failed'}:row['job_done']=False
@@ -563,7 +571,7 @@ class ProgressDisplay:
                 if type(row.get('attempt')) is int:text+=f' {row["attempt"]}/{row.get("attempt_limit","—")}'
                 counts = (f'{row["completed"]:g}/{row["total"]:g}{row.get("unit","项")} '
                           f'{min(100,max(0,row["completed"]/row["total"]*100)):.0f}%' if self.known(row)
-                          else f'{row["tokens"]} 令牌' if row.get('tokens') is not None else '无固定总量')
+                          else f'{row["tokens"]} 令牌（总量未知）' if row.get('tokens') is not None else '总量未知')
                 if row.get('job_done'):
                     self.progress.update(task.id,total=1,completed=1)
                     counts='已完成'
@@ -573,7 +581,7 @@ class ProgressDisplay:
                 elif not self.known(row) and task.total is not None:
                     self.progress.reset(task.id,total=None,completed=0)
                 remaining=task.time_remaining if self.known(row) and state not in {'failed','queued','waiting_model'} else None
-                timing=self.clock(row.get('finished_at',now)-row['started'])+(' 余'+self.clock(remaining) if remaining is not None else '')
+                timing=self.clock(row.get('finished_at',now)-row.get('step_started',row['started']))+(' 余'+self.clock(remaining) if remaining is not None else '')
                 index,total=row.get('shot_index'),row.get('shot_total')
                 compact_shot=(f'{index:02d}/{total:02d} '+row['shot_id']
                     if row.get('shot_id') and type(index) is int and type(total) is int else row.get('shot_id','整稿 / 全片'))
@@ -581,10 +589,11 @@ class ProgressDisplay:
                 self.progress.update(task.id,description=row['label'],visible=task.id in visible,
                     part=f'P{self.part_number(row.get("part")):02d}',shot=self.location(row),
                     compact_shot=compact_shot,compact_status=text,
-                    status=f'[{colour}]{text}[/{colour}]',counts=counts,timing=timing)
+                    status=f'[{colour}]{text}[/{colour}]',counts=counts,timing=timing,
+                    measured=self.known(row))
             shots=[row for row in rows if row.get('shot_id')]
             stats=Text(f'本轮分镜任务：已提交 {sum(bool(row.get("job_done")) for row in shots)}/{len(shots)}'
-                f'  ·  失败 {sum(row.get("state")=="failed" for row in shots)}',style='bold') if shots else Text('按实际任务推进；模型等待与整稿生成显示活动条',style='dim')
+                f'  ·  失败 {sum(row.get("state")=="failed" for row in shots)}',style='bold') if shots else Text('模型与配音总量未知时显示状态和用时',style='dim')
             if shots:stats.append(f'  ·  全片 {max(row.get("shot_total",0) for row in shots)} 镜')
             stats.append(f'  ·  等模型 {sum(row.get("state")=="waiting_model" for row in rows)}'
                          f'  ·  排队 {sum(row.get("state")=="queued" for row in rows)}')
@@ -595,6 +604,10 @@ class ProgressDisplay:
             table.show_header=True
             table.header_style='bold dim'
             body=[header,trail,Text(''),stats,table]
+            body.append(Text('PART 是流程位置；进度条只表示当前子步骤的实测计数，不代表整片完成率。',style='dim'))
+            if rows:
+                last_update=max(row.get('updated_at',row['started']) for row in rows)
+                body.append(Text('最近任务进展：'+self.clock(now-last_update)+' 前；等待期间不会虚增进度。',style='dim'))
             if len(rows)>limit:body.append(Text(f'另有 {len(rows)-limit} 项；当前显示失败项、活动项及最近完成项，完整过程保存在日志。',style='dim'))
             active=next((row for row in rows if not row.get('job_done') and row.get('state')!='failed' and row.get('detail')),None)
             if active:body.append(Text(self.location(active)+'：'+active['detail'],style='dim',overflow='ellipsis',no_wrap=True))
@@ -630,7 +643,10 @@ def failure_panel(summary, *, title, diagnostics=(), tail=()):
         number=f'分镜 {index:02d}/{total:02d}' if type(index) is int and type(total) is int else '分镜'
         body.append(text(number+' · '+str(context['shot_id'])+' · '+str(context.get('shot_title','')),'bold'))
     body.append(text(summary.get('message','当前步骤失败'),'bold red'))
-    body.append(text('异常类型：'+str(summary.get('error_type','未知'))+'    分类：'+str(summary.get('category','unknown')),'dim'))
+    from .failure import FAILURE_LABELS
+    category=summary.get('category','unknown')
+    body.append(text('错误分类：'+FAILURE_LABELS.get(category,category)+' ('+category+')','bold'))
+    body.append(text('异常类型：'+str(summary.get('error_type','未知')),'dim'))
     if summary.get('reason'):body.append(text('具体原因：'+str(summary['reason'])))
     checks=summary.get('checks') or []
     if checks:
@@ -671,7 +687,8 @@ def _run_part(plan, manifest, session_id, command):
     parts=['facts','narrative','script','audio','storyboard','batch','captions','final','delivery']
     if not (plan.source_bundle.creative_brief or current.get('narrative_first_required')):parts.remove('narrative')
     display = ProgressDisplay(PARTS.get(current.get('action'),'制作中'),part=current.get('action'),
-        project=plan.title,shots=catalog,parts=parts)
+        project=plan.title,shots=catalog,parts=parts,
+        completed_parts=[row['checkpoint'] for row in current.get('approvals',[])])
     environment = os.environ.copy()
     environment.update(MANIMIND_PROGRESS_EVENTS='1',PYTHONUNBUFFERED='1')
     from .execution_control import run_logged_process
@@ -694,23 +711,117 @@ def _run_part(plan, manifest, session_id, command):
         print('已请求停止；合格片段和检查点已保留，可稍后恢复。')
         raise
     except Exception as exc:
-        from .failure import failure_summary
         display.state='failed'
         display.close()
-        display.console.print(failure_panel(failure_summary(exc),
-            title=f'Part {display.part_number()}/{len(parts)} · {display.label}',
-            diagnostics=[str(log)],tail=list(display.raw_tail)))
+        metadata=getattr(exc,'metadata',None)
+        exc.metadata={**(metadata if isinstance(metadata,dict) else {}),'log_path':str(log)}
         raise
     finally:
         display.close()
 
-    if failed:
+    if failed and current['status']!='blocked':
         from .failure import failure_summary
         summary=dict(current.get('failure') or failure_summary(RuntimeError(
             current.get('error_message') or (display.raw_tail[-1] if display.raw_tail else f'执行进程退出码 {result}'))))
         summary.setdefault('reason',current.get('error_message',''))
         display.console.print(failure_panel(summary,title=f'Part {display.part_number()}/{len(parts)} · {display.label}',
             diagnostics=[current.get('error_ref'),str(log)],tail=list(display.raw_tail)))
+
+
+def _request_details(pending):
+    clean=ProgressDisplay.clean
+    identity=pending.get('identity') or {}
+    state={'sent':'发送已登记，完整结果未确认','unknown':'完整结果未确认'}.get(pending['status'],pending['status'])
+    print(f"请求 {pending['attempt_id']} · "+('费用记录' if pending.get('kind')=='cost' else '执行结果')+' · '+clean(state))
+    print('任务：'+clean(identity.get('task_id','未知'))+' · '+clean(identity.get('recipe','')))
+    print('发送时间：'+clean(pending.get('created_at','未知'))+' · 原会话：'+clean(pending.get('session_id','')))
+    print('路由：'+clean(pending.get('route') or '未知')+' · 模型：'+clean(pending.get('model') or '未知'))
+    transport=pending.get('transport') or {}
+    for key,label in (('endpoint','服务地址'),('phase','最后通信阶段'),('http_status','HTTP 状态'),
+                      ('request_id','供应商请求 ID'),('response_bytes_received','已接收响应字节'),
+                      ('error_type','原异常类型')):
+        if transport.get(key) is not None:print(label+'：'+clean(transport[key]))
+    print('operation_id='+pending['operation_id']+'\nrequest_hash='+pending['request_hash'])
+    if pending['status'] in {'sent','unknown'}:
+        print('本地没有确认完整结果；HTTP 200 或零响应字节均不能证明供应商未执行。')
+
+
+def _request_list(current):
+    rows=[*current.get('pending_requests',[]),*current.get('unsettled_requests',[])]
+    if not rows:
+        print('没有待核对请求或待登记账单。')
+    for row in rows:
+        identity=row.get('identity') or {}
+        print(f"请求 {row['attempt_id']} · "+('费用待登记' if row.get('kind')=='cost' else '结果未确认')+
+              ' · '+ProgressDisplay.clean(identity.get('task_id','未知任务'))+
+              ' · '+ProgressDisplay.clean(identity.get('recipe','')))
+    if rows:print('输入“请求详情 编号”查看证据，或“请求对账 编号”交互处理；也兼容“请求对账 JSON路径”。')
+    return rows
+
+
+def _reconcile_interactive(plan, current, session_id, read, attempt=''):
+    """Collect an explicit decision; the existing command owns validation and writes."""
+    from .production_control import command as submit
+    rows=_request_list(current)
+    if not rows:return
+    if 'reconcile_request' not in current.get('available_actions',[]):
+        raise ValueError('当前有任务执行，请先停止本轮执行后再对账。')
+    def ask(prompt):
+        value=read(prompt+'（返回取消） > ').strip()
+        return None if value.lower() in EXIT or value in {'返回','取消',''} else value
+    selected=attempt or (str(rows[0]['attempt_id']) if len(rows)==1 else ask('请求编号'))
+    if selected is None:return
+    pending=next((row for row in rows if str(row['attempt_id'])==selected),None)
+    if pending is None:raise ValueError('未知待核对请求编号：'+selected)
+    _request_details(pending)
+    print('1 认领供应商完整响应（从文件读取原始 JSON）\n'
+          '2 已向供应商确认未执行\n3 结果无法确认，接受可能重复收费并允许重试\n'
+          '4 只登记账单（不解除未确认状态）')
+    choice=ask('选择处理方式 1/2/3/4')
+    if choice is None:return
+    resolutions={'1':'response_received','2':'not_executed','3':'retry_authorized','4':'settle_cost'}
+    if choice not in resolutions:raise ValueError('处理方式必须是 1、2、3 或 4。')
+    if pending.get('kind')=='cost' and choice!='4':
+        raise ValueError('此请求已有执行处置，只能登记账单。')
+    data={key:pending[key] for key in ('attempt_id','operation_id','request_hash')}
+    data['resolution']=resolutions[choice]
+    if choice=='1':
+        path=ask('供应商原始响应 JSON 路径')
+        if path is None:return
+        data['response']=json.loads(Path(path.strip(chr(34))).read_text(encoding='utf-8-sig'))
+    if choice=='3':
+        confirmation=ask('原请求可能已执行并计费。输入“接受重复费用”确认')
+        if confirmation!='接受重复费用':
+            print('未确认重复费用，未保存处置。')
+            return
+        data['accept_duplicate_cost']=True
+    if choice=='4':
+        amount=ask('账单金额（非负数）')
+        if amount is None:return
+        currency=ask('账单币种'+('，原币种 '+pending['currency'] if pending.get('currency') else '，如 CNY/USD'))
+        if currency is None:return
+        data['settlement']={'cost':float(amount),'currency':currency}
+    evidence=ask('填写供应商记录、账单编号或本次处置依据')
+    if evidence is None:return
+    data['evidence']=evidence
+    submit(plan,action='reconcile_request',checkpoint_id=current['checkpoint_id'],
+        target_version=current['target_version'],session_id=session_id,**data)
+    print('账单已登记；请求执行状态不变。' if choice=='4' else '对账决定已保存；输入“继续”后再恢复制作。')
+    print('没有发送新请求或批准制作。')
+
+
+def _console_help(current):
+    print('常用命令：状态、帮助、查看、诊断、日志、请求列表、请求详情 编号、请求对账 编号、退出。')
+    if current['status']=='waiting_for_human' and current.get('checkpoint')=='narrative':
+        print('当前：输入路线 ID 或“选择路线 ID”确认；也可“导入路线 JSON路径”。')
+    elif current['status']=='complete':
+        print('已交付时可核对历史请求；尚未导出时输入“继续”导出正式交付。')
+    else:
+        print('继续：在人工停点表示批准当前版本，其余时候恢复执行。直接输入修改意见会退回对应内容。')
+    if 'import_script' in current.get('available_actions',[]):
+        print('编辑讲稿 / 导入讲稿 [路径]：以你保存的正文为准；改稿会使后续录音与画面需要重做。')
+    if 'realign' in current.get('available_actions',[]):
+        print('重新对齐 / 更新时间 JSON路径：只更新时间，保留录音。')
 
 
 def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, run_part=None):
@@ -721,12 +832,13 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
     manifest = manifest.resolve()
     plan = load_project_plan(manifest)
     from .production_control import review_mode
-    print('ManiMind：自动推进技术步骤，在关键创作与试听处停下。输入“继续”、修改意见或“退出”。')
+    print('ManiMind：自动推进技术步骤，在关键创作与试听处停下。输入“帮助”查看命令。')
     print('人工停点：路线选择、讲稿、整稿试听、最终成片；其他步骤通过检查后自动推进。'
           if review_mode()=='essential' else '逐步审核：每个指定停点等待复查后继续。')
     shown = None
     hints_shown = None  # Terminal-only display cache; never production state.
     failure_shown = None  # Current error reference only; reset on terminal restart.
+    state_shown = None
     try:
         if status(plan).get('narrative_first_required') and not plan.source_bundle.creative_brief:
             print('新项目先确定创作目标：填写后研究资料，再由你选择叙事路线。')
@@ -744,8 +856,14 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
             plan = load_project_plan(manifest)
         while True:
             current = status(plan)
+            delivered=False
+            request_blocked=bool(current.get('pending_requests')) and 'request_result_unknown' in str(current.get('error') or '')
+            state_signature=(current['status'],current.get('action'),current.get('checkpoint'),
+                             current.get('checkpoint_id'),current.get('target_version'))
+            show_state=state_signature!=state_shown
+            state_shown=state_signature
             correspondence_error = current['status']=='blocked' and 'shot_audio_text_correspondence_required' in str(current.get('error') or '')
-            if current['status'] == 'running':
+            if show_state and current['status'] == 'running':
                 print('上一轮尚在执行或被中断。继续会检查项目锁，并按原账本恢复。')
             waiting = current['status'] == 'waiting_for_human'
             # Transient reader state only: never migrate a stale receipt or
@@ -768,23 +886,26 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                         print('请双击上面的文件在本地打开。')
                     shown = signature
             elif current['status'] == 'complete':
-                from .models import TaskStatus
-                if any(t.id == 'package.delivery' and t.status == TaskStatus.COMPLETED for t in plan.execution_tasks):
-                    print('全部完成。成果目录：'+plan.runtime_layout.output_dir)
-                    return
-                print('最终成片已批准；输入“继续”导出正式交付。')
+                if any(t['id']=='package.delivery' and t['status']=='completed' for t in current.get('task_results',[])):
+                    delivered=True
+                    if current.get('pending_requests') or current.get('unsettled_requests'):
+                        if shown!='delivered':
+                            print('全部完成。成果目录：'+plan.runtime_layout.output_dir)
+                            print('历史请求仍有待核对记录，未影响已完成的交付；可在这里对账或退出。')
+                            shown='delivered'
+                    else:
+                        print('全部完成。成果目录：'+plan.runtime_layout.output_dir)
+                        return
+                elif show_state:print('最终成片已批准；输入“继续”导出正式交付。')
             else:
-                print(('这一部分未完成，已停下。' if current['status']=='blocked' else '准备开始：')+PARTS.get(current['action'], current['action']))
-                if current['status']=='blocked' and current.get('failure'):
-                    print(current['failure']['message'])
+                if show_state:print(('这一部分未完成，已停下。' if current['status']=='blocked' else '准备开始：')+PARTS.get(current['action'], current['action']))
                 failure_signature=(current.get('error_ref'),current.get('error_message'),current.get('error'))
                 if current['status']=='blocked' and failure_signature!=failure_shown:
-                    from .execution_control import redact_log
-                    detail=current.get('error_message') or current.get('error')
-                    if detail:
-                        print('具体错误：'+redact_log(str(detail)))
-                    if current.get('error_ref'):
-                        print('完整诊断：'+str(current['error_ref']))
+                    from rich.console import Console
+                    from .failure import failure_summary
+                    summary=current.get('failure') or failure_summary(RuntimeError(current.get('error_message') or current.get('error') or 'unknown'))
+                    Console().print(failure_panel(summary,title=PARTS.get(current['action'],current['action'])))
+                    if current.get('error_ref'):print('完整诊断：'+str(current['error_ref']))
                     failure_shown=failure_signature
                 if current['status']=='blocked' and (current['action'] in {'script','audio'} or correspondence_error):
                     page = review_page(plan,current)
@@ -803,7 +924,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                             print(f'本地失败说明：{page}')
                         else:
                             print(('用户定稿导入未完成，技术诊断：' if current.get('script_import') else
-                                   '讲稿审核退回，草稿和具体修改意见：')+str(page))
+                                   '讲稿流程停止，草稿与诊断：')+str(page))
                         try:
                             open_file(str(page))
                         except OSError:
@@ -812,19 +933,19 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 if 'truncated' in (current.get('error') or ''):
                     print('模型服务未返回完整回答；输入继续可重新请求，历史用量保留。')
             hints_signature=(current['status'],current.get('action'),current.get('checkpoint'),
-                             current.get('checkpoint_id'),current.get('target_version'),audio_review_error)
+                             current.get('checkpoint_id'),current.get('target_version'),audio_review_error,
+                             tuple((r['attempt_id'],r['status'],r.get('kind')) for r in
+                                   [*current.get('pending_requests',[]),*current.get('unsettled_requests',[])]))
             show_hints=hints_signature!=hints_shown
             if show_hints and waiting and current['checkpoint']=='audio':
                 print(('当前不能批准：'+audio_review_error if audio_review_error else
                        '请先完整试听，确认发音、句间连贯、音色、语调及实测时间范围。输入“继续”确认后进入分镜制作。'))
             if show_hints and 'realign' in current.get('available_actions',[]):
                 print('也可输入“重新对齐”或“更新时间 <JSON路径>”，只更新时间，保留录音。')
-            if 'reconcile_request' in current.get('available_actions', []):
-                print('有请求结果尚未确认，继续不会自动重发。请核对供应商记录，再输入“请求对账 <JSON路径>”。')
-                for pending in current['pending_requests']:
-                    print(f"待对账请求 {pending['attempt_id']}：operation_id={pending['operation_id']} request_hash={pending['request_hash']}")
-                for pending in current.get('unsettled_requests', []):
-                    print(f"待登记账单 {pending['attempt_id']}：operation_id={pending['operation_id']} request_hash={pending['request_hash']}；使用 settle_cost 追加费用依据。")
+            if show_hints and 'reconcile_request' in current.get('available_actions', []):
+                print('当前请求被未确认结果阻塞，请先“请求对账 编号”。' if request_blocked else
+                      '账本另有待核对记录；仅拦截相同或重叠任务再次发送，不等于当前步骤失败。')
+                _request_list(current)
             manuscript=None
             if show_hints and waiting and current['checkpoint'] == 'narrative':
                 options = _read(plan, 'narrative.options')
@@ -832,21 +953,51 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 print('直接输入路线 ID，或输入“选择路线 ID”批准；也可“导入路线 JSON路径”批准修改后的route及可选content_selection。')
             if 'import_script' in current.get('available_actions',[]):
                 manuscript,manuscript_base=_editable_script(plan,current)
-                if show_hints:
+                if show_hints and (current.get('checkpoint')=='script' or current.get('action')=='script'):
                     print(f'可亲自修改讲稿：{manuscript}\n输入“编辑讲稿”打开文件；保存后输入“导入讲稿”。正文以你为准，模型不再审核或改写。')
-                    if current.get('checkpoint')=='script' or current.get('action')=='script':
-                        print('讲稿确认后输入“继续”开始配音。')
-                    else:
-                        print('若此时改稿并导入，将返回讲稿确认；已有录音保留，但后续需要重新配音。')
+                    print('讲稿确认后输入“继续”开始配音。')
             hints_shown=hints_signature
-            answer = read('路线 ID / 退出 / 修改意见 > ' if waiting and current['checkpoint']=='narrative'
-                          else '继续 / 退出 / 修改意见 > ').strip()
+            prompt=('请求对账 编号 / 帮助 / 退出 > ' if delivered else
+                    '路线 ID / 帮助 / 退出 > ' if waiting and current['checkpoint']=='narrative' else
+                    '请求对账 编号 / 帮助 / 退出 > ' if current['status']=='blocked' and request_blocked else
+                    '继续（批准当前版本）/ 修改意见 / 帮助 / 退出 > ' if waiting else
+                    '继续（恢复执行）/ 帮助 / 退出 > ')
+            answer = read(prompt).strip()
             if answer.lower() in EXIT:
                 print('已停在这里。下次运行同一条启动命令即可恢复。')
                 return
             if not answer:
                 continue
             try:
+                if answer in {'帮助','help','?'}:
+                    _console_help(current)
+                    continue
+                if answer=='状态':
+                    state_label={'ready':'待开始','running':'执行中','blocked':'因错误停止',
+                        'waiting_for_human':'等待你确认','complete':'已完成','cancelled':'已停止'}.get(current['status'],current['status'])
+                    print('项目：'+plan.project_id+' · 状态：'+state_label+' · 当前：'+PARTS.get(current['action'],current['action']))
+                    print('成果目录：'+plan.runtime_layout.output_dir)
+                    continue
+                if answer in {'查看','诊断','日志'}:
+                    path=(review_page(plan,current,audio_review_error=audio_review_error) if answer=='查看' else
+                          Path(current.get('error_ref') or '') if answer=='诊断' else
+                          Path(plan.runtime_layout.session_context_root)/sanitize_identifier(current.get('session_id') or session_id)/'console-execution.log')
+                    if not path.is_file():raise ValueError('当前没有可打开的'+answer+'文件。')
+                    print(str(path));open_file(str(path))
+                    continue
+                if answer=='请求列表':
+                    _request_list(current)
+                    continue
+                if answer.startswith('请求详情 '):
+                    selected=answer.removeprefix('请求详情 ').strip()
+                    row=next((r for r in [*current.get('pending_requests',[]),*current.get('unsettled_requests',[])]
+                              if str(r['attempt_id'])==selected),None)
+                    if row is None:raise ValueError('未知待核对请求编号：'+selected)
+                    _request_details(row)
+                    continue
+                if answer=='请求对账' or answer.startswith('请求对账 ') and answer.removeprefix('请求对账 ').strip().isdigit():
+                    _reconcile_interactive(plan,current,session_id,read,answer.removeprefix('请求对账').strip())
+                    continue
                 if waiting and current['checkpoint'] == 'narrative':
                     route_ids = [route['id'] for route in _read(plan, 'narrative.options')['routes']]
                     choice = answer.removeprefix('选择路线').strip() if answer.startswith('选择路线') else answer
@@ -862,9 +1013,14 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                 if answer.startswith('请求对账 '):
                     from .production_control import command as submit
                     path = Path(answer.removeprefix('请求对账 ').strip().strip(chr(34)))
+                    payload=json.loads(path.read_text(encoding='utf-8-sig'))
+                    if not isinstance(payload,dict):raise ValueError('对账文件必须是 JSON 对象。')
+                    if set(payload)-{'attempt_id','operation_id','request_hash','resolution','evidence',
+                                     'response','accept_duplicate_cost','settlement'}:
+                        raise ValueError('对账文件含不支持的字段，请输入“请求对账 编号”交互填写。')
                     submit(plan, action='reconcile_request', checkpoint_id=current['checkpoint_id'],
                            target_version=current['target_version'], session_id=session_id,
-                           **json.loads(path.read_text(encoding='utf-8-sig')))
+                           **payload)
                     print('对账决定已保存；没有发送新请求或批准制作。输入继续后再恢复。')
                     continue
                 if answer.startswith('选择路线') or answer.startswith('导入路线 '):
@@ -906,6 +1062,9 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                            session_id=session_id,**json.loads(path.read_text(encoding='utf-8-sig')))
                     continue
                 if answer.lower() in CONTINUE:
+                    if delivered:
+                        print('交付已完成；待核对的历史请求可用“请求对账 编号”处理。')
+                        continue
                     if waiting and current['checkpoint'] == 'narrative':
                         print('请明确输入“选择路线 ID”或导入修改后的路线，系统不会代选。')
                         continue
@@ -952,7 +1111,9 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     decide(plan, session_id, decision='return', checkpoint=checkpoint, reason=answer, segment_id=sid, shot_id=shot)
                     run_part(plan, manifest, session_id, 'run-to-review')
             except (ValueError, RuntimeError, OSError) as exc:
-                print('已停下，未继续执行：'+str(exc))
+                from rich.console import Console
+                from .failure import failure_summary
+                Console().print(failure_panel(failure_summary(exc),title='操作未完成'))
     except (EOFError, KeyboardInterrupt):
         print('\n已退出；检查点和已完成成果保留。')
 
