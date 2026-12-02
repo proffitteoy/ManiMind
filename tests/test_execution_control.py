@@ -116,6 +116,7 @@ def test_logged_process_timeout_reaps_descendants(tmp_path, parent_exits):
 
 @pytest.mark.parametrize('close_output', [False, True])
 def test_logged_process_owns_descendants_when_parent_exits_immediately(tmp_path, close_output):
+    import os
     import sys
     import psutil
     from manimind.execution_control import run_logged_process
@@ -145,9 +146,15 @@ def test_logged_process_owns_descendants_when_parent_exits_immediately(tmp_path,
         if pid_file.exists():
             try:
                 process = psutil.Process(int(pid_file.read_text()))
-                assert not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
+                if os.name == 'nt':
+                    # Process-list status can lag Job Object accounting; wait on
+                    # the kernel handle, then still reject normal completion.
+                    process.wait(timeout=3)
+                else:
+                    assert not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
             except psutil.NoSuchProcess:
                 pass
+        assert not completed.exists()
     finally:
         timer.join()
         if pid_file.exists():
