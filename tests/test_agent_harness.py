@@ -640,6 +640,80 @@ def test_repeated_source_conflicts_are_still_bounded(worker,monkeypatch):
     assert worker['renders']==[]
 
 
+def test_infrastructure_retry_does_not_consume_source_correction_budget(worker,monkeypatch):
+    attempts=[]
+    def validate(text):
+        attempts.append(text)
+        if len(attempts)<=2:
+            error=ValueError('TypeError: invalid scene argument' if len(attempts)==1 else 'BrokenPipeError: encoder stopped')
+            error.quality_diagnostic={'stage':'manim_render' if len(attempts)==1 else 'encoding'}
+            raise error
+        worker['validate'](text)
+    install(monkeypatch,[call('write_source',{'content':'bad'},'write-bad'),
+        call('render_candidate',{'source_sha256':sha('bad')},'source-error'),
+        call('write_source',{'content':'good','expected_sha256':sha('bad')},'write-good'),
+        call('render_candidate',{'source_sha256':sha('good')},'environment-error'),
+        call('render_candidate',{'source_sha256':sha('good')},'environment-retry'),
+        call('submit_candidate',{'source_sha256':sha('good')},'submit')])
+    text,meta=run(worker,validate=validate,limit=1)
+    assert text=='good' and meta['correction_rounds']==1
+    state=json.loads((Path(meta['agent_work_dir'])/'work-status.json').read_text(encoding='utf-8'))
+    assert state['error_counts']['infrastructure']==1 and state['error_counts']['source_repair']==1
+
+
+def test_exhausted_infrastructure_recovery_keeps_the_correct_owner(worker,monkeypatch):
+    from manimind.failure import failure_summary
+    def fail(text):
+        error=ValueError('BrokenPipeError: encoder stopped')
+        error.quality_diagnostic={'stage':'encoding'}
+        raise error
+    install(monkeypatch,[call('write_source',{'content':'good'},'write'),
+        call('render_candidate',{'source_sha256':sha('good')},'env-1'),
+        call('render_candidate',{'source_sha256':sha('good')},'env-2')])
+    with pytest.raises(harness.CandidateRejected,match='agent_infrastructure_repair_limit') as caught:
+        run(worker,validate=fail,limit=1)
+    summary=failure_summary(caught.value)
+    assert summary['recovery_owner']=='harness' and summary['human_action_required'] is False
+    state=json.loads((Path(caught.value.metadata['agent_work_dir'])/'work-status.json').read_text(encoding='utf-8'))
+    assert state['failures']==0 and state['error_counts']['infrastructure']==2
+
+
+def test_replaying_a_prior_environment_error_does_not_recount_or_consume_source_budget(worker,monkeypatch):
+    attempts=[]
+    def validate(text):
+        attempts.append(text)
+        if len(attempts)==1:
+            error=ValueError('BrokenPipeError: stopped')
+            error.quality_diagnostic={'stage':'encoding'}
+            raise error
+        worker['validate'](text)
+    install(monkeypatch,[call('write_source',{'content':'good'},'write'),
+        call('render_candidate',{'source_sha256':sha('good')},'failed'),RuntimeError('fixture interruption')])
+    with pytest.raises(RuntimeError,match='fixture interruption'):run(worker,validate=validate,limit=1)
+    install(monkeypatch,[call('render_candidate',{'source_sha256':sha('good')},'retry'),
+        call('submit_candidate',{'source_sha256':sha('good')},'submit')])
+    _,meta=run(worker,validate=validate,limit=1)
+    state=json.loads((Path(meta['agent_work_dir'])/'work-status.json').read_text(encoding='utf-8'))
+    assert state['failures']==0 and state['error_counts']['infrastructure']==1
+
+
+@pytest.mark.parametrize('detail',['NameError: missing_point','TypeError: invalid color','LaTeX Error: Undefined control sequence'])
+def test_manim_source_and_tex_errors_are_not_environment_failures(worker,monkeypatch,detail):
+    def fail(text):
+        error=ValueError(detail)
+        error.quality_diagnostic={'stage':'manim_render','stderr_tail':detail}
+        raise error
+    install(monkeypatch,[call('write_source',{'content':'bad'},'write'),
+        call('render_candidate',{'source_sha256':sha('bad')},'render')])
+    with pytest.raises(harness.CandidateRejected,match='agent_content_repair_limit') as caught:
+        run(worker,validate=fail,limit=0)
+    from manimind.failure import failure_summary
+    summary=failure_summary(caught.value)
+    assert summary['recovery_owner']=='worker' and summary['human_action_required'] is False
+    state=json.loads((Path(caught.value.metadata['agent_work_dir'])/'work-status.json').read_text(encoding='utf-8'))
+    assert state['error_counts']['source_repair']==1 and not state['error_counts'].get('infrastructure')
+
+
 def test_checkpoint_reclamation_releases_disk_but_keeps_latest_state_and_pending_writes(tmp_path):
     import sqlite3
     from langgraph.checkpoint.sqlite import SqliteSaver

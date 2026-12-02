@@ -225,6 +225,21 @@ def test_local_tool_timeout_and_missing_file_do_not_recommend_provider_reconcili
     assert summary['category']=='input_missing' and '路径' in summary['next_step']
 
 
+@pytest.mark.parametrize('reason,owner,human',[
+    ('agent_content_repair_limit:bad source','worker',False),
+    ('agent_infrastructure_repair_limit:BrokenPipeError','harness',False),
+    ('shot_math_spec_invalid:shot-1:checks','coordinator',False),
+    ('shot_visual_elements_invalid:shot-2:quote_outside_shot','coordinator',False),
+    ('request_result_unknown_or_in_flight','human',True),
+    ('tool_result_unknown:render_candidate','human',True),
+    ('request_budget_exceeded','human',True),
+])
+def test_failure_ownership_distinguishes_agent_repairs_from_necessary_human_decisions(reason,owner,human):
+    from manimind.failure import failure_summary
+    result=failure_summary(RuntimeError(reason))
+    assert result['recovery_owner']==owner and result['human_action_required'] is human
+
+
 def mount(plan, tmp_path, monkeypatch):
     manifest = tmp_path/'manifest.json'
     manifest.write_text('{}', encoding='utf-8')
