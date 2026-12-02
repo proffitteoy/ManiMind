@@ -129,7 +129,7 @@
       "y": 40,
       "width": 320,
       "height": 260,
-      "text": "# 角色与工作循环\n\nlead / explorer / planner / coordinator\nHTML / SVG / Manim：agent_harness\nLangChain create_agent → 受限候选工具\n读写 / 修改 / 检查 / 渲染 / 提交\n图像路由可读取 SHA 绑定的 QA 帧\n提交后核对技术完整性，由用户决定交付\nworker_adapters._controlled_worker：完整父源码文件+SHA冻结 / 媒体QA / 工具缓存\n返修candidate原子继承父文件；提示词只传身份/引用，源码显式分页\n非唯一补丁返回匹配位置；HTML skill仅系统装配一次\n同任务最近候选恢复，不复制验证/提交；未知副作用仍阻断\n源码逐次SHA写入；版本冲突独立有界计数\n检查点每线程/namespace保留最新3个，保留完整消息与待执行写入\n写入/补丁内联检查 → 渲染诊断 → 提交；顺利路径3次工具\n文本证据ID/游标；保留按SHA实际读图与技术完整性检查\n新媒体：write → render附技术检查点/实际帧 → submit；inspect/read_frame按需补查\nHTTP/CLI均读取图像开关；请求image_count/image_evidence绑定源/视频/报告/帧SHA",
+      "text": "# 角色与工作循环\n\nlead / explorer / planner / coordinator\nHTML / SVG / Manim：agent_harness\nLangChain create_agent → 受限候选工具\n读写 / 修改 / 检查 / 渲染 / 提交\n新冻结工作：图像路由先读指定SHA帧，下一模型轮单独inspect；文本/禁图只记技术证据\n提交后核对技术完整性，由用户决定交付\nworker_adapters._controlled_worker：完整父源码文件+SHA冻结 / 媒体QA / 工具缓存\n返修candidate原子继承父文件；提示词只传身份/引用，源码显式分页\n非唯一补丁返回匹配位置；HTML skill仅系统装配一次\n同任务最近候选恢复，不复制验证/提交；未知副作用仍阻断\n源码逐次SHA写入；版本冲突独立有界计数\n检查点每线程/namespace保留最新3个，保留完整消息与待执行写入\n写入/补丁内联检查 → 渲染诊断 → 提交；顺利路径3次工具\n文本证据ID/游标；保留按SHA实际读图与技术完整性检查\n新媒体：render附实际帧 → inspect_candidate → submit；检查回执仅限当前源码/验证身份，不承担内容批准\nHTTP/CLI均读取图像开关；请求image_count/image_evidence绑定源/视频/报告/帧SHA",
       "color": "2"
     },
     {
@@ -198,7 +198,7 @@
       "y": -320,
       "width": 360,
       "height": 220,
-      "text": "# Session Runtime\n\n原会话 agent-work/<slot_id>/<work_id>/\n消息 SQLite / 候选 / 工具回执 / 请求正文\nframe-evidence.json 登记当前 QA 帧\ninitial-source.json 冻结完整源码/SHA；harness初始化未验证候选\n当前或恢复候选优先；不复制验证/提交，未知工具结果仍阻断\nrequest-reconciliations 保存对账依据原件\n项目保存 SHA 引用，进度重建保留时间字段\n冻结diagnostics/与evidence/<sha>；evidence.json登记ID/游标\n工具关联work / invocation / parent / attempt / receipt / execution\nworker/visual-checkpoint.json：harness写、submit读；源码/报告/验证身份变更失效"
+      "text": "# Session Runtime\n\n原会话 agent-work/<slot_id>/<work_id>/\n消息 SQLite / 候选 / 工具回执 / 请求正文\nframe-evidence.json 登记当前 QA 帧\ninitial-source.json 冻结完整源码/SHA；harness初始化未验证候选\n当前或恢复候选优先；不复制验证/提交，未知工具结果仍阻断\nrequest-reconciliations 保存对账依据原件\n项目保存 SHA 引用，进度重建保留时间字段\n冻结diagnostics/与evidence/<sha>；evidence.json登记ID/游标\n工具关联work / invocation / parent / attempt / receipt / execution\nworker/visual-checkpoint.json：harness写、submit读；实际模型请求+帧/视频/报告/源码SHA；源码/报告/验证身份变更失效"
     },
     {
       "id": "node-outputs",
@@ -248,7 +248,7 @@
       "width": 320,
       "height": 300,
       "color": "5",
-      "text": "# 固定规则与统一画面\n\nHumanizer完整本地Python 82013b3：解析/依赖/MAR → 讲解 → 数学审核 → 真实统计/编辑 → 重审\n本地逐字引文/原文区间定位；PDF排版恢复后回填真实切片；错区间须同文唯一匹配\n失败在同一请求额度内补读完整主论文；本地诊断变化复用冻结修复输入与已存响应\n阅读由模型逐区间声明；诊断在会话humanizer-repair，上游数学门禁保持有效\nresources/skills/html-animation：用户指定卡片墙原件/短规范/本地字体\nconfigs/visual-style.json：暖纸/深墨/金边/类别色、共享字体/动效\n实测WAV → coordinator选型表 → HTML worker插槽 → 固定母版+cue/tws导出桥接\nswiss_production.py：连续时长、母版与证据校验、index总览\n真实MP4采样+OCR/色板诊断+浏览器执行与哈希 → 本地技术检查 → 用户决定\n失败返回worker一次；缺表/少帧/旧自由HTML拒绝\nruntime/cache只留所选原件与依赖；移除其他模板/主题，不自动带入原片内容；swiss_*仅兼容旧协议\ncomposition: 主卡/开放桌面/筛选/文档/卡墙/图解 → 实际组件校验\n原件内容ID规则 → 作用域tpl-*类 → compose实际装配\n场景随镜头计划存活；plan_sha/请求身份使派生媒体与审核失效\n程序拥有唯一HTML主标题，兼容旧cue节点；DOM字框相交为软诊断\n分镜按语义转折选择已有停顿，允许无转场\npost_produce按绝对采样边界量化帧预算；纸色转场不移动声音/字幕/镜头"
+      "text": "# 固定规则与统一画面\n\nHumanizer完整本地Python 82013b3：解析/依赖/MAR → 讲解 → 数学审核 → 真实统计/编辑 → 重审\n本地逐字引文/原文区间定位；PDF排版恢复后回填真实切片；错区间须同文唯一匹配\n失败在同一请求额度内补读完整主论文；本地诊断变化复用冻结修复输入与已存响应\n阅读由模型逐区间声明；诊断在会话humanizer-repair，上游数学门禁保持有效\nresources/skills/html-animation：用户指定卡片墙原件/短规范/本地字体\nconfigs/visual-style.json：暖纸/深墨/金边/类别色、共享字体/动效\n实测WAV → coordinator选型表 → HTML worker插槽 → 固定母版+cue/tws导出桥接\nswiss_production.py：连续时长、母版与证据校验、index总览\n真实MP4采样+OCR/色板诊断+浏览器执行与哈希 → 本地技术检查 → 用户决定\n失败返回worker一次；缺表/少帧/旧自由HTML拒绝\nruntime/cache只留所选原件与依赖；移除其他模板/主题，不自动带入原片内容；swiss_*仅兼容旧协议\ncomposition: 主卡/开放桌面/筛选/文档/卡墙/图解 → 实际组件校验\n原件内容ID规则 → 作用域tpl-*类 → compose实际装配\n场景随镜头计划存活；plan_sha/请求身份使派生媒体与审核失效\n程序拥有唯一HTML主标题，兼容旧cue节点；逐导出帧DOM字框相交/裁剪为软诊断；选择器+首帧坐标+连续区间，完整报告证据游标读取\n分镜按语义转折选择已有停顿，允许无转场\npost_produce按绝对采样边界量化帧预算；纸色转场不移动声音/字幕/镜头"
     },
     {
       "id": "node-terminal-control",
