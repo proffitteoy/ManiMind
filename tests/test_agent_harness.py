@@ -127,6 +127,50 @@ def test_repair_starts_with_complete_long_parent_and_can_read_its_tail(worker, m
     assert text==updated and worker['renders']==[updated]
 
 
+@pytest.mark.parametrize('bom', [False, True])
+@pytest.mark.parametrize('unknown_render', [False, True])
+def test_parent_file_recovery_accepts_a_verified_redundant_legacy_source_hash(worker, monkeypatch, bom, unknown_render):
+    initial = 'original\r\n'
+    parent = ('\ufeff' if bom else '')+initial
+    corrected = 'corrected\r\n'
+    patch = call('patch_source', {'expected_sha256':sha(initial), 'old':'original', 'new':'corrected'})
+    def validate(text):
+        if unknown_render:
+            worker['renders'].append(text)
+            raise RequestBlocked('fixture interrupted render')
+        worker['validate'](text)
+    install(monkeypatch, [patch, call('render_candidate', {'source_sha256':sha(corrected)})]
+            if unknown_render else [patch, RuntimeError('fixture stopped after patch')])
+    with pytest.raises((RequestBlocked, RuntimeError), match='fixture'):
+        run(worker, parent=parent, initial_source=initial, validate=validate)
+    model = install(monkeypatch, [] if unknown_render else [call('read_source'),
+        call('render_candidate', {'source_sha256':sha(corrected)}),
+        call('submit_candidate', {'source_sha256':sha(corrected)})])
+    if unknown_render:
+        with pytest.raises(RequestBlocked, match='tool_result_unknown:render_candidate'):
+            run(worker, session='reopened', parent=parent)
+        assert model.cursor==0 and worker['renders']==[corrected]
+    else:
+        text, _ = run(worker, session='reopened', parent=parent)
+        assert text==corrected and worker['renders']==[corrected]
+        assert json.loads(model.seen[1][-1].content)['source']==corrected
+
+
+def test_parent_file_recovery_rejects_a_changed_redundant_legacy_source_hash(worker, monkeypatch):
+    install(monkeypatch, [call('patch_source', {'expected_sha256':sha('original'), 'old':'original', 'new':'corrected'}),
+                           RuntimeError('fixture stopped after patch')])
+    with pytest.raises(RuntimeError, match='fixture'):
+        run(worker, parent='original', initial_source='original')
+    old = next(Path(worker['plan'].runtime_layout.session_context_root).glob('origin/agent-work/*/binding.json'))
+    binding = json.loads(old.read_text(encoding='utf-8'))
+    binding['initial_source_sha256'] = sha('another original')
+    old.write_text(json.dumps(binding),encoding='utf-8')
+    model = install(monkeypatch, [])
+    with pytest.raises(RequestBlocked, match='agent_initial_source_changed'):
+        run(worker, session='reopened', parent='original')
+    assert model.cursor==0 and worker['renders']==[]
+
+
 def test_late_render_cannot_validate_or_submit_a_changed_source(worker, monkeypatch):
     from manimind.execution_control import current_task
     def late(text):
