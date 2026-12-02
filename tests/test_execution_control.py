@@ -116,43 +116,89 @@ def test_logged_process_timeout_reaps_descendants(tmp_path, parent_exits):
 
 @pytest.mark.parametrize('close_output', [False, True])
 def test_logged_process_owns_descendants_when_parent_exits_immediately(tmp_path, close_output):
+    import os
     import sys
     import psutil
     from manimind.execution_control import run_logged_process
 
-    stop, completed, pid_file = tmp_path/'stop', tmp_path/'completed', tmp_path/'descendant.pid'
-    grandchild = ('import os,sys,time; from pathlib import Path; '
-                  'Path(sys.argv[1]).write_text(str(os.getpid())); '
-                  + ('os.close(1); os.close(2); ' if close_output else '')
-                  + 'time.sleep(1.6); Path(sys.argv[2]).touch()')
-    parent = ('import os,subprocess,sys; '
-              'subprocess.Popen([sys.executable,"-u","-c",sys.argv[1],sys.argv[2],sys.argv[3]]); os._exit(0)')
-    timer = threading.Timer(.3, stop.touch)
-    timer.start()
-    try:
-        command = [sys.executable, '-u', '-c', parent, grandchild, str(pid_file), str(completed)]
-        if close_output:
+    stop, ready = tmp_path/'stop', tmp_path/'release-parent'
+    parent = """\
+import os, subprocess, sys, time
+from pathlib import Path
+
+closed = sys.argv[1] == 'closed'
+descendant = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
+                              stdout=subprocess.DEVNULL if closed else sys.stdout,
+                              stderr=subprocess.DEVNULL if closed else sys.stderr)
+print(f'{os.getpid()} {descendant.pid}', flush=True)
+while not Path(sys.argv[2]).exists():
+    time.sleep(.01)
+os._exit(0)
+"""
+    if os.name == 'nt':
+        import _winapi
+
+        def watch(pid):
+            synchronize, process_terminate = 0x00100000, 0x0001
+            return _winapi.OpenProcess(synchronize | process_terminate, False, pid)
+
+        def exited(handle):
+            return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_OBJECT_0
+    else:
+        watch = psutil.Process
+
+        def exited(process):
             try:
-                result = run_logged_process(command, stop_path=stop, timeout=3)
-            except RequestBlocked as exc:
-                assert str(exc) == 'execution_stop_requested'
-            else:
-                assert result.returncode == 0
+                return not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
+            except psutil.NoSuchProcess:
+                return True
+
+    root = descendant = None
+
+    def observe(line):
+        nonlocal root, descendant
+        if line is not None:
+            root_pid, descendant_pid = map(int, line.split())
+            root, descendant = watch(root_pid), watch(descendant_pid)
+            assert not exited(descendant), 'descendant exited before the parent was released'
+            ready.touch()
+            return True
+        if not close_output and root is not None and exited(root):
+            # Keep the grandchild's output pipe open and request cancellation
+            # only after its parent actually stopped.
+            stop.touch()
+        return False
+
+    try:
+        command = [sys.executable, '-u', '-c', parent, 'closed' if close_output else 'inherited', str(ready)]
+        if close_output:
+            assert run_logged_process(command, timeout=10, on_output=observe).returncode == 0
         else:
             with pytest.raises(RequestBlocked, match='execution_stop_requested'):
-                run_logged_process(command, stop_path=stop, timeout=3)
-        assert not completed.exists()
-        if pid_file.exists():
-            try:
-                process = psutil.Process(int(pid_file.read_text()))
-                assert not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
-            except psutil.NoSuchProcess:
-                pass
+                run_logged_process(command, stop_path=stop, timeout=10, on_output=observe)
+        assert root is not None and exited(root), 'test did not observe parent exit'
+        assert descendant is not None and exited(descendant), 'descendant still alive when runner returned'
     finally:
-        timer.join()
-        if pid_file.exists():
+        # This cleanup must happen after the exit assertion, never before it.
+        if os.name == 'nt':
             try:
-                psutil.Process(int(pid_file.read_text())).kill()
+                if descendant is not None:
+                    try:
+                        if not exited(descendant):
+                            try:
+                                _winapi.TerminateProcess(descendant, 1)
+                            except PermissionError:
+                                # Windows can reject termination when exit is already underway.
+                                pass
+                            _winapi.WaitForSingleObject(descendant, 5000)
+                    finally:
+                        _winapi.CloseHandle(descendant)
+            finally:
+                if root is not None:
+                    _winapi.CloseHandle(root)
+        elif descendant is not None and not exited(descendant):
+            try:
+                descendant.kill()
             except psutil.NoSuchProcess:
                 pass
 

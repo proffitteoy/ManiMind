@@ -158,6 +158,7 @@ def _create_windows_process_job():
         ('AssignProcessToJobObject', [wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL),
         ('TerminateJobObject', [wintypes.HANDLE, wintypes.UINT], wintypes.BOOL),
         ('QueryInformationJobObject', [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)], wintypes.BOOL),
+        ('IsProcessInJob', [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)], wintypes.BOOL),
         ('CloseHandle', [wintypes.HANDLE], wintypes.BOOL),
     ):
         function = getattr(api, name)
@@ -174,8 +175,32 @@ def _create_windows_process_job():
     return job, api
 
 
+def _windows_job_process_ids(job, api, deadline):
+    import ctypes
+    from ctypes import wintypes
+
+    capacity = 16
+    while True:
+        class ProcessIds(ctypes.Structure):
+            _fields_ = [('assigned', wintypes.DWORD), ('count', wintypes.DWORD),
+                        ('pids', ctypes.c_size_t * capacity)]
+
+        ids = ProcessIds()
+        if api.QueryInformationJobObject(job, 3, ctypes.byref(ids), ctypes.sizeof(ids), None):
+            if ids.count >= ids.assigned:
+                return ids.pids[:ids.count]
+        else:
+            error = ctypes.get_last_error()
+            if error not in (122, 234):  # ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA
+                raise ctypes.WinError(error)
+        if time.monotonic() >= deadline:
+            raise TimeoutError('owned_process_job_snapshot_timeout')
+        capacity = max(capacity * 2, ids.assigned)
+
+
 def _terminate_windows_process_job(job, api):
-    """Wait for the owned processes to exit; termination itself is asynchronous."""
+    """Terminate the job and wait for the process objects, not just job accounting."""
+    import _winapi
     import ctypes
     from ctypes import wintypes
 
@@ -185,18 +210,50 @@ def _terminate_windows_process_job(job, api):
         _fields_ += [(name, wintypes.DWORD) for name in (
             'TotalPageFaultCount', 'TotalProcesses', 'ActiveProcesses', 'TotalTerminatedProcesses')]
 
-    if not api.TerminateJobObject(job, 1):
-        raise ctypes.WinError(ctypes.get_last_error())
     deadline = time.monotonic() + 5
-    while True:
-        accounting = Accounting()
-        if not api.QueryInformationJobObject(job, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None):
-            raise ctypes.WinError(ctypes.get_last_error())
-        if accounting.ActiveProcesses == 0:
-            return
-        if time.monotonic() >= deadline:
-            raise TimeoutError('owned_process_job_exit_timeout')
-        time.sleep(.01)
+    handles = []
+    try:
+        # The job may report zero active members before their process handles
+        # signal. Open handles while the job still exposes the descendant PIDs.
+        try:
+            for pid in _windows_job_process_ids(job, api, deadline):
+                try:
+                    synchronize, query_limited = 0x00100000, 0x1000
+                    handle = _winapi.OpenProcess(synchronize | query_limited, False, pid)
+                except OSError as exc:
+                    if exc.winerror == 87:  # The process disappeared during the snapshot.
+                        continue
+                    raise
+                handles.append(handle)
+                in_job = wintypes.BOOL()
+                if not api.IsProcessInJob(handle, job, ctypes.byref(in_job)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                if not in_job.value:  # The PID was recycled before OpenProcess.
+                    handles.pop()
+                    _winapi.CloseHandle(handle)
+        finally:
+            # Terminate the entire job even if collecting a handle failed or
+            # another child was launched after the PID snapshot.
+            if not api.TerminateJobObject(job, 1):
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        for handle in handles:
+            remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+            if _winapi.WaitForSingleObject(handle, remaining_ms) != _winapi.WAIT_OBJECT_0:
+                raise TimeoutError('owned_process_job_exit_timeout')
+
+        while True:
+            accounting = Accounting()
+            if not api.QueryInformationJobObject(job, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if accounting.ActiveProcesses == 0:
+                return
+            if time.monotonic() >= deadline:
+                raise TimeoutError('owned_process_job_exit_timeout')
+            time.sleep(.01)
+    finally:
+        for handle in handles:
+            _winapi.CloseHandle(handle)
 
 
 def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_path=None,
