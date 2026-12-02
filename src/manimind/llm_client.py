@@ -1107,7 +1107,8 @@ class ControlledChatModel(BaseChatModel):
                         detail = json.loads(content)
                         image_evidence.append({'tool_call_id':message.tool_call_id,
                             **{key:detail.get(key) for key in ('source_sha256','video_sha256','report_sha256','validation_id')},
-                            'frames':detail.get('frames', [{'frame_sha256':detail.get('frame_sha256'), 'path':detail.get('path')}])})
+                            'frames':detail.get('attached_frames', detail.get('frames',
+                                [{'frame_sha256':detail.get('frame_sha256'), 'path':detail.get('path')}] ))})
                     except (ValueError, TypeError):
                         pass
             if responses and isinstance(message,AIMessage) and 'provider_items' in message.additional_kwargs:

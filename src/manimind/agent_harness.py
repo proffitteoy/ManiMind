@@ -157,8 +157,9 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
     visual_check_path = folder / 'visual-checkpoint.json'
     visual_checkpoint = (scope.get('work') or {}).get('visual_checkpoint', {}).get('enabled', False)
     image_limit = scope.get('explicit_limits', {}).get('images')
+    supports_images = cfg is not None and cfg.route_for_role(role_id).supports_images
     require_frames = (visual_checkpoint and (scope.get('work') or {}).get('visual_checkpoint', {}).get('require_frame_reads', False)
-                      and cfg.route_for_role(role_id).supports_images and image_limit != 0)
+                      and supports_images and image_limit != 0)
     _recover_candidate(folder, binding, scope)
     if (initial_source is not None and not candidate.exists()
             and not any((folder/name).exists() for name in ('checkpoints.sqlite3','validation.json','submission.json'))):
@@ -546,17 +547,16 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                 'authority':'technical evidence delivery, not visual approval'}
             _write_json(visual_check_path, inspected)
         frames = [{key:sample.get(key) for key in ('path','frame_sha256','time_seconds')}
-                  for sample in quality.get('samples',[])]
+                  for sample in quality.get('samples',[]) if sample.get('frame_sha256')]
         targets = []
-        available = [frame for frame in frames if frame.get('frame_sha256')]
-        if require_frames and available:
+        if require_frames and frames:
             problems = [*quality.get('issues',[]), *[row for row in quality.get('layout_diagnostics',[])
                 if row.get('text_overlap_warnings') or row.get('text_visibility_warnings')]]
             for issue in problems:
                 if issue.get('time_seconds') is not None:
-                    target = min(available,key=lambda frame:abs(frame['time_seconds']-issue['time_seconds']))
+                    target = min(frames,key=lambda frame:abs(frame['time_seconds']-issue['time_seconds']))
                     if target not in targets:targets.append(target)
-            for target in (available[-1],available[0],available[len(available)//2]):
+            for target in (frames[-1],frames[0],frames[len(frames)//2]):
                 if target not in targets:targets.append(target)
             targets = targets[:min(3,image_limit if image_limit is not None else 3)]
         receipt = {'status': 'pass', 'source_sha256': saved['source_sha256'],
@@ -577,10 +577,19 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                     'render_cache_hit' if saved['checked'].get('render_reused') else 'rendered',
                 'quality': {key: quality[key] for key in ('status', 'issues', 'duration_seconds', 'fps') if key in quality},
                 'report_path': quality['report_path'], 'evidence': [evidence] if evidence else [],
-                'attached_image_count':0}
-        if deliver and supports_images and frames:
-            images = [read_frame.func(saved['source_sha256'], frame['path'], frame['frame_sha256'])[1] for frame in frames]
+                'attached_image_count':0, 'attached_frames':[]}
+        if deliver and supports_images and image_limit != 0 and frames:
+            from .visual_quality import feedback_frames
+            selected = [{key:sample[key] for key in ('path','frame_sha256','time_seconds')}
+                        for sample in feedback_frames(quality)]
+            attached = []
+            for frame in [*targets, *selected]:
+                if frame not in attached:
+                    attached.append(frame)
+            attached = attached[:min(6,image_limit if image_limit is not None else 6)]
+            images = [read_frame.func(saved['source_sha256'], frame['path'], frame['frame_sha256'])[1] for frame in attached]
             receipt['attached_image_count'] = len(images)
+            receipt['attached_frames'] = attached
             return [{'type':'text', 'text':json.dumps(receipt, ensure_ascii=False)}, *images]
         return receipt
 
@@ -790,16 +799,21 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                 if call['name'] == 'read_frame' and prior['status'] == 'completed':
                     verify_frame_receipt(call, message)
                 if call['name']=='render_candidate' and prior['status']=='completed' and isinstance(message['content'],list):
-                    content = message['content']
-                    detail = json.loads(content[0]['text'])
-                    images = [block for block in content if block.get('type')=='image_url']
-                    if (detail['source_sha256']!=call['args']['source_sha256']
-                            or len(images)!=detail['attached_image_count'] or len(images)!=len(detail['frames'])):
-                        raise RequestBlocked('tool_receipt_binding_changed')
-                    for frame, block in zip(detail['frames'], images):
-                        raw = base64.b64decode(block['image_url']['url'].split(',',1)[1], validate=True)
-                        if hashlib.sha256(raw).hexdigest()!=frame['frame_sha256']:
-                            raise RequestBlocked('tool_receipt_binding_changed')
+                    try:
+                        content = message['content']
+                        detail = json.loads(content[0]['text'])
+                        images = [block for block in content if block.get('type')=='image_url']
+                        attached = detail.get('attached_frames', detail['frames'])
+                        if (detail['source_sha256']!=call['args']['source_sha256']
+                                or len(images)!=detail['attached_image_count'] or len(images)!=len(attached)
+                                or any(frame not in detail['frames'] for frame in attached)):
+                            raise ValueError('invalid_render_image_receipt')
+                        for frame, block in zip(attached, images):
+                            raw = base64.b64decode(block['image_url']['url'].split(',',1)[1], validate=True)
+                            if hashlib.sha256(raw).hexdigest()!=frame['frame_sha256']:
+                                raise ValueError('invalid_render_image_content')
+                    except (KeyError, TypeError, ValueError, IndexError) as exc:
+                        raise RequestBlocked('tool_receipt_binding_changed') from exc
                 return ToolMessage.model_validate(prior['message'])
             if prior and call['name'] not in {'read_source', 'read_evidence', 'read_frame', 'check_source', 'inspect_candidate', 'write_source'}:
                 if call['name'] != 'render_candidate' or not validation_path.exists():
@@ -890,7 +904,6 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
 
     tools = [read_source, write_source, patch_source, check_source, render_candidate,
              inspect_candidate, read_evidence, submit_candidate]
-    supports_images = cfg is not None and cfg.route_for_role(role_id).supports_images
     if supports_images:
         tools.append(read_frame)
     harness_instructions = (
