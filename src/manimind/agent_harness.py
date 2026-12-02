@@ -1066,6 +1066,22 @@ def _recover_candidate(folder, binding, scope):
             continue
         try:
             old = json.loads(path.read_text(encoding='utf-8'))
+            if ('initial_source_sha256' in old and 'initial_source_sha256' not in binding
+                    and binding.get('parent_source')):
+                legacy = {key:value for key,value in old.items() if key!='initial_source_sha256'}
+                if identity(legacy) != expected:
+                    continue
+                try:
+                    parent = binding['parent_source']
+                    parent_path = Path(parent['source_artifact']).resolve()
+                    raw = parent_path.read_bytes()
+                    if (not parent_path.is_relative_to(sessions)
+                            or hashlib.sha256(raw).hexdigest() != parent['parent_source_sha256']
+                            or hashlib.sha256(raw.decode('utf-8-sig').encode('utf-8')).hexdigest() != old['initial_source_sha256']):
+                        raise ValueError('legacy_initial_source_changed')
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    raise RequestBlocked('agent_initial_source_changed') from exc
+                old = legacy
             if 'initial_source_sha256' in binding and 'initial_source_sha256' not in old:
                 legacy = {key:value for key,value in binding.items() if key!='initial_source_sha256'}
                 if identity(old) != identity(legacy):
