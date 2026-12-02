@@ -92,12 +92,16 @@ def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation
     session_path = str(session_root / scope['session_id'])
 
     def canonical(value):
+        parent_path = (scope.get('parent_source') or {}).get('source_artifact')
+        if parent_path:
+            value = value.replace(parent_path.replace('\\', '\\\\'), '<parent-source>').replace(parent_path, '<parent-source>')
         return value.replace(session_path.replace('\\', '\\\\'), '<session>').replace(session_path, '<session>')
 
     binding = {'scope': scope['identity'], 'resources': scope['profile'], 'role': role_id,
                'route': [route.route_name, route.base_url, route.wire_api, route.model,
                          route.reasoning_effort, route.supports_images, route.disable_response_storage] if route else ['programmatic'],
                'title_only_repair': scope.get('title_only_repair'),
+               'parent_source': scope.get('parent_source'),
                'instructions': digest(canonical(instructions)), 'prompt': digest(canonical(prompt)),
                'tools': _sha(Path(__file__)),
                'renderer': scope.get('render_environment_key'), 'quality': scope.get('quality_environment_key'),
@@ -161,6 +165,19 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         os.replace(folder/'candidate.pending', candidate)
         _append_jsonl(folder/'events.jsonl', {'kind':'candidate_initialized','at':now(),
             'source_sha256':binding['initial_source_sha256'], 'status':'unverified'})
+    parent = scope.get('parent_source')
+    if parent and not candidate.exists():
+        parent_path = Path(parent['source_artifact']).resolve()
+        sessions = Path(scope['plan'].runtime_layout.session_context_root).resolve()
+        if not parent_path.is_relative_to(sessions) or _sha(parent_path)!=parent['parent_source_sha256']:
+            raise RequestBlocked('repair_parent_source_changed')
+        pending = folder/'parent.pending'
+        with pending.open('wb') as handle:
+            handle.write(parent_path.read_bytes())
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(pending, candidate)
+        _write_json(folder/'parent-source.json', parent)
     frame_path = folder / 'frame-evidence.json'
     state_path = folder / 'work-status.json'
     state = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {'failures': 0}
@@ -455,10 +472,17 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
             return candidate.read_bytes().decode('utf-8'), meta
 
     @tool
-    def read_source() -> dict:
-        """Read the current candidate and its SHA before editing."""
-        return {'source': candidate.read_bytes().decode('utf-8') if candidate.exists() else '',
-                'source_sha256': _sha(candidate) if candidate.exists() else None}
+    def read_source(offset: int = 0, length: int = 12000) -> dict:
+        """Read a character range and current SHA; follow next_offset for the complete file."""
+        if offset < 0 or not 1 <= length <= 24000:
+            raise CandidateRejected('source_range_invalid')
+        text = candidate.read_bytes().decode('utf-8-sig') if candidate.exists() else ''
+        end = min(len(text), offset+length)
+        return {'source':text[offset:end], 'source_sha256':_sha(candidate) if candidate.exists() else None,
+                'source_exists':candidate.exists(), 'offset':offset, 'total_characters':len(text),
+                'next_offset':end if end<len(text) else None,
+                'structure': [{'line':number,'declaration':line.strip()[:120]} for number,line in enumerate(text.splitlines(),1)
+                              if line.lstrip().startswith(('def ', 'class ', 'async def '))][:40]}
 
     @tool
     def write_source(content: str, expected_sha256: str = '') -> dict:
@@ -482,7 +506,19 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         """Replace one unique source fragment, with the exact current source SHA."""
         text = source(expected_sha256)
         if not old or text.count(old) != 1:
-            raise CandidateRejected('patch_fragment_must_be_unique')
+            error = CandidateRejected('patch_fragment_must_be_unique')
+            positions, start = [], 0
+            while old and len(positions)<8:
+                offset = text.find(old, start)
+                if offset < 0:
+                    break
+                positions.append({'offset':offset, 'line':text.count('\n',0,offset)+1,
+                                  'excerpt':text[max(0,offset-60):offset+len(old)+60][:240]})
+                start = offset+len(old)
+            error.quality_diagnostic = {'stage':'source_check', 'source_sha256':expected_sha256,
+                'match_count':text.count(old) if old else 0, 'matches':positions,
+                'next_step':'用 read_source 的范围和返回SHA，加入所在函数或节点附近的唯一上下文。'}
+            raise error
         return write_source.func(text.replace(old, new, 1), expected_sha256)
 
     @tool
@@ -808,9 +844,12 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
             config = {'configurable': {'thread_id': work_id}, 'max_concurrency': 1}
             saved = agent.get_state(config)
             initial = None if saved.next else {'messages': [('user', prompt)]}
-            if not saved.values and candidate.is_file():
-                initial = {'messages': [('user', prompt), ('user', '已恢复未提交候选，当前 source_sha256='+_sha(candidate)+
-                    '。先 read_source 核对当前源码，再按当前工具重新验证并提交。')]}
+            if not saved.values:
+                initial = {'messages': [('user', prompt), ('user',
+                    ('已恢复未提交候选。' if candidate.is_file() else '初始生成，尚无源码。')+
+                    '当前 source_exists='+str(candidate.is_file()).lower()+
+                    '，source_sha256='+(_sha(candidate) if candidate.is_file() else 'null')+
+                    '。完整源码始终可用 read_source(offset,length) 分段读取；已有源码写入须使用当前SHA。初始生成可直接 write_source。')]}
             if saved.values and not saved.next:
                 initial = {'messages': [('user', '继续当前候选：必须通过工具验证并提交，不重复无关工作。')]}
             emit('work_resumed' if saved.values else 'work_started')
@@ -919,7 +958,8 @@ def _recover_candidate(folder, binding, scope):
         return
     sessions = Path(scope['plan'].runtime_layout.session_context_root).resolve()
     def identity(value):
-        result={key:item for key,item in value.items() if key not in {'tools','worker','renderer','quality'}}
+        result={key:item for key,item in value.items() if key not in {'tools','worker','renderer','quality'}
+                and not (key in {'title_only_repair','parent_source'} and item is None)}
         # The request version hashes whole prompt files, including unrelated
         # recipes. Exact instructions/prompt digests below bind the actual input.
         result['scope']={key:item for key,item in value.get('scope',{}).items() if key!='prompt_version'}

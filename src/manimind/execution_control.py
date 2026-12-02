@@ -834,6 +834,8 @@ def request_size(payload: dict) -> dict:
     encoded=json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False)
     text=re.sub(r'data:image/[^;]+;base64,[A-Za-z0-9+/=]+','<image>',encoded)
     components = {}
+    if payload.get('tools'):
+        components['tool_definitions'] = len(json.dumps(payload['tools'],ensure_ascii=False,separators=(',',':')).encode())
     for message in payload.get('messages', payload.get('input', [])) if isinstance(payload.get('messages', payload.get('input', [])),list) else []:
         if not isinstance(message,dict):
             continue

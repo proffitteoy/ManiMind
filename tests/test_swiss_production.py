@@ -71,7 +71,9 @@ def test_shot_plan_requires_an_explicit_composition():
 
 def test_skill_loads_full_workflow_and_selected_type_without_reading_gallery():
     context = skill_context('builtin:flow')
-    assert context['skill'] == (SKILL/'SKILL.md').read_text(encoding='utf-8-sig')
+    from manimind.prompt_system import load_skill_prompt
+    assert 'skill' not in context
+    assert (SKILL/'SKILL.md').read_text(encoding='utf-8-sig') in load_skill_prompt('html-animation')
     css = context['references']['component_css']
     assert '.mini.dim{' in css and '.attr.fill{' in css and '.ctag.stick{' in css
     assert '.attr{' in css and '.cardFrame{' in css and '.slot{' in css

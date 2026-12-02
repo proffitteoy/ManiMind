@@ -143,15 +143,14 @@ def test_worker_cache_rechecks_media_and_keeps_the_original_rework_source(tmp_pa
         assert '_previous_source' not in shared
         origin = next(iter(state['agent_work_refs'].values()))
         assert origin['origin_session'] == 'origin'
-        assert json.loads(Path(origin['path'], 'initial-source.json').read_text(encoding='utf-8')) == {
-            'source': 'original approved source',
-            'source_sha256': hashlib.sha256(b'original approved source').hexdigest()}
+        frozen = json.loads(Path(origin['path'], 'initial-source.json').read_text(encoding='utf-8'))
+        assert Path(frozen['source_artifact']).read_text(encoding='utf-8')=='original approved source'
+        assert frozen['parent_source_sha256']==hashlib.sha256(b'original approved source').hexdigest()
         assert not (Path(plan.runtime_layout.session_context_root) / 'reopened' / 'agent-work').exists()
         frozen = Path(origin['path'], 'initial-source.json')
         changed = json.loads(frozen.read_text(encoding='utf-8'))
-        changed['source'] = 'modified frozen original'
-        frozen.write_text(json.dumps(changed), encoding='utf-8')
-        with pytest.raises(requests.RequestBlocked, match='agent_initial_source_changed'):
+        Path(changed['source_artifact']).write_bytes(b'modified frozen original')
+        with pytest.raises(requests.RequestBlocked, match='repair_parent_source_changed'):
             render(plan=plan, segment=segment, task=task, session_id='reopened', shared_context=shared)
         assert starting_sources == ['original approved source', 'original approved source']
     finally:

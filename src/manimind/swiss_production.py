@@ -76,7 +76,6 @@ def skill_context(chart_type: str | None = None) -> dict:
     template = (SKILL/'assets/template.html').read_text(encoding='utf-8-sig')
     component_css = _component_css(template)
     context = {'source': source,
-               'skill': (SKILL/'SKILL.md').read_text(encoding='utf-8-sig'),
                'adaptation': (SKILL/'ADAPTATION.md').read_text(encoding='utf-8'),
                'font_paths': {p.stem: str(p.resolve()) for p in sorted((SKILL/'fonts').glob('*.ttf'))},
                'references': {'component_css': component_css},
