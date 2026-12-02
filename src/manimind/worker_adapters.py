@@ -300,7 +300,7 @@ class WorkerExecutionError(RuntimeError):
 
 
 def _generate_worker_candidate(*, cfg, role_id, bundle, validate, checked, artifacts,
-                               source_check, max_repair_rounds=None):
+                               source_check, max_repair_rounds=None, initial_source=None):
     from .agent_harness import CandidateRejected, run_worker_agent
 
     try:
@@ -310,7 +310,7 @@ def _generate_worker_candidate(*, cfg, role_id, bundle, validate, checked, artif
             artifacts=lambda: [*artifacts(), *_quality_files(checked['quality'])]
                 if checked.get('quality') else artifacts(),
             repairable=(WorkerExecutionError, ValueError), source_check=source_check,
-            max_repair_rounds=max_repair_rounds,
+            max_repair_rounds=max_repair_rounds, initial_source=initial_source,
         )
     except CandidateRejected as exc:
         error = WorkerExecutionError(str(exc))
@@ -384,9 +384,15 @@ def _controlled_worker(function):
                     # Freeze before the first candidate can overwrite the output.
                     # Missing old source is also a stable input, not a reason to
                     # read the new candidate as a different starting point later.
-                    _write_json(frozen, {'source': previous_source.read_text(encoding='utf-8-sig')[:24000]
-                                        if previous_source.is_file() else None})
-                local['_previous_source'] = json.loads(frozen.read_text(encoding='utf-8'))['source']
+                    source = previous_source.read_bytes().decode('utf-8-sig') if previous_source.is_file() else None
+                    _write_json(frozen, {'source': source,
+                        'source_sha256': hashlib.sha256(source.encode('utf-8')).hexdigest() if source is not None else None})
+                initial = json.loads(frozen.read_text(encoding='utf-8'))
+                source = initial['source']
+                if ('source_sha256' in initial and initial['source_sha256'] !=
+                        (hashlib.sha256(source.encode('utf-8')).hexdigest() if source is not None else None)):
+                    raise RequestBlocked('agent_initial_source_changed')
+                local['_previous_source'] = source
             dependency=digest({'inputs':deps,'rules':visual_bindings(),'renderer':renderer_key,'qa':quality_key,
                 'adapter':hashlib.sha256(Path(__file__).with_name('worker_adapters.py').read_bytes()).hexdigest()})
             cache=root/'tool-results'/task.id/(dependency+'.json')
@@ -601,6 +607,7 @@ class HtmlWorkerAdapter:
                 artifacts=lambda: [*artifact_files, str(video_path), str(slots_path), str(browser_report)],
                 source_check=lambda text: compose_shot(json.loads(_strip_markdown_fences(text)), shot),
                 validate=validate_html,
+                initial_source=shared_context.get('_previous_source'),
             )
         except (LLMRequestError,WorkerExecutionError) as exc:
             persist_llm_trace(
@@ -772,6 +779,7 @@ class SvgWorkerAdapter:
                 artifacts=lambda: [str(svg_path), str(html_path), str(video_path)],
                 source_check=_ensure_svg_document,
                 validate=validate_svg,
+                initial_source=shared_context.get('_previous_source'),
             )
         except (LLMRequestError,WorkerExecutionError) as exc:
             persist_llm_trace(
@@ -1024,6 +1032,7 @@ class ManimWorkerAdapter:
                 source_check=lambda text: _validate_scene_code(_strip_markdown_fences(text), scene_class, backend=self.backend),
                 validate=validate_manim,
                 max_repair_rounds=self.max_repair_rounds,
+                initial_source=shared_context.get('_previous_source'),
             )
         except (LLMRequestError,WorkerExecutionError) as exc:
             persist_llm_trace(

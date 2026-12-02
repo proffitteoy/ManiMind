@@ -198,7 +198,7 @@
       "y": -320,
       "width": 360,
       "height": 220,
-      "text": "# Session Runtime\n\n原会话 agent-work/<slot_id>/<work_id>/\n消息 SQLite / 候选 / 工具回执 / 请求正文\nframe-evidence.json 登记当前 QA 帧\n槽位冻结返工起始源码 initial-source.json\nrequest-reconciliations 保存对账依据原件\n项目保存 SHA 引用，进度重建保留时间字段\n冻结diagnostics/与evidence/<sha>；evidence.json登记ID/游标\n工具关联work / invocation / parent / attempt / receipt / execution\nworker/visual-checkpoint.json：harness写、submit读；源码/报告/验证身份变更失效"
+      "text": "# Session Runtime\n\n原会话 agent-work/<slot_id>/<work_id>/\n消息 SQLite / 候选 / 工具回执 / 请求正文\nframe-evidence.json 登记当前 QA 帧\ninitial-source.json 冻结完整源码/SHA；harness初始化未验证候选\n当前或恢复候选优先；不复制验证/提交，未知工具结果仍阻断\nrequest-reconciliations 保存对账依据原件\n项目保存 SHA 引用，进度重建保留时间字段\n冻结diagnostics/与evidence/<sha>；evidence.json登记ID/游标\n工具关联work / invocation / parent / attempt / receipt / execution\nworker/visual-checkpoint.json：harness写、submit读；源码/报告/验证身份变更失效"
     },
     {
       "id": "node-outputs",
