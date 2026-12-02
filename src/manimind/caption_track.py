@@ -21,8 +21,22 @@ _WORD_PATTERN = (r"\s+|[A-Za-z0-9_\u0370-\u03ff][A-Za-z0-9_\u0370-\u03ff⁰¹²�
                  r"(?:[.\-–·'’][A-Za-z0-9_\u0370-\u03ff⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉]+)*%?|.")
 
 
-def caption_plan(script: dict, timeline: dict, style: dict) -> dict:
-    """Keep original spelling and real sentence boundaries, including silence."""
+def caption_entries(script: dict, timeline: dict) -> tuple[list[dict], float, int]:
+    """Share original text and absolute measured ranges with rendering and SRT."""
+    if 'caption_entries' in timeline:
+        entries = timeline['caption_entries']
+        duration, rate = timeline['duration_seconds'], timeline['sample_rate']
+        previous = 0.0
+        for row in entries:
+            a, b = row['start_seconds'], row['end_seconds']
+            if (any(type(t) not in (int, float) or not math.isfinite(t) for t in (a, b))
+                    or not previous <= a < b <= duration):
+                raise ValueError('caption_sentence_interval_invalid:complete_narration')
+            previous = b
+        if (not entries or ''.join(row['text'] for row in entries)
+                != ''.join(row['narration'] for row in script['script_outline'])):
+            raise ValueError('caption_written_timing_required:complete_narration')
+        return entries, duration, rate
     entries, cursor = [], 0.0
     for block in script['script_outline']:
         sid = block['segment_id']
@@ -47,9 +61,15 @@ def caption_plan(script: dict, timeline: dict, style: dict) -> dict:
         cursor = origin+span['duration_seconds']
     if not entries:
         raise ValueError('caption_sentences_required')
+    return entries, cursor, next(iter(timeline['segments'].values()))['sample_rate']
+
+
+def caption_plan(script: dict, timeline: dict, style: dict) -> dict:
+    """Keep original spelling and real sentence boundaries, including silence."""
+    entries, duration, rate = caption_entries(script, timeline)
     captions = style.get('captions', {})
-    return {'entries':entries, 'duration_seconds':cursor,
-            'sample_rate':next(iter(timeline['segments'].values()))['sample_rate'],
+    return {'entries':entries, 'duration_seconds':duration,
+            'sample_rate':rate,
             'width':style['canvas']['width'], 'height':192, 'fps':30,
             'font':style['fonts']['chinese'], 'ink':captions.get('text_color',style['colors']['ink']),
             'font_size':captions.get('font_size',24),
@@ -344,8 +364,9 @@ def caption_timeline(plan, script: dict) -> dict:
     from .audio_timeline import validate_timeline, measured_audio_words
     from .production_assets import spoken_record, require_audio_text_correspondence
 
-    timeline = validate_timeline(plan, script, require_confirmed=False)
-    if all(span.get('confirmed') for span in timeline['segments'].values()):
+    timeline = validate_timeline(plan, script, require_confirmed=False, allow_partial=True)
+    complete = set(timeline['segments']) == {row['segment_id'] for row in script['script_outline']}
+    if complete and all(span.get('confirmed') for span in timeline['segments'].values()):
         return validate_timeline(plan, script, timeline=timeline)
 
     def unresolved(sid, text):
@@ -356,15 +377,17 @@ def caption_timeline(plan, script: dict) -> dict:
 
     words = measured_audio_words(plan)
     if not words:
-        sid = next(sid for sid, span in timeline['segments'].items() if not span.get('confirmed'))
-        unresolved(sid, timeline['segments'][sid]['narration'])
+        block = next(row for row in script['script_outline'] if not timeline['segments'].get(row['segment_id'], {}).get('confirmed'))
+        unresolved(block['segment_id'], block['narration'])
     timeline = deepcopy(timeline)
     timing = json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
     timeline['asr_evidence'] = timing['audio_quality']['complete_take_review']
     replacements = spoken_record(plan).get('candidate', {}).get('replacements', [])
     # Validate the exact written/spoken mapping and content before deriving cuts.
     full_text = ''.join(row['narration'] for row in script['script_outline'])
-    count = max(span['source_end_sample'] for span in timeline['segments'].values())
+    import wave
+    with wave.open(timing['complete_audio_path'], 'rb') as audio:
+        count, master_rate = audio.getnframes(), audio.getframerate()
     require_audio_text_correspondence(plan, script, [{'shot_id':'captions', 'start_sample':0,
         'end_sample':count, 'text_spans':[{'start_char':0, 'end_char':len(full_text)}]}],
         timeline=timeline, words=words)
@@ -372,10 +395,30 @@ def caption_timeline(plan, script: dict) -> dict:
     def key(value):
         return ''.join(c for c in unicodedata.normalize('NFKC', value).casefold() if c.isalnum())
 
+    # Missing paragraph slices need not force a cut inside an ASR word. Derive
+    # full-recording captions in memory and let a caption cross that boundary.
+    blocks = script['script_outline']
+    spans = timeline['segments']
+    manual = {}
+    if not complete:
+        cursor = 0
+        for block in blocks:
+            span = spans.get(block['segment_id'], {})
+            if span.get('confirmed'):
+                local = cursor
+                for sentence in span['sentences']:
+                    stop = local + len(sentence['text'])
+                    manual[(local, stop)] = (span['source_start_sample']+round(sentence['start_seconds']*master_rate),
+                                             span['source_start_sample']+round(sentence['end_seconds']*master_rate))
+                    local = stop
+            cursor += len(block['narration'])
+        blocks = [{'segment_id':'complete_narration', 'narration':full_text}]
+        spans = {'complete_narration':{'source_start_sample':0, 'source_end_sample':count,
+                 'sample_rate':master_rate, 'duration_seconds':count/master_rate, 'confirmed':False}}
     offset, checks = 0, []
-    for block in script['script_outline']:
+    for block in blocks:
         raw, sid = block['narration'], block['segment_id']
-        span = timeline['segments'][sid]
+        span = spans[sid]
         if span.get('confirmed'):
             offset += len(raw)
             continue
@@ -422,8 +465,17 @@ def caption_timeline(plan, script: dict) -> dict:
                         and boundary in starts and boundary in ends):
                     anchors[pos] = (ends[boundary], starts[boundary])
                     break
-        cuts = [0]+[m.end() for m in re.finditer(r'[，。！？；：,!?;:]+[”’」』"]*|(?<!\d)\.(?!\d)', raw)
-                    if m.end() in anchors and raw[m.end():].strip()]+[len(raw)]
+        manual_starts, manual_ends = {}, {}
+        for (start, stop), (a, b) in manual.items():
+            anchors = {pos:value for pos,value in anchors.items() if not start < pos < stop}
+            manual_starts[start], manual_ends[stop] = a, b
+        for pos in manual_starts.keys() | manual_ends.keys():
+            prior = anchors.get(pos, (manual_ends.get(pos, manual_starts.get(pos)),
+                                      manual_starts.get(pos, manual_ends.get(pos))))
+            anchors[pos] = (manual_ends.get(pos, prior[0]), manual_starts.get(pos, prior[1]))
+        cuts = sorted({0, len(raw), *(pos for pair in manual for pos in pair),
+            *(m.end() for m in re.finditer(r'[，。！？；：,!?;:]+[”’」』"]*|(?<!\d)\.(?!\d)', raw)
+              if m.end() in anchors and raw[m.end():].strip())})
         boundaries = [0]
         for stop in cuts[1:]:
             start = boundaries[-1]
@@ -441,11 +493,18 @@ def caption_timeline(plan, script: dict) -> dict:
             if not previous <= a < b <= last:
                 unresolved(sid, raw[start:stop])
             sentences.append({'text':raw[start:stop], 'start_seconds':(a-first)/rate,
-                'end_seconds':(b-first)/rate, 'source':'asr_boundary'})
+                'end_seconds':(b-first)/rate, 'source':'human' if (start, stop) in manual else 'asr_boundary'})
             checks.append({'shot_id':f'{sid}:caption-{len(sentences)}', 'start_sample':a,
                 'end_sample':b, 'text_spans':[{'start_char':offset+start, 'end_char':offset+stop}]})
             previous = b
         span.update(sentences=sentences, timing_authority='verified_asr')
         offset += len(raw)
     require_audio_text_correspondence(plan, script, checks, timeline=timeline, words=words)
+    if not complete:
+        result = {**timeline, 'caption_entries':[{'segment_id':'complete_narration', **row}
+                    for row in spans['complete_narration']['sentences']],
+                  'duration_seconds':count/master_rate, 'sample_rate':master_rate,
+                  'caption_scope':'complete_narration'}
+        caption_entries(script, result)
+        return result
     return validate_timeline(plan, script, require_confirmed=False, timeline=timeline)

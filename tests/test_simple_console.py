@@ -31,6 +31,44 @@ from manimind.production_control import advance, load_control, state_path
 from manimind.runtime_store import _write_json
 
 
+def test_console_resume_clears_prior_stop_before_launching_child(plan, tmp_path, monkeypatch):
+    import sys
+    from manimind import execution_control
+    stop = Path(plan.runtime_layout.project_context_dir) / 'stop-requested'
+    stop.write_text('stop', encoding='utf-8')
+    completed = tmp_path / 'resumed.txt'
+    run = execution_control.run_logged_process
+    def child(command, **kwargs):
+        return run([sys.executable, '-c',
+            'from pathlib import Path; import sys; Path(sys.argv[1]).write_text("resumed")', str(completed)], **kwargs)
+    monkeypatch.setattr(execution_control, 'run_logged_process', child)
+    ui._run_part(plan, tmp_path / 'manifest.json', 'resume-stop', 'run-to-review')
+    assert completed.read_text() == 'resumed'
+    assert not stop.exists()
+
+
+@pytest.mark.parametrize('obstruction', ['stale_checkpoint', 'active_writer'])
+def test_console_resume_preserves_stop_when_admission_fails(plan, tmp_path, monkeypatch, obstruction):
+    from contextlib import nullcontext
+    from manimind import production_control as control
+    from manimind.production_graph import update
+    control.ensure_control(plan)
+    shown = control.status(plan)
+    stop = Path(plan.runtime_layout.project_context_dir) / 'stop-requested'
+    stop.write_text('stop', encoding='utf-8')
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',
+        lambda *args, **kwargs: pytest.fail('failed admission must not launch a child'))
+    if obstruction == 'stale_checkpoint':
+        state = control.load_control(plan)
+        state['batch_size'] += 1
+        with control.project_lock(plan): update(plan, state)
+        monkeypatch.setattr(ui, 'status', lambda _: shown)
+    lock = control.project_lock(plan) if obstruction == 'active_writer' else nullcontext()
+    with lock, pytest.raises((ValueError, RuntimeError), match='stale_production_checkpoint_or_version|project_execution_in_progress'):
+        ui._run_part(plan, tmp_path / 'manifest.json', 'resume-stop', 'run-to-review')
+    assert stop.read_text(encoding='utf-8') == 'stop'
+
+
 def test_live_panel_keeps_part_shot_and_real_progress_through_model_and_tool_events(monkeypatch):
     import io
     from rich.console import Console
@@ -625,7 +663,7 @@ def test_editable_manuscript_survives_reopen_without_overwriting_changes(plan,tm
     path.write_text(text,encoding='utf-8')
     before=state_path(plan).read_bytes()
     opened=[]
-    answers=iter(['编辑讲稿','继续','退出'])
+    answers=iter(['编辑讲稿','','退出'])
     ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=opened.append,
         run_part=lambda *args:pytest.fail('unsubmitted edits must not approve or run'))
     assert str(path) in opened
@@ -634,17 +672,28 @@ def test_editable_manuscript_survives_reopen_without_overwriting_changes(plan,tm
     assert ui._editable_script(plan,current)==(path,base)
 
 
-def test_console_import_runs_only_review_and_returns_to_script_checkpoint(plan,tmp_path,monkeypatch):
+@pytest.mark.parametrize('entry', ['导入讲稿', '继续'])
+@pytest.mark.parametrize('blocked', [False, True])
+def test_console_adopts_human_edit_without_any_model_review(plan,tmp_path,monkeypatch,entry,blocked):
     from test_executor_review_flow import _install_executor_stubs
+    from manimind import role_executor, production_control as control
+    from production_fixtures import freeze_control
     _install_executor_stubs(monkeypatch)
     manifest=mount(plan,tmp_path,monkeypatch)
     current=advance(plan,'one',str(manifest))
+    if blocked:
+        state=load_control(plan)
+        state.update(status='blocked',action='script',error='ValueError:focus_coverage_invalid')
+        freeze_control(plan,state)
+        current=control.status(plan)
     path,_=ui._editable_script(plan,current)
-    text=path.read_text(encoding='utf-8')+'\n\n这是由我亲自编辑的一段。'
-    path.write_text(text,encoding='utf-8')
+    text=path.read_text(encoding='utf-8')+'\r\n\r\n这是由我亲自编辑的一段，设 𝑥=2。'
+    path.write_bytes(text.encode('utf-8'))
     submitted=path.read_bytes().decode('utf-8')
     calls=[]
-    answers=iter(['导入讲稿','退出'])
+    answers=iter([entry,'退出'])
+    monkeypatch.setattr(role_executor,'load_llm_runtime_config',lambda:pytest.fail('human text must not load a model'))
+    monkeypatch.setattr(role_executor,'call_json_role',lambda **_:pytest.fail('human text must not be audited or edited'))
     def run(p,manifest,session,command):
         calls.append(command)
         advance(p,session,str(manifest))
@@ -653,7 +702,8 @@ def test_console_import_runs_only_review_and_returns_to_script_checkpoint(plan,t
     assert load_control(plan)['checkpoint']=='script' and not load_control(plan)['approvals']
     assert ui._read(plan,'narration.script')['full_narration']==submitted
     assert len(ui._read(plan,'narration.script')['script_outline'])==3
-    assert path.read_text(encoding='utf-8')==text
+    assert path.read_bytes()==text.encode('utf-8')
+    assert ui._read(plan,'narration.script')['production_quality']['human_authority']['decision']=='use_exact_text'
 
 
 @pytest.mark.parametrize('action',['storyboard','final'])

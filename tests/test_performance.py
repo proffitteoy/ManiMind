@@ -23,13 +23,13 @@ def host(tmp_path,monkeypatch):
 
 
 def test_allocation_uses_observed_memory_and_host_changes(host):
-    assert perf.render_allocation(20)['workers']==2
+    assert perf.render_allocation(20)['workers']==1
     host['cpu_count']=64
-    assert perf.render_allocation(20)['workers']==8
+    assert perf.render_allocation(20)['workers']==1
     data={'version':1,'hardware':perf._identity(host),'renderer_identity':'renderer-fixture',
           'render':{'capacity':12,'peak_memory_bytes':4*1024**3}}
     perf.profile_path().write_text(json.dumps(data),encoding='utf-8')
-    assert perf.render_allocation(20)['workers']==2
+    assert perf.render_allocation(20)['workers']==1
     host['cpu_count']=2
     assert not perf.load_profile()
     assert perf.render_allocation(20)['workers']<=2
@@ -111,8 +111,9 @@ def test_observed_renderer_metrics_are_separate_from_production_state(host,tmp_p
     scheduler.observe(result,kind='html',frames=60)
     data=json.loads(perf.profile_path().read_text(encoding='utf-8'))
     assert data['render']['peak_memory_bytes']==512*1024**2
-    assert len(data['render']['measurements'])==2 and data['render']['capacity']==3
-    assert scheduler.allocation['workers']==3
+    assert len(data['render']['measurements'])==2 and data['render']['capacity']==2
+    # Measured hints cannot silently raise the default local concurrency.
+    assert scheduler.allocation['workers']==1
     assert scheduler.allocation['memory_per_worker_bytes']==512*1024**2
     assert not list(tmp_path.rglob('production-state.sqlite3'))
 

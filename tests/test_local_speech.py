@@ -259,6 +259,60 @@ def test_builtin_asr_process_does_not_inherit_console_dependencies(tmp_path,monk
     assert check_complete_take(path,'实际内容。')['transcript']['source']=='asr'
 
 
+def test_invalid_asr_times_preserve_raw_recognition_after_temporary_output_is_removed(tmp_path, monkeypatch):
+    from manimind.audio_quality import check_complete_take
+    path = Path(write_voice(tmp_path/'voice.wav', '实际内容。', duration=2))
+    raw = {'source': 'asr', 'wav_sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+           'words': [{'text': '实际内容。', 'start_seconds': .1, 'end_seconds': 5}]}
+    monkeypatch.setenv('MANIMIND_AUDIO_TRANSCRIPT_COMMAND', '["offline-asr", "{audio}", "{output}"]')
+    outputs = []
+    def run(command, **kwargs):
+        outputs.append(Path(command[-1]))
+        _write_json(outputs[-1], raw)
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr('manimind.execution_control.run_logged_process', run)
+    with pytest.raises(ValueError, match='complete_audio_word_time_invalid') as caught:
+        check_complete_take(path, '实际内容。')
+    assert not outputs[0].exists()
+    assert caught.value.raw_transcript == raw
+    assert caught.value.audio_diagnostic['word_index'] == 0
+
+
+@pytest.mark.parametrize('position', ['leading', 'middle', 'trailing'])
+def test_asr_zero_duration_tokens_share_an_existing_measured_group_without_new_times(tmp_path, monkeypatch, position):
+    from copy import deepcopy
+    from manimind.audio_quality import check_complete_take
+    path = Path(write_voice(tmp_path/'voice.wav', '实际内容。', duration=2))
+    words = [{'text': '实际', 'start_seconds': .1, 'end_seconds': .8},
+             {'text': '内容。', 'start_seconds': .8, 'end_seconds': 1.2}]
+    point, offset = {'leading': (.1, 0), 'middle': (.8, 1), 'trailing': (1.2, 2)}[position]
+    words[offset:offset] = [{'text': '-', 'start_seconds': point, 'end_seconds': point},
+                            {'text': ' token', 'start_seconds': point, 'end_seconds': point}]
+    raw = {'source': 'asr', 'wav_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'words': words}
+    before = deepcopy(raw)
+    monkeypatch.setattr('manimind.audio_quality.measure_loudness', lambda *a, **k: {'integrated_lufs': -18, 'true_peak_dbtp': -2})
+    result = check_complete_take(path, '实际内容。', transcript=raw)['transcript']
+    assert raw == before
+    assert result['raw_words'] == words
+    assert ''.join(w['text'] for w in result['words']) == ''.join(w['text'] for w in words)
+    assert [(w['start_seconds'], w['end_seconds']) for w in result['words']] == [(.1, .8), (.8, 1.2)]
+    assert all(w['end_seconds'] > w['start_seconds'] for w in result['words'])
+
+
+@pytest.mark.parametrize('words', [
+    [{'text': '无定位', 'start_seconds': .4, 'end_seconds': .4}],
+    [{'text': '前', 'start_seconds': .1, 'end_seconds': .3},
+     {'text': '无定位', 'start_seconds': .5, 'end_seconds': .5},
+     {'text': '后', 'start_seconds': .7, 'end_seconds': 1.2}],
+])
+def test_asr_cannot_invent_a_span_for_isolated_zero_duration_tokens(tmp_path, words):
+    from manimind.audio_quality import check_complete_take
+    path = Path(write_voice(tmp_path/'voice.wav', '实际内容。', duration=2))
+    raw = {'source': 'asr', 'wav_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'words': words}
+    with pytest.raises(ValueError, match='complete_audio_word_time_invalid'):
+        check_complete_take(path, '实际内容。', transcript=raw)
+
+
 @pytest.mark.parametrize('failure',[None,'ambiguous','inside_word','bad_sha','bad_time'])
 @pytest.mark.parametrize('first,second',[
     ('声音在这里形成完整结构。','随后我们继续观察变化。'),

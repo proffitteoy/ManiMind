@@ -487,7 +487,14 @@ def _write_subtitle_file(
     entries: list[str] = []
     cursor = 0.0
     index = 1
-    for item in outline:
+    if timeline is not None:
+        from .caption_track import caption_entries
+        measured, _, _ = caption_entries({'script_outline':outline}, timeline)
+        for row in measured:
+            text = row['text'].replace('\r\n', ' ').replace('\n', ' ').replace('\r', ' ')
+            entries.append(f"{index}\n{_format_srt_time(row['start_seconds'])} --> {_format_srt_time(row['end_seconds'])}\n{text}\n")
+            index += 1
+    for item in (outline if timeline is None else []):
         duration = (segment_durations.get(item.get("segment_id"))
                     if segment_durations is not None else item.get("estimated_seconds"))
         if (isinstance(duration, bool) or not isinstance(duration, (int, float))
@@ -496,14 +503,6 @@ def _write_subtitle_file(
                 raise RuntimeError(f"subtitle_duration_missing:{item.get('segment_id')}")
             duration = 20
         narration = item.get("narration")
-        if timeline is not None:
-            span = timeline['segments'][item['segment_id']]
-            for sentence in span['sentences']:
-                start, end = cursor+sentence['start_seconds'], cursor+sentence['end_seconds']
-                entries.append(f"{index}\n{_format_srt_time(start)} --> {_format_srt_time(end)}\n{sentence['text']}\n")
-                index += 1
-            cursor += duration
-            continue
         chunks = _subtitle_chunks(narration) if isinstance(narration, str) else []
         total = sum(len(chunk) for chunk in chunks)
         local_cursor = cursor
@@ -540,6 +539,71 @@ def _is_real_wav(path: str | None) -> bool:
 
 
 
+def transition_plan(plan, rows=None, *, shots=None, authority='planner') -> dict:
+    """Validate optional visual edits against the unchanged WAV and measured pauses."""
+    from .artifact_store import read_project_output
+    from .audio_timeline import measured_audio_words, narration_identity
+    from .execution_control import digest
+    saved = read_project_output(plan, 'visual.transitions') if rows is None else None
+    if rows is None:
+        if not saved or not saved.get('transitions'):
+            return {}
+        rows = saved['transitions']
+    if not isinstance(rows, list):
+        raise ValueError('transition_list_required')
+    timing=json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
+    script=read_project_output(plan, 'narration.script')
+    shots=read_project_output(plan, 'storyboard.master').get('shots', []) if shots is None else shots
+    inputs={'waveform':timing['complete_audio_sha256'], 'narration':narration_identity(script),
+            'asr':timing.get('audio_quality',{}).get('complete_take_review',{}).get('report_sha256'),
+            'shots':digest([(s['shot_id'],s['start_sample'],s['end_sample']) for s in shots])}
+    if saved and saved.get('inputs') != inputs:
+        raise ValueError('transition_inputs_changed')
+    words=measured_audio_words(plan) if rows else []
+    pauses=[(a['end_sample'],b['start_sample']) for a,b in zip(words,words[1:]) if b['start_sample']>a['end_sample']]
+    starts={s['shot_id']:s['start_sample'] for s in shots}
+    previous=0
+    for row in rows:
+        if (not isinstance(row,dict) or set(row)!={'start_sample','end_sample','next_shot_id','style','reason'}
+                or type(row['start_sample']) is not int or type(row['end_sample']) is not int
+                or not previous<=row['start_sample']<row['end_sample']
+                or starts.get(row['next_shot_id'])!=row['end_sample'] or row['style']!='paper_cut'
+                or not isinstance(row['reason'],str) or not row['reason'].strip()
+                or not any(a<=row['start_sample']<row['end_sample']<=b for a,b in pauses)):
+            raise ValueError('transition_requires_measured_pause_before_next_shot')
+        previous=row['end_sample']
+    return {'inputs':inputs,'transitions':rows,'authority':saved.get('authority',authority) if saved else authority,
+            'writer':'production_control / Graph storyboard commit',
+            'consumers':['review and delivery video composition'],
+            'lifecycle':'this unchanged narration, recording, ASR and shot sample ranges',
+            'invalidation':'changed input binding; edits never shift or extend audio, captions or shots'}
+
+
+def _apply_transitions(plan, source: Path, output: Path) -> Path:
+    from .execution_control import run_logged_process
+    edit=transition_plan(plan)
+    if not edit:
+        return source
+    import wave
+    timing=json.loads((Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').read_text(encoding='utf-8'))
+    with wave.open(timing['complete_audio_path'],'rb') as audio: rate=audio.getframerate()
+    color=json.loads((Path(__file__).resolve().parents[2]/'configs/visual-style.json').read_text(encoding='utf-8'))['colors']['paper']
+    filters=[]
+    for row in edit['transitions']:
+        a,b=row['start_sample']/rate,row['end_sample']/rate
+        # Fade out and hold paper until the existing next-shot boundary. Never
+        # fade the outgoing image back in or use a duration-shortening xfade.
+        filters.append(f"fade=t=out:st={a:.9f}:d={min(.3,(b-a)/2):.9f}:color=0x{color.lstrip('#')}:enable='gte(t,{a:.9f})*lt(t,{b:.9f})'")
+    result=run_logged_process([_resolve_ffmpeg_path(),'-y','-i',str(source),'-vf',','.join(filters),
+        '-an','-c:v','libx264','-crf','18','-preset','fast','-pix_fmt','yuv420p','-movflags','+faststart',str(output)],
+        log_path=output.with_suffix('.log'),timeout=7200,progress_label='实测停顿转场')
+    if result.returncode or not output.is_file():
+        raise RuntimeError('transition_render_failed:'+str(output))
+    if abs(_probe_video_duration(str(source))-_probe_video_duration(str(output)))>1/30:
+        raise ValueError('transition_changed_video_duration')
+    return output
+
+
 def _build_final_video(
     *,
     plan: ProjectPlan,
@@ -571,12 +635,31 @@ def _build_final_video(
     normalized: dict[str, str] = {}
     profile = json.loads((Path(__file__).resolve().parents[2]/'configs/visual-style.json').read_text(encoding='utf-8'))
     timing_path = Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
-    timing = json.loads(timing_path.read_text(encoding='utf-8-sig')).get('segments', {}) if timing_path.is_file() else {}
+    timing_record = json.loads(timing_path.read_text(encoding='utf-8-sig')) if timing_path.is_file() else {}
+    timing = timing_record.get('segments', {})
+    from .artifact_store import read_project_output
+    shots={row['shot_id']:row for row in read_project_output(plan,'storyboard.master').get('shots',[])}
+    rate=None
+    if shots and timing_record.get('complete_audio_path'):
+        import wave
+        with wave.open(timing_record['complete_audio_path'],'rb') as audio:rate=audio.getframerate()
     for index, source in enumerate(segment_videos):
         target = video_dir/f'normalized-{index:03d}.mp4'
         filters = f"scale={profile['canvas']['width']}:{profile['canvas']['height']}:force_original_aspect_ratio=decrease,pad={profile['canvas']['width']}:{profile['canvas']['height']}:(ow-iw)/2:(oh-ih)/2:color=0x{profile['colors']['paper'].lstrip('#')},fps=30"
         segment_id = plan.segments[index].id
-        if segment_id in timing:
+        if rate and segment_id in shots:
+            shot=shots[segment_id]
+            first_frame=round(shot['start_sample']*30/rate)
+            last_frame=round(shot['end_sample']*30/rate)
+            frames=last_frame-first_frame
+            duration=frames/30
+            actual=_probe_video_duration(source)
+            if frames<=0 or actual<=0 or abs(actual-(shot['end_sample']-shot['start_sample'])/rate)>1:
+                return None,f'segment_timing_mismatch:{segment_id}:{actual}:{duration}'
+            # Quantize absolute boundaries once. Per-clip rounding accumulates
+            # drift and makes later shots miss their locked audio/subtitle times.
+            filters+=f",tpad=stop_mode=clone:stop_duration={max(0,duration-actual)+1/30:.9f},trim=end_frame={frames},setpts=PTS-STARTPTS"
+        elif segment_id in timing:
             duration = float(timing[segment_id]['duration_seconds'])
             actual = _probe_video_duration(source)
             if not math.isfinite(duration) or duration <= 0 or actual <= 0 or abs(actual-duration)>1.0:
@@ -679,6 +762,8 @@ def _build_final_video(
     merge_error = _concat_videos(segment_videos, merged_video, "concat-all.txt")
     if merge_error:
         return None, f"ffmpeg_merge_failed:{merge_error}"
+
+    merged_video = _apply_transitions(plan, merged_video, video_dir/'segments-with-transitions.mp4')
 
     if _is_real_wav(tts_output):
         final_video = video_dir / "final-with-audio.mp4"

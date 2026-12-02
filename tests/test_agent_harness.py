@@ -73,10 +73,13 @@ def worker(plan):
             'source': source, 'media': media, 'report': report, 'frame': frame}
 
 
-def run(worker, *, session='origin', validate=None, source_check=None, limit=None):
+def run(worker, *, session='origin', validate=None, source_check=None, limit=None, visual_checkpoint=False):
     plan = worker['plan']
     with request_task(plan, session, task_id='render.s2.manim', stage='dispatch', profile='manim',
                       target='s2', dependencies='fixed-input', recipe='render'):
+        if visual_checkpoint:
+            from manimind.execution_control import current_task
+            current_task()['work'] = {'visual_checkpoint':{'enabled':True}}
         return harness.run_worker_agent(cfg=config(), role_id='manim_worker', instructions='fixed rules',
             prompt='fixed task', validate=validate or worker['validate'],
             validation=lambda: dict(worker['checked']), artifacts=worker['artifacts'],
@@ -113,6 +116,32 @@ def test_real_loop_requires_validated_submission_and_preserves_history(worker, m
     progress = [json.loads(line) for line in events.read_text(encoding='utf-8').splitlines()]
     assert any(row['payload'].get('kind') == 'tool_started' for row in progress)
     assert any(row['payload'].get('kind') == 'candidate_submitted' for row in progress)
+
+
+def test_visual_checkpoint_requires_inspection_of_the_current_render_before_submission(worker, monkeypatch):
+    replies = happy() + [call('inspect_candidate', {'source_sha256':sha('good')}, 'inspect'),
+                         call('submit_candidate', {'source_sha256':sha('good')}, 'submit-after-inspection')]
+    model = install(monkeypatch, replies)
+    text, meta = run(worker, visual_checkpoint=True)
+    assert text == 'good' and model.cursor == 6
+    feedback = [message.content for messages in model.seen for message in messages
+                if isinstance(message, ToolMessage) and message.name == 'submit_candidate']
+    assert any('visual_checkpoint_required' in message for message in feedback)
+    checkpoint = json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
+    assert checkpoint['source_sha256'] == sha('good')
+
+
+def test_visual_checkpoint_does_not_accept_an_inspection_of_previous_source(worker,monkeypatch):
+    replies=happy()[:3]+[call('inspect_candidate',{'source_sha256':sha('good')},'inspect-old')]
+    replacement=happy('new')
+    replacement[0].tool_calls[0]['args']['expected_sha256']=sha('good')
+    replies+=replacement+[call('inspect_candidate',{'source_sha256':sha('new')},'inspect-new'),
+                           call('submit_candidate',{'source_sha256':sha('new')},'submit-new')]
+    model=install(monkeypatch,replies)
+    text,meta=run(worker,visual_checkpoint=True)
+    assert text=='new' and model.cursor==10
+    checkpoint=json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
+    assert checkpoint['source_sha256']==sha('new')
 
 
 def test_repeated_call_id_in_new_model_turn_counts_as_new_failure(worker, monkeypatch):

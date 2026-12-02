@@ -1,9 +1,11 @@
 ---
 name: manimind-storyboard
-description: 在 ManiMind 讲稿已确认、音轨锁定后设计分镜，选择 HTML、Manim 或 SVG，给出连续镜头、对应原句、动作和对象衔接。用于 audio-visual-plan、coordinator-storyboard、approved-visual-plan、swiss-shot-plan 和指定镜头返工。
+description: 在 ManiMind 讲稿已确认后准备画面，音轨锁定后设计实测分镜，选择 HTML、Manim 或 SVG。用于 visual-preparation、audio-visual-plan、coordinator-storyboard、approved-visual-plan、swiss-shot-plan 和指定镜头返工。
 ---
 
 # 分镜与媒介选择
+
+`visual-preparation` 是配音期间的远程准备配方，尚无实测音轨。只读人工作品原文，不审核、删改或复述旁白；按输入 blocks 的原段落 ID 和顺序输出 `units=[{segment_id,renderer,visual_plan,code_draft,assets:[{id,svg}]}]`。只返回文本方案、未执行的代码草稿和 SVG 字符串；代码中的时长用待替换参数，不填写秒数、采样边界、正式 shots、媒体或批准。不调用 ASR、浏览器、Manim、FFmpeg 或其他本地工具。正式 planner 和 worker 在整轨试听后按实测镜头改编，以下时轴要求仅适用于正式视觉配方。
 
 读取已确认的完整讲稿、逐段原文、公式目录、实测音轨和时间标记、固定视觉配置及当前反馈。文字和声音是当前画面的输入，不为凑时长或镜头数量重写。
 

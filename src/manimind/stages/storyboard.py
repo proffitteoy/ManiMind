@@ -15,6 +15,7 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
     from ..audio_timeline import validate_timeline, measured_audio_words
     from ..production_assets import shot_view, require_audio_text_correspondence
     from ..swiss_production import validate_shot_plan
+    from ..visual_preparation import reference
     from ..streaming_audio import require_candidate, ready_candidates
     candidate_context = (plan.production_context or {}).get('stream_candidate')
     if candidate_context:
@@ -41,7 +42,10 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
         '缺定位时报告阻断，不估计时间，也不通过切换媒介绕过。保留已有稳定shot_id，HTML镜头最长45秒；'
         '所有媒介的单个视觉节拍最长45秒，长Manim镜头必须有多个实测锚点和具体动作。',
         'JSON包含shots数组、storyboard_master、handoff_notes。每镜包含shot_id、text_spans=[{start_char,end_char}]（Unicode半开区间）、'
-        'start_sample、end_sample（完整WAV半开采样范围）、renderer=html|manim|svg、title、reason、formula_refs、visual_beats、worker_instructions。')
+        'start_sample、end_sample（完整WAV半开采样范围）、renderer=html|manim|svg、title、reason、formula_refs、visual_beats、worker_instructions。'
+        '另返回transitions=[]或少量{start_sample,end_sample,next_shot_id,style:"paper_cut",reason}。'
+        '仅在必要内容转折并有measured_pauses时选择，整个区间须在一个给定停顿内，end_sample等于下一镜start_sample。'
+        '在停顿中淡出至纸色，按原采样点切下一镜；不机械按自然段添加，不重录、插静音、移动字幕或改变总时长。')
     if candidate_context:
         recipe.focus = '为整稿生成期间已实测的当前段落制作候选分镜'
         recipe.extra_rules.append('当前是显式 audio_prefix_candidate：输入只有一个已定位完整段落，'
@@ -57,6 +61,9 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
             if any(shot not in value.get('shots',[]) for shot in locked):
                 raise ValueError('verified_stream_shots_must_be_preserved')
             outline=shot_view(plan,value.get('shots'),require_complete=True)
+            if 'transitions' in value:
+                from ..post_produce import transition_plan
+                transition_plan(plan,value['transitions'],shots=value['shots'])
             if value.get('handoff_notes',{}).get('blocking_issues'):
                 raise ValueError('storyboard_blocking_issues:'+json.dumps(value['handoff_notes']['blocking_issues'],ensure_ascii=False))
         except (KeyError,TypeError,AttributeError) as exc:
@@ -65,8 +72,11 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
     reply,_=call_role(plan=plan,session_id=session_id,cfg=cfg,role_id='coordinator',
         stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=recipe,
         payload={'full_text':text,'blocks':script['script_outline'],'formula_catalog':formulas,
+                 'visual_preparation':reference(plan),
                  'audio_timeline':timeline,'measured_sample_markers':markers,
                  'measured_audio_words':words,
+                 'measured_pauses':[{'start_sample':a['end_sample'],'end_sample':b['start_sample']}
+                     for a,b in zip(words,words[1:]) if b['start_sample']>a['end_sample']],
                  **({'candidate_scope':{'shot_prefix':candidate_context['shot_prefix']}} if candidate_context else {}),
                  **({'locked_shots':locked,
                      'locked_shots_instruction':'原样保留已核验镜头，仅补齐其余正文和采样区间。'} if locked else {}),

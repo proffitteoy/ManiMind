@@ -28,10 +28,30 @@ def test_component_scenes_do_not_require_a_full_screen_card(composition,body):
     shot=shot_plan_reply([entry(6)])['swiss_shots'][0]
     shot['composition']=composition
     page=compose_shot(slots,shot)
-    assert slots['markup'] in page
+    assert body in page and '语音的形状' in page
     assert '#shot-content .tpl-filter.in' in page
     assert '#shot-content .tpl-doc .dh' in page
     assert '#shot-content .tpl-wall.show .slot::before' in page
+
+
+@pytest.mark.parametrize('heading', [
+    '<div class="title" style="color:#211F1C">旧标题</div>',
+    '<div class="h1"><span style="opacity:0">隐藏的标题</span></div>',
+    '直接写在标题框里的旧文字',
+])
+def test_main_heading_is_owned_by_the_composer_for_all_worker_formats(heading):
+    from html.parser import HTMLParser
+    slots=swiss_slots()
+    slots['markup']=slots['markup'].replace('<div class="h1">语音的形状</div>',heading)
+    # Fixture titles can vary; replace the entire original head content.
+    import re
+    slots['markup']=re.sub(r'<div id="head">.*?</div>\s*</div>', '<div id="head">'+heading+'</div>', slots['markup'], count=1, flags=re.S)
+    shot=shot_plan_reply([entry(6)])['swiss_shots'][0]
+    shot['title']='两个采样值 → 同一个点'
+    page=compose_shot(slots,shot)
+    assert 'data-manimind-title' in page and '两个采样值 → 同一个点' in page
+    assert ':not([data-manimind-title])' in page
+    assert 'opacity:1!important' in page
 
 
 def test_planned_filter_scene_cannot_silently_become_another_card():

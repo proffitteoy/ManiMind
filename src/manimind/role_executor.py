@@ -71,7 +71,7 @@ def _validate_production_response(raw, *, role_id, recipe, plan, payload, valida
     if role_id == 'lead' and 'research_summary' not in wire and 'summary' in wire:
         wire['research_summary'] = wire['summary']
     if role_id == 'coordinator' and recipe.name not in {
-            'continuous-script', 'humanizer-editorial', 'script-repair', 'audio-visual-plan', 'swiss-shot-plan'}:
+            'continuous-script', 'humanizer-editorial', 'script-repair', 'audio-visual-plan', 'swiss-shot-plan', 'visual-preparation'}:
         wire['script_outline'] = coordinator_outline(wire)
     schema_error = validate_role_output(role_id, wire, recipe.name)
     if schema_error:
@@ -83,7 +83,7 @@ def _validate_production_response(raw, *, role_id, recipe, plan, payload, valida
                 or any(not isinstance(r.get('narration') or r.get('narration_text'), str)
                        or not (r.get('narration') or r.get('narration_text')).strip() for r in rows)):
             raise ValueError('coordinator_segment_coverage_invalid:preserve_input_segment_id_and_narration')
-    parsed = (wire if recipe.name in {'audio-visual-plan', 'swiss-shot-plan'}
+    parsed = (wire if recipe.name in {'audio-visual-plan', 'swiss-shot-plan', 'visual-preparation'}
               else normalize_role_output(role_id, wire, plan))
     schema_error = validate_role_output(role_id, parsed, recipe.name)
     if schema_error:

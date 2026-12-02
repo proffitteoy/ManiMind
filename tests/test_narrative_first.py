@@ -160,20 +160,81 @@ def test_human_can_edit_route_and_selection_without_rerunning_research(narrative
     assert calls.count('narrative-options') == 1
 
 
-def test_narrative_terminal_requires_selection_and_can_continue_with_chosen_route(narrative_plan, tmp_path, monkeypatch):
-    from manimind import simple_console as ui
+@pytest.mark.parametrize('recipe_name', ['continuous_script_recipe', 'humanizer_edit_recipe', 'script_repair_recipe'])
+def test_writing_requests_preserve_human_revision_instructions(narrative_plan, recipe_name):
+    from manimind import prompt_system
+    from manimind.models import PipelineStage
     plan, _, _ = narrative_plan
+    send(plan, 'continue'); send(plan, 'approve', route_id='A'); send(plan, 'continue')
+    reason = '开头不要预设观众读过论文，减少不推进主线的技术细节。'
+    send(plan, 'return', checkpoint='script', reason=reason)
+    bundle = prompt_system.build_prompt_bundle(plan=plan, session_id='offline-resume', role_id='coordinator',
+        stage=PipelineStage.PLAN, recipe=getattr(prompt_system, recipe_name)(), payload={'full_narration': '当前改稿'})
+    assert bundle.packet['human_feedback']['reason'] == reason
+    assert reason in bundle.system_prompt
+    assert '可信事实。' in bundle.user_prompt
+
+
+@pytest.mark.parametrize(('route_id', 'answer'), [
+    ('B', 'B'), ('B', '选择路线 B'), ('B', '选择路线B'),
+    ('R2', 'R2'), ('R2', '选择路线 R2'), ('R2', '选择路线R2'),
+    ('R2_parameters_decide', 'R2'), ('R2_parameters_decide', '选择路线 R2'),
+    ('R2_parameters_decide', 'R2_parameters_decide')])
+def test_narrative_terminal_requires_selection_and_can_continue_with_chosen_route(narrative_plan, tmp_path, monkeypatch, route_id, answer):
+    from manimind import simple_console as ui
+    from manimind.context_assembly import approved_narrative
+    plan, calls, options = narrative_plan
+    options['routes'][1]['id'] = route_id
     send(plan, 'continue')
     manifest = tmp_path / 'manifest.json'
     manifest.write_text('{}', encoding='utf-8')
     monkeypatch.setattr(ui, 'load_project_plan', lambda path: plan)
-    answers, runs = iter(['继续', '选择路线 B', '退出']), []
+    answers, runs = iter(['继续', 'R9', answer, '退出']), []
     def run(p, manifest, session, command):
         runs.append(command)
         control.advance(p, session, str(manifest))
     ui.run_console(manifest, 'offline-resume', read=lambda _: next(answers), open_file=lambda _: None, run_part=run)
     assert runs == ['run-to-review']
     assert control.load_control(plan)['checkpoint'] == 'script'
+    assert approved_narrative(plan)['route']['id'] == route_id
+    assert calls.count('narrative-options') == 1
+    assert not control.load_control(plan)['feedback']
+
+
+def test_narrative_terminal_rejects_ambiguous_short_id(narrative_plan, tmp_path, monkeypatch, capsys):
+    from manimind import simple_console as ui
+    plan, calls, options = narrative_plan
+    options['routes'][1]['id'] = 'R2_first'
+    options['routes'].append({**deepcopy(options['routes'][1]), 'id': 'R2_second'})
+    send(plan, 'continue')
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text('{}', encoding='utf-8')
+    monkeypatch.setattr(ui, 'load_project_plan', lambda path: plan)
+    answers = iter(['R2', '退出'])
+    ui.run_console(manifest, 'offline-resume', read=lambda _: next(answers), open_file=lambda _: None,
+        run_part=lambda *args: pytest.fail('ambiguous choices must not execute work'))
+    assert '路线 ID 不唯一' in capsys.readouterr().out
+    assert control.load_control(plan)['checkpoint'] == 'narrative'
+    assert not control.load_control(plan)['approvals'] and not control.load_control(plan)['feedback']
+    assert calls.count('narrative-options') == 1
+
+
+def test_narrative_terminal_preserves_natural_language_feedback(narrative_plan, tmp_path, monkeypatch):
+    from manimind import simple_console as ui
+    plan, calls, _ = narrative_plan
+    send(plan, 'continue')
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text('{}', encoding='utf-8')
+    monkeypatch.setattr(ui, 'load_project_plan', lambda path: plan)
+    feedback = '改成从实验结果切入'
+    answers = iter([feedback, '退出'])
+    def run(p, manifest, session, command):
+        control.advance(p, session, str(manifest))
+    ui.run_console(manifest, 'offline-resume', read=lambda _: next(answers), open_file=lambda _: None, run_part=run)
+    state = control.load_control(plan)
+    assert state['checkpoint'] == 'narrative' and state['revisions']['narrative'] == 1
+    assert json.loads(Path(state['feedback'][0]['path']).read_text(encoding='utf-8'))['reason'] == feedback
+    assert calls.count('narrative-options') == 2
 
 
 def test_direct_script_adapter_cannot_bypass_narrative_approval(narrative_plan, monkeypatch):
@@ -241,6 +302,53 @@ def test_invalid_narrative_choices_are_rejected(narrative_plan, change):
     if change == 'one_route': options['routes'].pop()
     if change == 'duplicate_id': options['routes'][1]['id'] = 'A'
     with pytest.raises(ValueError): validate_narrative_options(plan, options)
+
+
+def test_narrative_pdf_quote_recovers_original_line_wrapping(narrative_plan, monkeypatch, tmp_path):
+    from manimind.context_assembly import validate_narrative_options
+    from manimind.ingest import SourceDocument
+    plan, _, options = narrative_plan
+    path = str(tmp_path / 'paper.pdf')
+    quote = ('since the dimension cannot exceed the length, otherwise it would '
+             'render the resulting point cloud literally pointless.')
+    original = quote.replace('exceed the', 'exceed\nthe').replace('point cloud', 'point\ncloud')
+    source = 'Context. ' + original + ' More context.'
+    monkeypatch.setattr('manimind.ingest.load_source_context',
+        lambda _: {'docs': [SourceDocument(path, 'pdf', source)]})
+    options = deepcopy(options)
+    options['content_selection'][0]['sources'] = [{'path': path, 'quote': quote}]
+
+    checked = validate_narrative_options(plan, options)
+    anchor = checked['content_selection'][0]['sources'][0]
+    assert anchor == {'path': path, 'start_char': 9, 'end_char': 9 + len(original), 'quote': original}
+    assert source[anchor['start_char']:anchor['end_char']] == anchor['quote']
+    assert validate_narrative_options(plan, checked) == checked
+
+
+@pytest.mark.parametrize('change', ['duplicate', 'number', 'meaning', 'markdown', 'offset'])
+def test_narrative_quote_recovery_preserves_evidence_checks(narrative_plan, monkeypatch, tmp_path, change):
+    from manimind.context_assembly import validate_narrative_options
+    from manimind.ingest import SourceDocument
+    plan, _, options = narrative_plan
+    quote = 'The embedding dimension cannot exceed 100 samples in this example.'
+    source = quote.replace('cannot exceed', 'cannot\nexceed')
+    suffix = '.pdf'
+    offsets = {}
+    if change == 'duplicate': source += '\n' + source
+    if change == 'number': quote = quote.replace('100', '1000')
+    if change == 'meaning': quote = quote.replace('cannot', 'can')
+    if change == 'markdown': suffix = '.md'
+    if change == 'offset': offsets = {'start_char': 0, 'end_char': len(source)}
+    path = str(tmp_path / ('paper' + suffix))
+    monkeypatch.setattr('manimind.ingest.load_source_context',
+        lambda _: {'docs': [SourceDocument(path, 'pdf' if suffix == '.pdf' else 'markdown', source)]})
+    options = deepcopy(options)
+    options['content_selection'][0]['sources'] = [{'path': path, 'quote': quote, **offsets}]
+
+    with pytest.raises(ValueError, match='narrative_source_quote_') as raised:
+        validate_narrative_options(plan, options)
+    assert 'core' in str(raised.value)
+    assert path in str(raised.value)
 
 
 def test_narrative_failure_needs_a_location_and_actionable_suggestion(narrative_plan):

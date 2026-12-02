@@ -172,6 +172,11 @@ def _work_bindings(plan,action: str) -> dict:
         paths.append(root/'src/manimind/caption_track.py')
     if action in {'batch','samples','repair','final'}:
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.storyboard.master'))
+    if action in {'storyboard','batch','samples','repair'}:
+        paths.append(root/'resources/skills/visual-layout/SKILL.md')
+    if action in {'final','delivery'}:
+        paths += [root/'src/manimind/post_produce.py',
+                  output_path_for_key(plan,'unused',f'{plan.project_id}.visual.transitions')]
     if action in {'batch','samples','repair'}:
         paths += [root/'src/manimind'/name for name in (
             'agent_harness.py', 'llm_client.py', 'execution_control.py',
@@ -201,6 +206,19 @@ def _work_bindings(plan,action: str) -> dict:
             bindings.update(_visual_bindings())
     if action in {'storyboard','batch','samples','repair','final'}:
         bindings.update(_visual_bindings())
+    if action in {'audio','storyboard','batch','samples','repair'}:
+        from .visual_preparation import enabled
+        if action == 'audio' and enabled():
+            bindings.update(_visual_bindings())
+            from .prompt_system import RECIPE_SKILLS, SKILL_DIR
+            bindings.update({str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                for name in RECIPE_SKILLS['visual-preparation']
+                for path in (SKILL_DIR/name).rglob('*') if path.is_file()})
+        preparation = root/'src/manimind/visual_preparation.py'
+        bindings[str(preparation)] = hashlib.sha256(preparation.read_bytes()).hexdigest()
+        if action != 'audio':
+            from .visual_preparation import input_files
+            bindings.update(input_files(plan))
     return bindings
 
 
@@ -342,6 +360,9 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
             rows[-1].update(max_sends=0,estimated_sends=0,max_input_bytes=0,max_output_tokens=0,max_images=0,local_compute=True)
         if provider in {'pocket_tts','f5_tts'}:
             rows[-1]['blocking_reason']='当前后端依赖独立短块生成，不支持整稿连续配音。'
+        from .visual_preparation import enabled
+        if enabled():
+            add('plan', 'plan.visual-preparation', 'script', recipes=['visual-preparation'])
         if timing_path.exists():
             for row in rows:
                 row['reuse'] = 'verify_existing_waveform_first'
@@ -390,6 +411,11 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
             pass
         else:
             for row in rows:reuse(row,'verified_existing_waveform')
+    if action == 'audio':
+        from .visual_preparation import read_preparation
+        if read_preparation(plan):
+            for row in rows:
+                if row['task_id'] == 'plan.visual-preparation':reuse(row, 'bound_visual_drafts')
     if action in {'batch','samples'}:
         completed={t.id for t in plan.execution_tasks if t.status==TaskStatus.COMPLETED}
         verified={}
@@ -438,19 +464,13 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
                         for k in ('max_sends','max_input_bytes','max_output_tokens','max_images','estimated_sends')},
               'pricing':{'known_cost_upper':known,'unknown_cost_sends':unknown,'budget':policy.get('budget'),
                          'basis':'Only explicit finite limits yield an upper bound; estimated_sends is a planning estimate, not an enforced limit.'}}
-    if action=='audio' and os.environ.get('MANIMIND_TTS_PROVIDER')=='vibevoice':
-        from .streaming_audio import enabled
-        if enabled():
-            result['stream_candidates'] = {'enabled':True, 'scope':'measured complete paragraphs of this take',
-                'operations':'existing storyboard and worker tasks; exact lists frozen before dispatch',
-                'limits':'shared project ledger, budget, policy and stop signal',
-                'approval':'candidate only; full recording listening and final review remain required'}
-            estimate = len(_read(plan,'narration.script').get('script_outline',[]))*3*(1+corrections)
-            result['stream_candidates']['estimated_sends'] = estimate
-            result['stream_candidates']['cost_basis'] = 'physical shot count is discovered by measured planning; upper bound unknown'
-            result['totals'].update({key:None for key in ('max_sends','max_input_bytes','max_output_tokens','max_images')})
-            result['totals']['estimated_sends'] += estimate
-            result['pricing']['unknown_cost_sends'] += estimate
+    if action == 'audio' and any(row['task_id'] == 'plan.visual-preparation' for row in rows):
+        result['visual_preparation'] = {'enabled': True, 'scope': 'remote untimed plan, code and SVG drafts only',
+            'local_heavy_work': 'TTS completes before ASR; rendering follows measured audio and listening',
+            'authority': 'reference only; no changes to the manuscript or production approvals'}
+    if action in {'batch','samples','repair'}:
+        result['visual_checkpoint'] = {'enabled':True, 'scope':'inspect current rendered technical evidence before submission',
+                                      'authority':'no AI content approval or user approval'}
     result['work_id'] = digest({'work':result, 'revision':state['revisions'], 'sources':_sources(plan)})
     return result
 
@@ -580,6 +600,8 @@ def status(plan) -> dict:
         actions = ['continue','return']
     if state.get('audio_master'):
         actions += ['realign', 'update_timing']
+        if _read(plan,'storyboard.master').get('shots'):
+            actions.append('update_transitions')
     busy = state['status'] == 'running' and writer_active(plan)
     if state['status'] == 'running':
         actions = ['cancel'] if busy else ['continue','cancel','return']
@@ -794,8 +816,15 @@ def commit_storyboard(plan, session_id, master, previous, source_manifest):
         records = [r for r in ready_candidates(plan) if r['reference'] in master['stream_adoptions']]
         if len(records)!=len(master['stream_adoptions']):
             raise ValueError('stream_adoption_evidence_changed')
+    from .post_produce import transition_plan
+    transitions=(transition_plan(plan,master['transitions'],shots=master['shots'])
+                 if 'transitions' in master else None)
+    # Edit metadata has its own identity so it cannot revoke unchanged shots.
+    master={key:value for key,value in master.items() if key!='transitions'}
     # Save only the fully verified view; manuscript approval stays independent.
     _write(plan,'storyboard.master',master)
+    if transitions is not None:
+        _write(plan,'visual.transitions',transitions)
     sync_routes(plan)
     changed={r['shot_id'] for r in master['shots'] if r not in previous.get('shots',[])}
     for task in plan.execution_tasks:
@@ -873,16 +902,30 @@ def _pending_segments(plan) -> list[str]:
             and t.status!=TaskStatus.COMPLETED for t in plan.execution_tasks)]
 
 
-def rework_preview(plan, checkpoint: str, segment_id: str | None = None, shot_id: str | None = None) -> dict:
+def rework_preview(plan, checkpoint: str, segment_id: str | None = None, shot_id: str | None = None,
+                   repairs: list[dict] | None = None) -> dict:
     """Resolve a return's concrete scope without changing revisions or approvals."""
     if checkpoint not in CHECKPOINTS:
         raise ValueError('checkpoint_required')
     from .production_assets import resolve_shots
     board=_read(plan,'storyboard.master')
     visual=checkpoint in {'batch','final'}
-    if visual and not (segment_id or shot_id):
+    if repairs is not None:
+        if (not visual or segment_id or shot_id or not isinstance(repairs,list) or not repairs
+                or any(not isinstance(row,dict) or set(row)!={'shot_id','reason'}
+                       or not isinstance(row['shot_id'],str) or not isinstance(row['reason'],str)
+                       or not row['reason'].strip() for row in repairs)):
+            raise ValueError('visual_repairs_required:shot_id_and_reason_per_target')
+        if len({row['shot_id'] for row in repairs})!=len(repairs):
+            raise ValueError('duplicate_visual_repair_target')
+        if not board.get('shots'):
+            raise ValueError('batch_visual_repairs_require_independent_shots')
+        requested={resolve_shots(plan,shot_id=row['shot_id'])[0] for row in repairs}
+        targets=[row['shot_id'] for row in board['shots'] if row['shot_id'] in requested]
+        physical=None
+    elif visual and not (segment_id or shot_id):
         raise ValueError('visual_return_requires_segment_or_shot')
-    if board.get('shots'):
+    elif board.get('shots'):
         targets=resolve_shots(plan,segment_id,shot_id) if visual else resolve_shots(plan)
         physical=None
     else:
@@ -936,7 +979,7 @@ def validate_decision(plan,state,answer):
             require_current_review_draft(plan,state.get('session_id','manual-session'))
     elif decision=='return':
         if not answer.get('reason','').strip():raise ValueError('return_feedback_required')
-        rework_preview(plan,checkpoint,answer.get('segment_id'),answer.get('shot_id'))
+        rework_preview(plan,checkpoint,answer.get('segment_id'),answer.get('shot_id'),answer.get('repairs'))
         active={'repair':'batch','samples':'storyboard','delivery':'final'}.get(state['action'],state['action'])
         available={state.get('checkpoint'),active,*(a['checkpoint'] for a in state.get('approvals',[]))}
         if state.get('facts_binding'):available.add('facts')
@@ -955,7 +998,8 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
            reason: str = '', segment_id: str | None = None, shot_id: str | None = None,
            binding: str | None = None, timing_only: bool = False, listening_checks: dict | None = None,
            script_import: dict | None = None, route_id: str | None = None,
-           route: dict | None = None, content_selection: list | None = None, _automatic: bool = False) -> dict:
+           route: dict | None = None, content_selection: list | None = None,
+           repairs: list[dict] | None = None, _automatic: bool = False) -> dict:
     current = state.get('checkpoint')
     checkpoint = checkpoint or current
     if checkpoint not in CHECKPOINTS:
@@ -1031,7 +1075,7 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
     elif decision == 'return':
         if not reason.strip():
             raise ValueError('return_feedback_required')
-        scope=rework_preview(plan,checkpoint,segment_id,shot_id)
+        scope=rework_preview(plan,checkpoint,segment_id,shot_id,repairs)
         targets=scope['segment_targets']
         active = {'repair':'batch','samples':'storyboard','delivery':'final'}.get(state['action'],state['action'])
         available = {current, active, *(a['checkpoint'] for a in state['approvals'])}
@@ -1054,6 +1098,8 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
                 'checkpoint':checkpoint,'target':target,'at':now(),
                 **({'authority':'independent_review'} if _automatic else {}),
                 'target_roles':['planner','coordinator','reviewer','html_worker','manim_worker','svg_worker']}
+        if repairs is not None:
+            record['repairs'] = repairs
         path=folder/f'feedback-{len(state["feedback"]):04d}-{digest(record)[:12]}.json'
         _write_json(path,record);_write_json(folder/'latest.json',record)
         state['feedback'].append({'checkpoint':checkpoint,'target':target,'segment_id':segment_id,
@@ -1240,6 +1286,23 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
             graph.decide(plan,{'session_id':session_id,'decision':action,**payload})
         elif action=='import_script':
             graph.decide(plan,{'session_id':session_id,**answer})
+        elif action=='update_transitions':
+            from .post_produce import transition_plan
+            from .production_assets import version
+            if not isinstance(payload.get('transitions'),list):
+                raise ValueError('transition_list_required')
+            record=transition_plan(plan,payload.get('transitions'),authority='human via update_transitions')
+            _write(plan,'visual.transitions',record)
+            state.setdefault('versions',{})['transitions']=version(plan,'transitions',record)
+            state['approvals']=[row for row in state['approvals'] if row['checkpoint']!='final']
+            for row in state.get('task_results',[]):
+                if row['id'] in {'review.outputs','post_produce.outputs','package.delivery'}:
+                    row['status']='pending'
+            state.get('versions',{}).pop('preview',None)
+            state['preview']={}
+            if state['action'] in {'final','delivery'}:
+                state.update(status='ready',action='final',active_work=None)
+            graph.update(plan,state)
         elif action in {'realign','update_timing'}:
             from .audio_timeline import build_timeline,update_timeline,update_ranges,validate_timeline
             from .production_assets import capture_versions

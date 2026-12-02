@@ -1,5 +1,7 @@
 # resources 目录说明
 
+2026-12-01：新增原创 [visual-layout](skills/visual-layout/SKILL.md)，由 audio-visual-plan、swiss-shot-plan、HTML/SVG worker、Manim generate/repair 实际装配。规定统一标题、同参数联动、尺度生长、真实数据和按语义选择实测停顿转场；渲染后读取当前候选技术证据，不替用户批准画面。HTML 标题统一在编排装配层实现，未修改第三方母版、字体或 bridge。
+
 2026-11-28 后续：视频写作由[原始案例与研究依据](skills/mathematician-humanizer/references/video-explanation-research.md)支持，规划/写稿/编辑/返修/正文审核实际读取全文；资料中的原视频定位、官网文本案例和课堂研究分别标明范围。未以自编示例或工程测试替代写作效果验收。[调研说明](../docs/字幕与视频写作调研-2026-11-28.md)。
 
 2026-11-28：口播转换与独立审核同时加载 [数学读法对照表](skills/speech-production/references/mathematical-readings.md)正文，保留 MathCAT 中文 SimpleSpeak 的历史来源，2026-11-29按用户要求改为原创英文数学读法；中英文正文保留，内容参与指令指纹。HTML 分镜与 worker 额外获得原母版的类组件 CSS；Humanizer 的视频专用说明与 planning/review 同步约束科普内容取舍。详情见[成片质量改进](../docs/成片质量改进-2026-11-28.md)。
@@ -33,6 +35,7 @@ HTML 卡片墙已固定，Manim 说明已改为项目原创；`-HtmlSkillSource`
 | 口播转换、独立读法审核、完整配音与试听准备 | [speech-production](skills/speech-production/SKILL.md) | stages/audio 的两条专用文字请求实际加载；TTS/ASR及声学检查由既有适配器执行 |
 | 语义断句与停顿 | [项目原创断句契约](prompts/shared/narration-prosody.md) | stages/audio 分别装配规划与独立审核指令；程序核验原文精确覆盖与数学读法保护；仍连续录制完整讲稿 |
 | 锁定音轨后的分镜和媒介选择 | [storyboard](skills/storyboard/SKILL.md) | stages/storyboard 的 audio-visual-plan、swiss-shot-plan；兼容coordinator-storyboard、approved-visual-plan |
+| 配音期间远程画面准备 | storyboard、html-animation、manim、svg-animation（均为本表已有说明） | visual-preparation：只读原稿，返回未测时方案、代码草稿和SVG；不运行本地工具，正式worker再按实测镜头适配 |
 | HTML卡片墙 | [html-animation](skills/html-animation/SKILL.md) | html-worker；母版仍由程序装配 |
 | 数学动画 | [manim](skills/manim/SKILL.md) | manim-generate、manim-repair |
 | Manim组件片段 | [选型与示例](skills/manim/references/components.md)、[原生场景函数](skills/manim/components.py) | 分镜读取说明；生成/修复额外读取源码，只将所需函数写入原场景 |
