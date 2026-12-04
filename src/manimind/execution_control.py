@@ -637,17 +637,11 @@ def request_task(plan, session_id: str, *, task_id: str, stage: str,
     repo=Path(__file__).resolve().parents[2]
     role=('reviewer' if profile in {'audit','text_audit','visual_audit'} else profile+'_worker' if profile in {'html','manim','svg'}
           else 'lead' if task_id=='summarize.research' else 'explorer' if profile=='research' else 'coordinator')
-    prompt_paths=[repo/'src/manimind/prompt_system.py',repo/f'resources/prompts/roles/{role}.md',
-                  *list((repo/'resources/prompts/shared').glob('*.md'))]
-    from .prompt_system import RECIPE_SKILLS
-    skill_names = RECIPE_SKILLS.get(recipe.split(':')[0], ())
-    if recipe == 'render':
-        skill_names = {'html_worker':('html-animation',), 'manim_worker':('manim',),
-                       'svg_worker':('svg-animation',)}.get(role, ())
-    elif recipe.startswith('spoken-reading'):
-        skill_names = ('speech-production',)
-    for name in skill_names:
-        prompt_paths.extend((repo/'resources/skills'/name).rglob('*.md'))
+    prompt_paths=[repo/'src/manimind/prompt_system.py',repo/'src/manimind/contract_store.py']
+    from .contract_store import contract_path_for_role
+    contract = contract_path_for_role(role)
+    if contract:
+        prompt_paths.append(contract)
     version=digest({str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in prompt_paths if p.is_file()})
     identity = {'task_id': task_id, 'stage': stage, 'target': target, 'prompt_version':version,
                 'recipe': recipe, 'dependencies': digest(dependencies)}

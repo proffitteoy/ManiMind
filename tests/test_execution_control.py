@@ -580,10 +580,10 @@ def test_research_and_script_work_bind_every_moved_shared_owner(plan, monkeypatc
     assert not ledger.exists() and snapshot(plan).config == checkpoint
 
 
-@pytest.mark.parametrize('changed_skill,expected_change', [('storyboard',True),('delivery',False)])
-def test_request_identity_binds_only_its_selected_skill(plan,monkeypatch,changed_skill,expected_change):
+@pytest.mark.parametrize('changed_skill,expected_change', [('coordinator',True),('reviewer',False)])
+def test_request_identity_binds_only_its_selected_contract(plan,monkeypatch,changed_skill,expected_change):
     from manimind.execution_control import current_task
-    skill_path=Path(__file__).resolve().parents[1]/'resources/skills'/changed_skill/'SKILL.md'
+    skill_path=Path(__file__).resolve().parents[1]/'src/manimind/contracts'/(changed_skill+'_output.json')
     def identity():
         with request_task(plan,'skill-identity',task_id='plan.storyboard',stage='plan',
                 profile='script',dependencies='same-audio',recipe='audio-visual-plan'):

@@ -35,8 +35,7 @@ def _source_findings_cache(plan, chunks):
     from ..execution_control import digest
     root = Path(__file__).resolve().parents[3]
     paths = [root/'src/manimind/prompt_system.py',root/'src/manimind/context_assembly.py',
-             root/'resources/skills/paper-research/SKILL.md',
-             root/'resources/prompts/roles/explorer.md',*list((root/'resources/prompts/shared').glob('*.md'))]
+             root/'src/manimind/contract_store.py',root/'src/manimind/contracts/explorer_output.json']
     prompt_hashes = {str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     coverage = [{k:v for k,v in chunk.items() if k!='excerpt'} for chunk in chunks]
     identity = digest({'coverage':coverage,'source_bundle':plan.source_bundle.to_dict(),
@@ -184,7 +183,7 @@ def run_summarize_stage(
     lead_payload = {
         'production_brief': brief,
         'humanizer_sources': [{k:v for k,v in doc.items() if k!='text'} for doc in papers],
-        'humanizer_contract': (humanizer.RESOURCES/'references/mathematical-understanding.md').read_text(encoding='utf-8'),
+        'humanizer_contract': humanizer.understanding_contract(),
         "project_id": plan.project_id,
         "title": plan.title,
         "audience": plan.source_bundle.audience,

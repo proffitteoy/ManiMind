@@ -24,14 +24,9 @@ def enabled() -> bool:
 def _bindings(plan) -> dict:
     from .production_assets import visual_bindings
     from .production_quality import source_fingerprint
-    from .prompt_system import RECIPE_SKILLS, SKILL_DIR
     root = Path(__file__).resolve().parents[2]
     paths = [Path(__file__), root/'src/manimind/prompt_system.py', root/'src/manimind/contract_store.py',
-             root/'resources/prompts/roles/coordinator.md',
              output_path_for_key(plan, 'unused', plan.project_id+'.narration.script')]
-    paths += list((root/'resources/prompts').rglob('*.md'))
-    for name in RECIPE_SKILLS['visual-preparation']:
-        paths += [path for path in (SKILL_DIR/name).rglob('*') if path.is_file()]
     return {'project_id': plan.project_id, 'source_sha256': source_fingerprint(plan),
             'visual_bindings': visual_bindings(),
             'files': {str(path.resolve()): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}}

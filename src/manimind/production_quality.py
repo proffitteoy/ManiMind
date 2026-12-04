@@ -22,13 +22,11 @@ NARRATION_PROFILE = {
 def policy_files() -> list[Path]:
     root = Path(__file__).resolve().parents[2]
     files = [Path(__file__),Path(__file__).with_name('audio_quality.py'),Path(__file__).with_name('pocket_worker.py'),
-             Path(__file__).with_name('prompt_system.py'),Path(__file__).with_name('visual_quality.py'),
+             Path(__file__).with_name('prompt_system.py'),Path(__file__).with_name('contract_store.py'),Path(__file__).with_name('visual_quality.py'),
              Path(__file__).with_name('context_assembly.py'),
              Path(__file__).with_name('swiss_production.py'), Path(__file__).with_name('worker_adapters.py'),
              Path(__file__).with_name('humanizer.py'), Path(__file__).with_name('tts.py'),
              root/'scripts/html_to_video.js',root/'scripts/frame-ocr.ps1',root/'configs/visual-style.json']
-    files += list((root/'resources/prompts').rglob('*.md'))
-    files += list((root/'resources/skills').glob('*/SKILL.md'))
     files += list((root/'resources/skills/mathematician-humanizer').rglob('*.*'))
     files += [p for p in (root/'resources/skills/html-animation').rglob('*') if p.is_file()]
     return sorted(set(files))
@@ -36,10 +34,8 @@ def policy_files() -> list[Path]:
 
 def policy_fingerprint() -> str:
     root = Path(__file__).resolve().parents[2]
-    paths = [root/'resources/prompts/shared/anti-bad-script.md',Path(__file__).with_name('humanizer.py')]
+    paths = [Path(__file__).with_name('contract_store.py'),Path(__file__).with_name('humanizer.py')]
     paths += list((root/'resources/skills/mathematician-humanizer').rglob('*.*'))
-    paths += [root/'resources/skills'/name/'SKILL.md' for name in
-              ('paper-research', 'narrative-planning', 'production-review')]
     from dataclasses import asdict
     from .prompt_system import script_audit_recipe, humanizer_edit_recipe
     return fingerprint({'version':'text-policy-v5','audit':asdict(script_audit_recipe()),
