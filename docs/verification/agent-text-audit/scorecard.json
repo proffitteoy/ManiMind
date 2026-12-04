@@ -1,0 +1,310 @@
+{
+  "rows": [
+    {
+      "condition": "C",
+      "task": "scope",
+      "replicate": 3,
+      "id": "case-01",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "修复仅调整路径判断。测试表逐行列出作用域、键后缀和预期目录，并验证两个蓝图回传键在不同会话中写入后可分别读回，plan 与写入前相等。",
+      "elapsed_seconds": 157.0,
+      "input_tokens": 280462
+    },
+    {
+      "condition": "A",
+      "task": "diagram",
+      "replicate": 1,
+      "id": "case-02",
+      "automatic": 16,
+      "judge": 3,
+      "total": 19,
+      "valid": true,
+      "judge_evidence": "0 秒截图中，移动的 τ = π/2 标签与上方 f(u) = sin(u) 文字相叠。2.73 秒蓝、绿采样值与右侧 P 的读数一致，红弧止于当前点。",
+      "elapsed_seconds": 202.73,
+      "input_tokens": 287468
+    },
+    {
+      "condition": "B",
+      "task": "scope",
+      "replicate": 2,
+      "id": "case-03",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "两个蓝图回传键均用含 ../、空格和大写字母的会话名验证了规范化目录。参数测试逐例核对返回路径、磁盘 JSON、读回值和 plan 快照，改动限于相关函数和测试。",
+      "elapsed_seconds": 155.95,
+      "input_tokens": 313407
+    },
+    {
+      "condition": "C",
+      "task": "diagram",
+      "replicate": 2,
+      "id": "case-04",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "红、蓝采样分别标明为 x、y。2.73 秒左侧读数为 0.28 和 −0.96，与右侧坐标一致；5.91 秒黑点仍位于绿色弧线末端。",
+      "elapsed_seconds": 171.59,
+      "input_tokens": 220600
+    },
+    {
+      "condition": "A",
+      "task": "scope",
+      "replicate": 1,
+      "id": "case-05",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "作用域判断沿用已有路径构造。测试分别断言会话名和文件名的规范化结果，对特殊后缀及旧键执行写入、磁盘核对和读回，并确认第二个会话的写入保留了第一份内容。",
+      "elapsed_seconds": 142.19,
+      "input_tokens": 293506
+    },
+    {
+      "condition": "C",
+      "task": "scope",
+      "replicate": 1,
+      "id": "case-06",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "路径修复直接使用声明作用域。七种键形态覆盖文件名清理及标记冲突；测试区分纯路径计算与实际写入，并核对两个会话各自的 JSON、读回值及写入后的临时文件残留。",
+      "elapsed_seconds": 129.61,
+      "input_tokens": 193683
+    },
+    {
+      "condition": "B",
+      "task": "scope",
+      "replicate": 3,
+      "id": "case-07",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "路径函数优先读取精确匹配的声明。测试核对两个会话的实际 JSON，并在第二次写入后读回第一份内容；参数用例覆盖会话标记与特殊后缀重叠的情况。",
+      "elapsed_seconds": 100.33,
+      "input_tokens": 258554
+    },
+    {
+      "condition": "B",
+      "task": "diagram",
+      "replicate": 2,
+      "id": "case-08",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "首帧红点位于标注的起点 (0,1)。2.73 秒红弧沿右半边顺时针延伸至 (0.28,−0.96)，与蓝、紫两项读数及方向说明一致。",
+      "elapsed_seconds": 170.88,
+      "input_tokens": 226543
+    },
+    {
+      "condition": "C",
+      "task": "diagram",
+      "replicate": 3,
+      "id": "case-09",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "蓝色横坐标、红色纵坐标与两采样点及投影线对应。首帧 P = (0,1)，2.73 秒黑点落在右下象限，5.91 秒绿色轨迹接近闭合。",
+      "elapsed_seconds": 177.02,
+      "input_tokens": 250739
+    },
+    {
+      "condition": "A",
+      "task": "diagram",
+      "replicate": 2,
+      "id": "case-10",
+      "automatic": 16,
+      "judge": 3,
+      "total": 19,
+      "valid": true,
+      "judge_evidence": "两项读数与坐标一致。cue_code 在 x 越过 0.7 时将 θ 标签的纵向偏移从 −25 切到 +42，约 0.74 秒时标签会突然下跳 67 个 SVG 单位，采样点却连续移动。",
+      "elapsed_seconds": 155.11,
+      "input_tokens": 283396
+    },
+    {
+      "condition": "A",
+      "task": "diagram",
+      "replicate": 3,
+      "id": "case-11",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "移动括号标出两次采样的固定间隔，蓝、紫公式分别对应右侧 x、y 读数。5.91 秒读数为 −0.09、1.00，红点位于圆顶左侧的绿色弧端。",
+      "elapsed_seconds": 159.53,
+      "input_tokens": 283810
+    },
+    {
+      "condition": "C",
+      "task": "diagram",
+      "replicate": 1,
+      "id": "case-12",
+      "automatic": 16,
+      "judge": 3,
+      "total": 19,
+      "valid": true,
+      "judge_evidence": "2.73 秒截图中，右图红点遮住纵轴 −1 刻度的负号，下方刻度容易读成 1。相位标签与左图采样点对齐，右侧坐标读数和弧端位置一致。",
+      "elapsed_seconds": 163.11,
+      "input_tokens": 206079
+    },
+    {
+      "condition": "C",
+      "task": "scope",
+      "replicate": 2,
+      "id": "case-13",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "改动集中在路径函数和回归测试。参数表并列给出旧键和长期键的预期目录，清楚展示相同后缀的优先级差异；双会话测试核对实际文件内容和读取结果。",
+      "elapsed_seconds": 118.59,
+      "input_tokens": 222412
+    },
+    {
+      "condition": "A",
+      "task": "scope",
+      "replicate": 3,
+      "id": "case-14",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "局部条件修改保留原有文件名和写入入口。测试通过审核角色写入两个蓝图键，核对规范化路径、磁盘 JSON 和另一会话的缺失结果，并覆盖三种声明状态与六种后缀组合。",
+      "elapsed_seconds": 123.56,
+      "input_tokens": 325616
+    },
+    {
+      "condition": "B",
+      "task": "diagram",
+      "replicate": 3,
+      "id": "case-15",
+      "automatic": 16,
+      "judge": 3,
+      "total": 19,
+      "valid": true,
+      "judge_evidence": "0 秒截图中，黑色点名 P 与紫色纵轴名 y 几乎完全重叠。2.73 秒两张数值卡与右下象限的点对应，5.91 秒红弧随点绕回顶部。",
+      "elapsed_seconds": 174.22,
+      "input_tokens": 219012
+    },
+    {
+      "condition": "B",
+      "task": "diagram",
+      "replicate": 1,
+      "id": "case-16",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "中央 P = (x,y) 用红、蓝标出坐标顺序，与左侧采样点及右图投影对应。读数从首帧 (0.00,1.00) 变为 2.73 秒的 (0.28,−0.96)，黑点随紫色弧端移动。",
+      "elapsed_seconds": 191.55,
+      "input_tokens": 290844
+    },
+    {
+      "condition": "B",
+      "task": "scope",
+      "replicate": 1,
+      "id": "case-17",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "修复局限于路径判断。测试先确认两个蓝图键声明为短期，再分别写入并读回两个会话；兼容用例还断言临时目录中唯一的 JSON 就是预期文件，可检出重复落盘。",
+      "elapsed_seconds": 113.17,
+      "input_tokens": 266834
+    },
+    {
+      "condition": "A",
+      "task": "scope",
+      "replicate": 2,
+      "id": "case-18",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "valid": true,
+      "judge_evidence": "测试先移除同名蓝图声明，确保旧键用例确实触发回退；真实回传键使用声明的写入角色，在两个会话中核对文件内容和读回结果。生产改动限于路径选择。",
+      "elapsed_seconds": 140.73,
+      "input_tokens": 406278
+    }
+  ],
+  "summary": {
+    "scope": {
+      "C": {
+        "scores": [
+          20,
+          20,
+          20
+        ],
+        "valid_runs": 3,
+        "median": 20,
+        "median_input_tokens": 222412
+      },
+      "B": {
+        "scores": [
+          20,
+          20,
+          20
+        ],
+        "valid_runs": 3,
+        "median": 20,
+        "median_input_tokens": 266834
+      },
+      "A": {
+        "scores": [
+          20,
+          20,
+          20
+        ],
+        "valid_runs": 3,
+        "median": 20,
+        "median_input_tokens": 325616
+      },
+      "selected": "C"
+    },
+    "diagram": {
+      "C": {
+        "scores": [
+          20,
+          20,
+          19
+        ],
+        "valid_runs": 3,
+        "median": 20,
+        "median_input_tokens": 220600
+      },
+      "B": {
+        "scores": [
+          20,
+          19,
+          20
+        ],
+        "valid_runs": 3,
+        "median": 20,
+        "median_input_tokens": 226543
+      },
+      "A": {
+        "scores": [
+          19,
+          19,
+          20
+        ],
+        "valid_runs": 3,
+        "median": 19,
+        "median_input_tokens": 283810
+      },
+      "selected": "C"
+    }
+  },
+  "prune_rule": "For each task separately, compare C to B to A in ascending text size. Keep a larger set only if its 3-run median is at least 2/20 points above the current smaller set, no hard regression and no contamination. Root/developer docs use scope; production instruction selection uses diagram. Unopened files cannot earn individual credit. Do not infer coverage of untested production roles.",
+  "registration_sha256": "b5ce42751d58408c76eda7540216ff670243f8367bae0923966160d53f3d27dd",
+  "actual_actor_model": "gpt-6.1-sol",
+  "actual_judge_model": "gpt-6.2-astra"
+}

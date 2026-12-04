@@ -187,7 +187,7 @@ def test_source_scan_cache_resumes_without_buying_reads_and_invalidates_changed_
     assert _source_findings_cache(plan,chunks)[2] is None
 
 
-def test_source_scan_cache_invalidates_changed_research_skill(plan, monkeypatch):
+def test_source_scan_cache_invalidates_changed_research_contract(plan, monkeypatch):
     from manimind.stages import summarize
     from manimind.execution_control import digest
     from manimind.runtime_store import _write_json
@@ -200,7 +200,7 @@ def test_source_scan_cache_invalidates_changed_research_skill(plan, monkeypatch)
                       'findings':rows, 'findings_sha256':digest(rows)})
     assert summarize._source_findings_cache(plan, chunks)[2] == rows
     saved = path.read_bytes()
-    skill = Path(summarize.__file__).resolve().parents[3]/'resources/skills/paper-research/SKILL.md'
+    skill = Path(summarize.__file__).resolve().parents[3]/'src/manimind/contracts/explorer_output.json'
     read = Path.read_bytes
     monkeypatch.setattr(Path, 'read_bytes', lambda p: read(p)+(b'\nchanged research rule' if p==skill else b''))
     assert summarize._source_findings_cache(plan, chunks)[2] is None
@@ -227,16 +227,18 @@ def test_reported_legacy_json_failure_can_reuse_finished_scans_only_with_matchin
     _write_json(path,{'coverage':[{k:v for k,v in c.items() if k!='excerpt'} for c in chunks],'findings':rows})
     failure=Path(plan.runtime_layout.session_context_root)/'old'/'failures'/'json.json'
     record={'detail':'model_output_not_json_object','work':work_list(plan,'facts')}
+    contract = Path(__file__).resolve().parents[1]/'src/manimind/contracts/explorer_output.json'
+    record['work']['bindings'].pop(str(contract),None)
     _write_json(failure,record)
     _write_json(state_path(plan),{'error_ref':str(failure)})
     next(t for t in plan.execution_tasks if t.id=='explore.references').status=TaskStatus.COMPLETED
     assert _source_findings_cache(plan,chunks)[2] is None
     import hashlib
-    skill = Path(__file__).resolve().parents[1]/'resources/skills/paper-research/SKILL.md'
+    skill = contract
     record['work']['bindings'][str(skill)] = hashlib.sha256(skill.read_bytes()).hexdigest()
     _write_json(failure,record)
     assert _source_findings_cache(plan,chunks)[2]==rows
-    key=next(k for k in record['work']['bindings'] if k.endswith('explorer.md'))
+    key=next(k for k in record['work']['bindings'] if k.endswith('prompt_system.py'))
     record['work']['bindings'][key]='changed'
     _write_json(failure,record)
     assert _source_findings_cache(plan,chunks)[2] is None

@@ -24,7 +24,7 @@ def visual_bindings() -> dict:
     root=Path(__file__).resolve().parents[2]
     paths=[root/'configs/visual-style.json',*[p for p in SKILL.rglob('*') if p.is_file()]]
     paths += [root/'resources/skills/manim'/name for name in (
-        'SKILL.md', 'references/components.md', 'components.py', 'SOURCE.json')]
+        'components.py', 'SOURCE.json')]
     return {str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 

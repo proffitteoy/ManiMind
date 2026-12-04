@@ -1,0 +1,46 @@
+[
+  {
+    "path": "export-bridge.js",
+    "sha256": "460ca519c332952d738452a21d422c32f0ef4d2cf50a29f5ae7f4d18af10bf5b"
+  },
+  {
+    "path": "LICENSE",
+    "sha256": "d3bff2bc44d407d2168d3b59d5c3bc03caf159a1c2300ad7eadfe92110615287"
+  },
+  {
+    "path": "assets\\template.html",
+    "sha256": "b49a44c2477cf9dcab250ed755bff29d58d4e1a9291017ef50d0d81f284f2067"
+  },
+  {
+    "path": "fonts\\Baloo2.ttf",
+    "sha256": "d47a6852548059b1db49a1319d06d499d546c3fa2237cf9eee9c43c8abb025c2"
+  },
+  {
+    "path": "fonts\\fonts.css",
+    "sha256": "41c9c47cf8e681573717fbef3438eb070dd3420e3951459b4c1cca6c43c61f59"
+  },
+  {
+    "path": "fonts\\LongCang-Regular.ttf",
+    "sha256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc"
+  },
+  {
+    "path": "fonts\\OFL-Baloo2.txt",
+    "sha256": "7350acb49e7246c66cbbbb8ca2287f5a7c8bc912cbc26a820de1fab0baab59de"
+  },
+  {
+    "path": "fonts\\OFL-LongCang.txt",
+    "sha256": "98e35ae1e3a953dfdaa2c40fb1face14b37088ed074daeab03e80dcb5fefa2bd"
+  },
+  {
+    "path": "fonts\\OFL-ZCOOLKuaiLe.txt",
+    "sha256": "0df30c66002ff63ff435bd36139bf57642a027b966ae920d5a926d26ccb33a68"
+  },
+  {
+    "path": "fonts\\ZCOOLKuaiLe-Regular.ttf",
+    "sha256": "812a6fc1fe54b6d73a419245c32dfeba8aa33104d5be90d1cf6af082007cb71d"
+  },
+  {
+    "path": "references\\components.css",
+    "sha256": "c99ef87428749acb9e04258c1251588b2f98b58f024fa8729c425a48953d07f5"
+  }
+]

@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from .bootstrap import sanitize_identifier
 from .contract_store import coerce_formula_catalog, coerce_str_list
-from .models import PipelineStage, ProjectPlan
+from .models import ContextScope, PipelineStage, ProjectPlan
 from .ownership import ensure_role_can_write_key
 
 
@@ -57,7 +57,9 @@ def output_path_for_key(plan: ProjectPlan, session_id: str, key: str) -> Path:
     output_dir = Path(plan.runtime_layout.output_dir)
     project_dir = Path(plan.runtime_layout.project_context_dir)
 
-    if ".session." in key:
+    record = next((item for item in getattr(plan, 'contexts', ()) if item.key == key), None)
+    short_term = record.scope == ContextScope.SHORT_TERM if record else ".session." in key
+    if short_term:
         session_dir = Path(plan.runtime_layout.session_context_root) / sanitize_identifier(session_id)
         return session_dir / "artifacts" / f"{safe_key}.json"
     if key.endswith(".approved") or key.endswith(".asset.manifest"):

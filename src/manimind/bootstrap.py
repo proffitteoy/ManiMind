@@ -27,11 +27,11 @@ WORKSPACE_DIRECTORIES = [
 ]
 
 EXTERNAL_PATHS = {
-    "card_wall_skill": "resources/skills/html-animation/SKILL.md",
+    "card_wall_skill": "resources/skills/html-animation/assets/template.html",
     "card_wall_template": "resources/skills/html-animation/assets/template.html",
     "html_skill_root": "resources/skills/html-animation",
-    "manim_skill_file": "resources/skills/manim/SKILL.md",
-    "pdf_skill_root": "pdf",
+    "manim_skill_file": "resources/skills/manim/components.py",
+    "pdf_skill_root": "src/manimind/ingest.py",
     "docs_root": "docs",
 }
 

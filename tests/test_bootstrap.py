@@ -27,8 +27,9 @@ def test_check_external_paths_matches_real_repo_layout(tmp_path) -> None:
     (tmp_path / "resources" / "skills" / "html-animation").mkdir(parents=True)
     (tmp_path / "resources" / "skills" / "manim").mkdir(parents=True)
     (tmp_path / "docs").mkdir()
-    (tmp_path / "pdf").mkdir()
-    (tmp_path / "resources" / "skills" / "manim" / "SKILL.md").write_text("", encoding="utf-8")
+    (tmp_path / "src/manimind").mkdir(parents=True)
+    (tmp_path / "src/manimind/ingest.py").write_text('',encoding='utf-8')
+    (tmp_path / "resources" / "skills" / "manim" / "components.py").write_text("", encoding="utf-8")
 
     result = check_external_paths(tmp_path)
 

@@ -1,0 +1,524 @@
+[
+  {
+    "path": ".agents/skills/verify-request-admission/SKILL.md",
+    "bytes": 6955,
+    "sha256": "bc385bd0028153c65129d2f4534ca3489be76f62091af015cc7e9cc0e6e8639e",
+    "audience": "developer-instruction"
+  },
+  {
+    "path": ".github/pull_request_template.md",
+    "bytes": 462,
+    "sha256": "2baf7b48204018a92e934bac43c35785844f0e525a0037c71ebf625207cb889c",
+    "audience": "human-reference"
+  },
+  {
+    "path": "AGENTS.md",
+    "bytes": 2259,
+    "sha256": "1ffacdabdb7436a9062bd68aca40ec7005c3146aae05aa71dae1658b241aaccd",
+    "audience": "developer-instruction"
+  },
+  {
+    "path": "CONTRIBUTING.md",
+    "bytes": 7096,
+    "sha256": "76a73191e12ee3b883618d0faedf82ab090457a95e3c1949f011abd2bd2b5fc2",
+    "audience": "human-reference"
+  },
+  {
+    "path": "docs/architecture.canvas",
+    "bytes": 38146,
+    "sha256": "90f2ef396786badf52f7416ed4643f61e57596f99d248e31603ef32797354a66",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/ClaudeCode抽取清单.md",
+    "bytes": 4344,
+    "sha256": "f8388234d5d5efa1a5fa903bb14344c409a09ef7b80b7e78af8092843843fe1c",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/getting-started.md",
+    "bytes": 17777,
+    "sha256": "8c8d7260f34e09e51dfa5aefdadb1ac6829158518e4cec172fc2bab4696ee9dd",
+    "audience": "human-reference"
+  },
+  {
+    "path": "docs/Harness调研与改进建议-2026-11-28.md",
+    "bytes": 30501,
+    "sha256": "d8acc40cb23c43ce7c7d20f7d4bd94625a9563d3af4e97ae9ee78e91d66f82e4",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/html-worker验证记录.md",
+    "bytes": 8842,
+    "sha256": "ebfa17f96ab653f338725e2fecf307db861198122d10bd425e553daf59de1ebc",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/README.md",
+    "bytes": 4707,
+    "sha256": "4bc804533e284f20c1acfa8711ed6dda2f1e44716d024f5eb1f5282f2f81e626",
+    "audience": "human-reference"
+  },
+  {
+    "path": "docs/上下文与状态设计.md",
+    "bytes": 14435,
+    "sha256": "a1960fbead994b2d93912588a328bc7f5b85eb71f599b6a93ded19cfc66e3d02",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/中文数学口播迁移-2026-11-30.md",
+    "bytes": 7125,
+    "sha256": "0154a94d1b322121d3304ef0f2a68b0c77814d91de98e52803c87d9703b004f4",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/仓库整理与成片归档-2026-11-30.md",
+    "bytes": 8015,
+    "sha256": "2638e050fc816c25bb112a0aa833fe3f8ce4fdf355fdb0a6911566bc3b8e145f",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/代码审计.md",
+    "bytes": 5038,
+    "sha256": "59393202a6f8b04030a89ca161e5a7b2f6e40c4b25a32a8cc404a60cb6ceaba4",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/代码组织.md",
+    "bytes": 24583,
+    "sha256": "848bb0e2ef6316351bcea13631c34ec9980ca9da65e8a299dd15c3b431252677",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/初始化执行A-F-2026-05-10.md",
+    "bytes": 4072,
+    "sha256": "1134a7a6a9fc3d2e14ad1c2aa8c7ee84d6cb2c657c35f8435d6bc85bd44fa0a6",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/初始化计划.md",
+    "bytes": 11672,
+    "sha256": "9e2392e2bfb401f1bb41bc6e77e1ade7cd304b60ada0fc9427cd47f1c96fd49b",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/制作质量流程.md",
+    "bytes": 125659,
+    "sha256": "cb080bc8bfc2689870c42232fe5b808c8fd91a2b3f9be9c8b62786e24fd60465",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/前端控制台骨架方案.md",
+    "bytes": 5157,
+    "sha256": "599240a1d46cf56b03c329f111491289860aaa5181230f27020146d14dc7b294",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/前端骨架对齐审查.md",
+    "bytes": 6802,
+    "sha256": "9d4c15ebbaf9f81d36af7dd32db79bd5b306633726b10cebaeb5934dea92413d",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/前端骨架对齐闭环记录.md",
+    "bytes": 3133,
+    "sha256": "58cc26c8ca208a27495a6dbf9d812c8fb2de875f25d806072b87d58de7197d66",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/字幕与视频写作调研-2026-11-28.md",
+    "bytes": 8241,
+    "sha256": "2433d852fdcf27f7333cbbe3ce91a3a3b6694e045dccf9b07e62c5c03e8d6f5d",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/完整流程调试与增量修复-2026-11-30.md",
+    "bytes": 11090,
+    "sha256": "28781255d9b729014500627ab64f397267dcc5cc6e3d45b54fe130b54249d6f4",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/开放PR整合与深度治理-2026-12-02.md",
+    "bytes": 12755,
+    "sha256": "f12c04d7f243ef1a68bb10323d654fe75ee3b0db314f2d6fabff95c18d81fd4b",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/强前置条件约束.md",
+    "bytes": 3399,
+    "sha256": "523e00413d9069c474c64b258b35e7c4e5b005131dae9356c197330d7a4c5100",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/成片质量改进-2026-11-28.md",
+    "bytes": 7886,
+    "sha256": "66d26727abc6affa3d921ae55c90c1329785f1ebc86baaf797e72c0950cf8cf5",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/整仓代码治理-2026-11-30.md",
+    "bytes": 13831,
+    "sha256": "b12762bb4b35c675952adcf651b74479993bef42b31598591ad11f7933d8bb4a",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/深度代码治理-2026-11-30.md",
+    "bytes": 12657,
+    "sha256": "4dadb63302db61e82ca1faaf9faebbf76a41c97933983338080074ecbded357c",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/状态闭环与控制台路线.md",
+    "bytes": 12467,
+    "sha256": "fd2011020387059869c74b3d8ba0fc8b6e88e6cecb0e48e5f4cfae6d9a2ddc3a",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/真实多角色API与F5后处理改造-2026-05-11.md",
+    "bytes": 11784,
+    "sha256": "09c74aa4f3eb29059c8bcd8f2a429b173c3277328a631b27a2ca6e9a5537db31",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/第三方整合.md",
+    "bytes": 14845,
+    "sha256": "e55b1eef630423d135430730729672231d0b2f8c4b5b35c9f749c2c9e8d1531a",
+    "audience": "human-reference"
+  },
+  {
+    "path": "docs/第三阶段.md",
+    "bytes": 54869,
+    "sha256": "e23a3434b17d1a587687df09d8f1bd84098ba841c0065c26f7cc402652dcd6a7",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/第四阶段.md",
+    "bytes": 18888,
+    "sha256": "d357e7f25900fbf82ba9f1ab987e522c836e07f3832e00dd007da54e4951469b",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/系统重构实施记录-2026-11-28.md",
+    "bytes": 72599,
+    "sha256": "a931cab9235d6f41010dcc2d72a4c1e1c16396ff98abb2f636c5d98d026e0533",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/系统重构调研-2026-11-28.md",
+    "bytes": 34583,
+    "sha256": "535f719a74e181768336065acbd020589f80bb293c9448588a0cb164beee155e",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/角色职责与能力分发说明.md",
+    "bytes": 6185,
+    "sha256": "0ed10cdd284992072df7fc5075cd3f24a3fbcaea70eef8d125c9308a84f34761",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/运行性能优化-2026-11-29.md",
+    "bytes": 50014,
+    "sha256": "0ebfafe091d65d35be688cb094bee036dc302612126a9966e3e18e19d781d63d",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/通用项目架构模板.md",
+    "bytes": 89037,
+    "sha256": "6c677a9cbfc96ec760c1c6a80e61b5462ff66dbac7d2d5f122fdb4fab8f0c365",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "docs/阶段1计划.md",
+    "bytes": 17488,
+    "sha256": "e4f689ef06d7f8ae610b67534fee307eebc674abf35109cb963adb7719b82f76",
+    "audience": "architecture-spec-history"
+  },
+  {
+    "path": "frontend/manimind-console/README.md",
+    "bytes": 4781,
+    "sha256": "896e6f1d53073723a1c963a8829eea465c5e4fcbb5df02ee279e1fb04be0e6bd",
+    "audience": "human-reference"
+  },
+  {
+    "path": "inputs/notes/note.md",
+    "bytes": 16520,
+    "sha256": "ffa180866a18360fc350b9ed25781c8435868584261d11723578d7f52e7da121",
+    "audience": "user-input"
+  },
+  {
+    "path": "inputs/notes/pythagoras.md",
+    "bytes": 1662,
+    "sha256": "087294a2ce9ac857777be0152a85ca5d13be774def8c43d3266a7fa94f321a9e",
+    "audience": "user-input"
+  },
+  {
+    "path": "pdf/SKILL.md",
+    "bytes": 1975,
+    "sha256": "c0ea45880faa3d9e5973a279565fb658eb6aac97a1c4ebdaef9b0c20320705bf",
+    "audience": "developer-instruction"
+  },
+  {
+    "path": "README.md",
+    "bytes": 8253,
+    "sha256": "71e5496e432f857334ccf972ccd3c4f6abd33b9a96e0ffe3a5b8bab6fb9bbd29",
+    "audience": "human-reference"
+  },
+  {
+    "path": "README.zh-CN.md",
+    "bytes": 7319,
+    "sha256": "14abbe19a4b326ea4412d2054d3efb16471bd00b3be57ad3a01510d536c7a790",
+    "audience": "human-reference"
+  },
+  {
+    "path": "resources/prompts/roles/coordinator.md",
+    "bytes": 3399,
+    "sha256": "f8710955bf0cc3eb8ca98e2c5dd918413de05234adf881f547f5caea3160a7ad",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/prompts/roles/explorer.md",
+    "bytes": 2210,
+    "sha256": "e5e9939b4de92cdcc90165a6a653954c4fc02cb7ae0062ae4e397a4e05b32fde",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/prompts/roles/html_worker.md",
+    "bytes": 4849,
+    "sha256": "6fc5baf2915925bcb5799d4d3702607b679e3c3d2b728a9303b8cb39dbf074b2",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/prompts/roles/lead.md",
+    "bytes": 2190,
+    "sha256": "ff5ff18c7cae25aea1563f97dd0ecbdce39f7b69d80758e5b9a2eeb301cd4935",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/prompts/roles/manim_worker.md",
+    "bytes": 3513,
+    "sha256": "8b5deceea381c727861181e76e00837d109a760db5326b00ace41c06df53bb24",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/prompts/roles/planner.md",
+    "bytes": 1899,
+    "sha256": "584b9d3c4b3951659f18114c362c64eacef59b1170d78c8a46d1de53e545e78d",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/prompts/roles/reviewer.md",
+    "bytes": 1765,
+    "sha256": "95718fedbda88df8b5c3f20ca33bdd65fba6cb880f1ab4fde033c83c444a7609",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/prompts/roles/svg_worker.md",
+    "bytes": 1863,
+    "sha256": "127db3415fc107f87bc9328fb1ff81dc4ce0f6bfe1a82dae77d08e2d3058a9b5",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/prompts/shared/anti-bad-script.md",
+    "bytes": 3244,
+    "sha256": "adcc4c79c1cd19fae2ad820029cd32c3f6f2a4e1936b07eabb02a8f969f10def",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/prompts/shared/manimind-core.md",
+    "bytes": 1794,
+    "sha256": "196f943f4181707a443a29ae87fbbad10896b51cbc4b535d59afd8b2bfb536f2",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/prompts/shared/narration-prosody.md",
+    "bytes": 2625,
+    "sha256": "243e6fe0edb59154ca90fe732e4d1fec301e9d9e22f42a532bfdbf726b82bafa",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/prompts/shared/spoken-reading-audit.md",
+    "bytes": 6626,
+    "sha256": "8d62ee61998ea0463870eb190142cc74f175c64a3908654cceb008fe5340334b",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/prompts/shared/spoken-reading.md",
+    "bytes": 9321,
+    "sha256": "0c5c47d82ce8a42800e7191096fe435c2114f0a6e73d2da2d636f0b6b7be2411",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/README.md",
+    "bytes": 8483,
+    "sha256": "d23536b1a142d5c2ee9f930ba66c1f93ed8a0a6102a54cda290821ac446b970c",
+    "audience": "human-reference"
+  },
+  {
+    "path": "resources/skills/delivery/SKILL.md",
+    "bytes": 3564,
+    "sha256": "b98190a2084783435ef57ca0a85aba21e4b6ad6b81d2032590978a55cb44f58c",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/html-animation/ADAPTATION.md",
+    "bytes": 4522,
+    "sha256": "39d580ba1817656eabf7d816f886d24df721f23ee2965aaa789ed28b4d06b3f2",
+    "audience": "human-reference"
+  },
+  {
+    "path": "resources/skills/html-animation/fonts/OFL-Baloo2.txt",
+    "bytes": 4477,
+    "sha256": "7350acb49e7246c66cbbbb8ca2287f5a7c8bc912cbc26a820de1fab0baab59de",
+    "audience": "legal"
+  },
+  {
+    "path": "resources/skills/html-animation/fonts/OFL-LongCang.txt",
+    "bytes": 4483,
+    "sha256": "98e35ae1e3a953dfdaa2c40fb1face14b37088ed074daeab03e80dcb5fefa2bd",
+    "audience": "legal"
+  },
+  {
+    "path": "resources/skills/html-animation/fonts/OFL-ZCOOLKuaiLe.txt",
+    "bytes": 4491,
+    "sha256": "0df30c66002ff63ff435bd36139bf57642a027b966ae920d5a926d26ccb33a68",
+    "audience": "legal"
+  },
+  {
+    "path": "resources/skills/html-animation/SKILL.md",
+    "bytes": 14848,
+    "sha256": "64e62b70e062367d56d1fd4892a815d1f2aa8811d2962964a79a64861809bb73",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/html-animation/UPSTREAM-SKILL.md",
+    "bytes": 5305,
+    "sha256": "b97bdc8eb77fcc5565feb41db61d928de0f4903bded58b70f6d7f8eb3c72e1f8",
+    "audience": "human-reference"
+  },
+  {
+    "path": "resources/skills/manim/licenses/manim-dsa.txt",
+    "bytes": 5223,
+    "sha256": "85e8164f3d57172f6d1ce7838931a1922e14ad2769ce9c44b2a2af4bf2013cef",
+    "audience": "legal"
+  },
+  {
+    "path": "resources/skills/manim/licenses/MF-Tools.txt",
+    "bytes": 1068,
+    "sha256": "8653fc0f04e2bdb0f142a4361555635abbbb7ed2f425e8624046a9fbb517164e",
+    "audience": "legal"
+  },
+  {
+    "path": "resources/skills/manim/README.md",
+    "bytes": 1250,
+    "sha256": "7582811135c1b75f727960e50ef3dba9c87dc33cbaec5741da7eb3d7a45c3558",
+    "audience": "human-reference"
+  },
+  {
+    "path": "resources/skills/manim/references/components.md",
+    "bytes": 9895,
+    "sha256": "3c9c0ae95a8a0da8f49df4a5381f9233d7e38ca1a1ae46829f61f773496071f7",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/manim/SKILL.md",
+    "bytes": 6961,
+    "sha256": "b10eef3e6a682a54bd73143df78c284fcf9907280c142cd690ad14489620bf27",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/mathematician-humanizer/references/mathematical-understanding.md",
+    "bytes": 9096,
+    "sha256": "118f9e2e74b81e54479a5acfe16893c69e2e5efc761e20e4b056f47790148c7e",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/mathematician-humanizer/references/mathematician-style.md",
+    "bytes": 4170,
+    "sha256": "e25def69799326119a05e8923f35b60b51d12c45922e349211f4bf161bda6a5c",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/mathematician-humanizer/references/statistical-style.md",
+    "bytes": 3838,
+    "sha256": "6649403c1ebafe2722581bfbb35a0229e9e35ea2e2fd78d08c1b5251b24f8699",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/mathematician-humanizer/references/upstream-LICENSE.txt",
+    "bytes": 1066,
+    "sha256": "4ac4810254ab36d45419141aeb8e69bf50652cfafe5b2dab947d06d44e5cbf96",
+    "audience": "legal"
+  },
+  {
+    "path": "resources/skills/mathematician-humanizer/references/video-explanation-research.md",
+    "bytes": 6824,
+    "sha256": "6142af7dc8d1ebe7b8c42376f682d591aada5b5b7ae0bed5ad720c6a2cd099d7",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/mathematician-humanizer/references/video-narration.md",
+    "bytes": 3811,
+    "sha256": "d74667c3d06947cddc035a04aa62c058bbed01c5f19767f48b381ec8fddda1d8",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/mathematician-humanizer/SKILL.md",
+    "bytes": 24810,
+    "sha256": "506dfe59bc5ab98c2e3e8c3cbd123232bb79368f6aadd5110809cd5283a9f9a1",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/narrative-planning/SKILL.md",
+    "bytes": 4135,
+    "sha256": "12e4255197c8e6e358a31c9fb454a26475ec750e1bbde4e85e4518e1a80d8f86",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/paper-research/SKILL.md",
+    "bytes": 2943,
+    "sha256": "2491abce2179dd5c94503e712256855e2347bae2185e5dfc3347269e1eeec12b",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/production-review/SKILL.md",
+    "bytes": 3147,
+    "sha256": "87e66d65db0dce6edbb60ada5c62faef1fb3b65a2ecf5fc8d8aaeeee349b6443",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/speech-production/references/mathematical-readings.md",
+    "bytes": 6965,
+    "sha256": "473740084093119363c23b95eb6c543f7b6edcb99661c3807e51fc182c5644be",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/speech-production/SKILL.md",
+    "bytes": 4485,
+    "sha256": "8ca5c63db5df1f0b12bdb3a4886866f95341128936e922a498725f51a9430c6c",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/storyboard/SKILL.md",
+    "bytes": 10117,
+    "sha256": "001f3d82a409f7fe6a76c9c1c110a089e2ad590c04757699bcd9d7077f58831e",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/svg-animation/SKILL.md",
+    "bytes": 1883,
+    "sha256": "e0691624ee2c1ba3323b18d298233d441db84098e2010a5b50e1cc44da4cd840",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "resources/skills/visual-layout/SKILL.md",
+    "bytes": 3491,
+    "sha256": "2236004740a9e655844977b8a9adc3c418d566bacc867801e661b05e5989abb7",
+    "audience": "runtime-instruction"
+  },
+  {
+    "path": "THIRD_PARTY_NOTICES.md",
+    "bytes": 5316,
+    "sha256": "42259bbd88d83e6b7ab614f11948f0b9aeeff31e901ed1875ab910e057ff33b0",
+    "audience": "legal"
+  }
+]

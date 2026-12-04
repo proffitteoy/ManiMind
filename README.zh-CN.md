@@ -94,10 +94,9 @@ Windows 本地 VibeVoice 制作也可用 `./start.ps1`，必须显式传入 `-Ma
 | 入口 | 内容 |
 | --- | --- |
 | [配置与制作指南](docs/getting-started.md) | 模型、配音、渲染环境、制作命令与常见问题 |
-| [文档索引](docs/README.md) | 当前规范和单独列出的历史记录；详细文档主要为中文 |
-| [制作质量流程](docs/制作质量流程.md) | 人工停点、导入讲稿、音轨复用和逐镜返修 |
-| [项目架构](docs/通用项目架构模板.md)与[白板](docs/architecture.canvas) | 工作流、状态归属、版本和恢复 |
-| [资源说明](resources/README.md) | skill、模板及其实际调用入口 |
+| [文档索引](docs/README.md) | 使用指南、可执行契约和消融证据 |
+| [资源说明](resources/README.md) | 模板、可执行组件及其实际调用入口 |
+| [指令审计](docs/verification/agent-text-audit/report.md) | 预注册消融、删减依据与可执行约束 |
 | [贡献指南](CONTRIBUTING.md) | 开发环境、离线测试、PR 和成果展示维护 |
 
 ## 求助与参与

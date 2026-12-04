@@ -20,7 +20,8 @@ from manimind.models import InputDocRole, InputDocument, SourceBundle
 
 class TestCapabilityRegistry:
     def test_resolve_capabilities_returns_all_definitions(self, tmp_path):
-        (tmp_path / "pdf").mkdir()
+        (tmp_path / "src/manimind").mkdir(parents=True)
+        (tmp_path / "src/manimind/ingest.py").write_text("",encoding="utf-8")
         (tmp_path / "resources" / "skills" / "html-animation").mkdir(parents=True)
         # 旧检出目录仍在磁盘时，也不能重新注册已退役能力。
         (tmp_path / "resources" / "references" / "hyperframes").mkdir(parents=True)
@@ -35,7 +36,8 @@ class TestCapabilityRegistry:
         assert "manim_skill" in names
 
     def test_resolve_capabilities_marks_availability(self, tmp_path):
-        (tmp_path / "pdf").mkdir()
+        (tmp_path / "src/manimind").mkdir(parents=True)
+        (tmp_path / "src/manimind/ingest.py").write_text("",encoding="utf-8")
         caps = resolve_capabilities(tmp_path)
         pdf_cap = next(c for c in caps if c.name == "pdf_ingest_skill")
         html_cap = next(c for c in caps if c.name == "html_animation_skill")
@@ -43,7 +45,8 @@ class TestCapabilityRegistry:
         assert html_cap.available is False
 
     def test_capabilities_for_role_filters_correctly(self, tmp_path):
-        (tmp_path / "pdf").mkdir()
+        (tmp_path / "src/manimind").mkdir(parents=True)
+        (tmp_path / "src/manimind/ingest.py").write_text("",encoding="utf-8")
         (tmp_path / "resources" / "skills" / "html-animation").mkdir(parents=True)
         (tmp_path / "resources" / "skills" / "manim").mkdir(parents=True)
 
@@ -53,7 +56,8 @@ class TestCapabilityRegistry:
         assert "pdf_ingest_skill" not in cap_names
 
     def test_capabilities_for_role_lead_ingest(self, tmp_path):
-        (tmp_path / "pdf").mkdir()
+        (tmp_path / "src/manimind").mkdir(parents=True)
+        (tmp_path / "src/manimind/ingest.py").write_text("",encoding="utf-8")
         caps = capabilities_for_role("lead", "ingest", tmp_path)
         assert len(caps) == 1
         assert caps[0].name == "pdf_ingest_skill"

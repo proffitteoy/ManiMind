@@ -161,6 +161,19 @@ class ContextRecord:
     source_ids: list[str] = field(default_factory=list)
     sticky: bool = False
 
+    def __post_init__(self) -> None:
+        self.scope = ContextScope(self.scope)
+        for name in ('key', 'summary', 'writer_role', 'invalidation_rule'):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f'context_metadata_required:{name}')
+        if (not isinstance(self.consumer_roles, list) or not self.consumer_roles
+                or any(not isinstance(role, str) or not role.strip() for role in self.consumer_roles)):
+            raise ValueError('context_metadata_required:consumer_roles')
+        expected = 'project' if self.scope == ContextScope.LONG_TERM else 'session'
+        if self.lifecycle != expected:
+            raise ValueError(f'context_scope_lifecycle_mismatch:{self.key}:{expected}')
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 

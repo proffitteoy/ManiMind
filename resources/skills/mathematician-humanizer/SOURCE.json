@@ -29,17 +29,25 @@
     "style_compiler/linguistic/unicode_scripts.py": "2da9eb8e6162e67c3b4b468c538e0a75251feb6f2bc6f9c9d446969e80c309a4"
   },
   "resource_files": {
+    "references/upstream-LICENSE.txt": "4ac4810254ab36d45419141aeb8e69bf50652cfafe5b2dab947d06d44e5cbf96"
+  },
+  "selection_reason": "Complete local Python package is a pinned dependency. Retain its executable contracts, integrity hashes and MIT reference notice; standing Markdown instructions are retired. Website and deployment code are not used.",
+  "adaptation": "2026-12-04: retire standing mathematical-understanding, style and video-narration Markdown after the instruction audit. The pinned runtime, mathematical evidence/protection contracts and original MIT reference notice remain. Runtime request assembly uses humanizer.understanding_contract(); this removal is not evidence of unchanged prose, pronunciation or production rendering quality.",
+  "upstream_resource_files": {
+    "SKILL.md": "c6c9b60299f7671b8551e063961966ffe270bb3e1511ba1e37c17e12d81bff4c"
+  },
+  "retired_instruction_files": {
     "SKILL.md": "506dfe59bc5ab98c2e3e8c3cbd123232bb79368f6aadd5110809cd5283a9f9a1",
     "references/mathematical-understanding.md": "118f9e2e74b81e54479a5acfe16893c69e2e5efc761e20e4b056f47790148c7e",
     "references/mathematician-style.md": "e25def69799326119a05e8923f35b60b51d12c45922e349211f4bf161bda6a5c",
     "references/statistical-style.md": "6649403c1ebafe2722581bfbb35a0229e9e35ea2e2fd78d08c1b5251b24f8699",
-    "references/upstream-LICENSE.txt": "4ac4810254ab36d45419141aeb8e69bf50652cfafe5b2dab947d06d44e5cbf96",
     "references/video-narration.md": "d74667c3d06947cddc035a04aa62c058bbed01c5f19767f48b381ec8fddda1d8",
     "references/video-explanation-research.md": "6142af7dc8d1ebe7b8c42376f682d591aada5b5b7ae0bed5ad720c6a2cd099d7"
   },
-  "selection_reason": "Complete local Python package is a pinned dependency. Bundle the complete skill and references; website and deployment code are not used.",
-  "adaptation": "保留固定版本的数学理解与内容保护要求；SKILL.md增加ManiMind适用范围，references/video-narration.md为本项目原创口播说明，由写稿与编辑配方实际注入。文章公式块预算不限制视频讲稿，屏幕阅读预算在视觉阶段单独核验。upstream_resource_files记录改编前的资源哈希，resource_files绑定当前项目文件。 2026-11-28: 视频适配明确受众与科普内容取舍，内部完整依赖核验不要求逐条口播；重复范围说明留在审核证据，保留实际条件。 后续调研以3b1b官方时间稿、实际课程文本和编辑/教育研究替换项目自编效果示例；五条正文配方读取video-explanation-research.md全文，固定运行库不变。",
-  "upstream_resource_files": {
-    "SKILL.md": "c6c9b60299f7671b8551e063961966ffe270bb3e1511ba1e37c17e12d81bff4c"
+  "instruction_policy": {
+    "date": "2026-12-04",
+    "source": "src/manimind/humanizer.py:understanding_contract",
+    "decision": "Retire Markdown instructions; keep pinned executable runtime and license integrity.",
+    "ablation": "docs/verification/agent-text-audit/report.md"
   }
 }

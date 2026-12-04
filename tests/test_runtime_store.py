@@ -132,6 +132,70 @@ def _demo_plan(root: Path):
     return plan
 
 
+@pytest.mark.parametrize('field,value', [
+    ('key', ''), ('summary', ' '), ('writer_role', ''), ('invalidation_rule', None),
+    ('consumer_roles', []), ('consumer_roles', 'lead'), ('consumer_roles', ['']),
+    ('scope', 'unknown'), ('lifecycle', 'session'),
+])
+def test_context_contract_rejects_missing_governance_and_mixed_lifetimes(field, value):
+    from manimind.models import ContextRecord, ContextScope
+    fields = dict(key='demo.fact', scope=ContextScope.LONG_TERM, summary='事实',
+        writer_role='lead', consumer_roles=['coordinator'], lifecycle='project',
+        invalidation_rule='source_changed')
+    fields[field] = value
+    with pytest.raises(ValueError):
+        ContextRecord(**fields)
+
+
+def test_context_contract_accepts_json_scope_and_round_trips_both_lifetimes():
+    from manimind.models import ContextRecord, ContextScope
+    from manimind.workflow import build_context_blueprint
+    for record in build_context_blueprint('demo'):
+        payload = json.loads(json.dumps(record.to_dict()))
+        restored = ContextRecord(**payload)
+        assert restored.to_dict() == record.to_dict()
+        assert isinstance(restored.scope, ContextScope)
+
+
+@pytest.mark.parametrize('key,scope,folder', [
+    ('demo.review.return.memo', 'short_term', 'session'),
+    ('demo.review.return.prompt_patch', 'short_term', 'session'),
+    ('demo.temporary.asset.manifest', 'short_term', 'session'),
+    ('demo.temporary.approved', 'short_term', 'session'),
+    ('demo.session.confirmed', 'long_term', 'project'),
+    ('demo.asset.manifest', 'long_term', 'output'),
+    ('demo.final.approved', 'long_term', 'output'),
+    ('demo.research.summary', 'long_term', 'project'),
+    ('legacy.session.trace', None, 'session'),
+    ('legacy.final.approved', None, 'output'),
+    ('legacy.fact', None, 'project'),
+])
+def test_declared_context_scope_owns_storage_before_key_spelling(tmp_path, key, scope, folder):
+    from copy import deepcopy
+    from manimind.artifact_store import output_path_for_key, write_output_key, read_output_payload
+    from manimind.models import ContextRecord, ContextScope
+    plan = _demo_plan(tmp_path)
+    if scope and not any(record.key == key for record in plan.contexts):
+        plan.contexts.append(ContextRecord(key=key, scope=scope, summary='已声明的上下文',
+            writer_role='lead', consumer_roles=['lead'],
+            lifecycle='session' if scope=='short_term' else 'project', invalidation_rule='source_changed'))
+    before = deepcopy(plan.to_dict())
+    parents = {'session': Path(plan.runtime_layout.session_context_root)/'first-session'/'artifacts',
+               'project': Path(plan.runtime_layout.project_context_dir)/'artifacts',
+               'output': Path(plan.runtime_layout.output_dir)/'artifacts'}
+    path = output_path_for_key(plan, 'First Session', key)
+    assert path.parent == parents[folder]
+    assert not path.exists()
+    write_output_key(plan, 'First Session', key, {'text': '第一轮'})
+    if folder == 'session':
+        other = write_output_key(plan, 'second', key, {'text': '第二轮'})
+        assert other != path
+        assert read_output_payload(plan, 'First Session', key) == {'text': '第一轮'}
+        assert read_output_payload(plan, 'second', key) == {'text': '第二轮'}
+    assert plan.to_dict() == before
+    assert not list(path.parent.glob('*.tmp'))
+
+
 def test_persist_plan_snapshot_writes_core_files(tmp_path) -> None:
     plan = _demo_plan(tmp_path)
     paths = persist_plan_snapshot(

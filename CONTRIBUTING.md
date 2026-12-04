@@ -60,26 +60,11 @@ check. Skip the local frontend build when no frontend code changed. Root
 required for the offline Python suite. Live rendering, TTS and model evaluations
 must be reported separately from fixture-based checks.
 
-Run `scripts/verify-request-admission.py` only when unknown-result guards,
-response caching, billing reconciliation or send persistence semantics change,
-following the repository's request-admission skill. Changes limited to process /
-path handling or documentation do not need Lean or mutation verification. Live
-models, TTS, ASR and rendering are checked only when the task requires them.
+The offline suite runs the request ledger SQLite behavior checks. The complete Lean, axiom and mutation verification remains available through scripts/verify-request-admission.py and requires the explicit toolchain declared by that script.
 
 ## Make a focused change
 
-Read [AGENTS.md](AGENTS.md), the [project constraints](docs/强前置条件约束.md)
-and relevant code before editing. Keep orchestration in `src/manimind/` and
-reuse existing renderers and adapters. Preserve the separation between project
-state and session evidence. Preserve independent text/mathematical review and
-the required human stops for route, script, full listening and final viewing.
-Media checks cover technical integrity; visual changes follow user feedback.
-
-Update the appropriate docs and examples when behavior changes. Keep the English
-and Chinese READMEs consistent. Changes to module boundaries, state ownership or
-external capability integration must also update the
-[architecture document](docs/通用项目架构模板.md) and
-[canvas](docs/architecture.canvas).
+Use the executable contracts in src/manimind/contract_store.py and the state machine in src/manimind/production_graph.py. The root instructions contain the remaining project preferences. CI checks context metadata, module boundaries, local links and layout diagnostics.
 
 Do not commit API keys, private papers, voice recordings, runtime databases,
 logs or full generated productions. The curated README excerpt documented below

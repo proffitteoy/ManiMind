@@ -14,6 +14,7 @@ from ..bootstrap import sanitize_identifier
 from ..execution_control import progress_event
 from ..llm_client import LLMRuntimeConfig, generate_json_for_role, load_llm_runtime_config
 from ..models import ProjectPlan
+from ..contract_store import audio_output_contract, _validate_schema
 from ..runtime_store import log_progress
 
 
@@ -48,6 +49,9 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
     def validate_reading(value):
         if not isinstance(value,dict) or value.get('source_sha256')!=source_sha:
             raise ValueError('spoken_reading_source_mismatch')
+        error = _validate_schema(value,audio_output_contract('spoken-reading'),'spoken-reading')
+        if error:
+            raise ValueError('spoken_reading_invalid_source_span:'+error)
         replacements=value.get('replacements')
         if not isinstance(replacements,list):
             raise ValueError('spoken_reading_replacements_required')
@@ -101,11 +105,12 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
                     or '\u0370'<=c<='\u03ff' or '\U0001d400'<=c<='\U0001d7ff'
                     or unicodedata.category(c)=='Sm'})},ensure_ascii=False))
         return value
-    schema={'type':'object','required':['source_sha256','replacements','full_spoken_text'],
-        'properties':{'source_sha256':{'type':'string'},'replacements':{'type':'array'},'full_spoken_text':{'type':'string'}}}
+    schema=audio_output_contract('spoken-reading')
     audit=cached['audit'] if candidate is not None else None
     def validate_audit(value):
         if not isinstance(value,dict):raise ValueError('spoken_reading_audit_invalid')
+        if _validate_schema(value,audio_output_contract('spoken-reading-audit'),'spoken-reading-audit'):
+            raise ValueError('spoken_reading_audit_invalid')
         checks=value.get('checks',[])
         if (value.get('candidate_sha256')!=digest(candidate) or value.get('status') not in {'pass','block'}
                 or not isinstance(checks,list) or any(not isinstance(c,dict) for c in checks)
@@ -231,12 +236,16 @@ def prepare_narration_prosody(plan, session_id, outline, cfg=None):
     def validate_candidate(value):
         if not isinstance(value, dict) or value.get('source_sha256') != source_sha:
             raise ValueError('prosody_source_mismatch')
+        error = _validate_schema(value,audio_output_contract('prosody'),'prosody')
+        if error:
+            raise ValueError('prosody_exact_text_coverage_required:'+error)
         build_prosody_text(source, value.get('groups'), protected)
         return value
     candidate, audit = None, None
     def validate_audit(value):
         checks = value.get('checks', []) if isinstance(value, dict) else []
-        if (not isinstance(value, dict) or value.get('candidate_sha256') != digest(candidate)
+        if (_validate_schema(value,audio_output_contract('prosody-audit'),'prosody-audit')
+                or not isinstance(value, dict) or value.get('candidate_sha256') != digest(candidate)
                 or value.get('status') not in {'pass', 'block'} or not isinstance(checks, list) or len(checks) != 4
                 or any(not isinstance(row, dict) or row.get('status') not in {'pass', 'block'}
                        or not isinstance(row.get('evidence'), str) or not row['evidence'].strip() for row in checks)
@@ -256,8 +265,7 @@ def prepare_narration_prosody(plan, session_id, outline, cfg=None):
             return cached
     cfg = cfg or load_llm_runtime_config()
     progress_event('task', 'audio.prosody', '配音断句与停顿', state='started')
-    schema = {'type': 'object', 'required': ['source_sha256', 'groups'],
-              'properties': {'source_sha256': {'type': 'string'}, 'groups': {'type': 'array'}}}
+    schema = audio_output_contract('prosody')
     for _ in range(repair_limit(plan) + (1 if candidate is None else 0)):
         current = {**payload}
         if candidate is not None:

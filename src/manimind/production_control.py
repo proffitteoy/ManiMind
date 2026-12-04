@@ -133,8 +133,9 @@ def project_lock(plan):
 
 def _work_bindings(plan,action: str) -> dict:
     root=Path(__file__).resolve().parents[2]
-    paths=[root/'src/manimind/prompt_system.py',root/'src/manimind/context_assembly.py']
-    paths+=list((root/'resources/prompts').rglob('*.md'))
+    paths=[root/'src/manimind/prompt_system.py',root/'src/manimind/context_assembly.py',
+           root/'src/manimind/contract_store.py']
+    paths+=list((root/'src/manimind/contracts').glob('*.json'))
     if action in {'facts','narrative','script'}:
         paths.append(root/'src/manimind/ingest.py')
         paths += [root/'src/manimind/contract_store.py',root/'src/manimind/artifact_store.py']
@@ -183,8 +184,6 @@ def _work_bindings(plan,action: str) -> dict:
         paths.append(root/'src/manimind/caption_track.py')
     if action in {'batch','samples','repair','final'}:
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.storyboard.master'))
-    if action in {'storyboard','batch','samples','repair'}:
-        paths.append(root/'resources/skills/visual-layout/SKILL.md')
     if action in {'final','delivery'}:
         paths += [root/'src/manimind/post_produce.py',
                   output_path_for_key(plan,'unused',f'{plan.project_id}.visual.transitions')]
@@ -221,10 +220,6 @@ def _work_bindings(plan,action: str) -> dict:
         from .visual_preparation import enabled
         if action == 'audio' and enabled():
             bindings.update(_visual_bindings())
-            from .prompt_system import RECIPE_SKILLS, SKILL_DIR
-            bindings.update({str(path): hashlib.sha256(path.read_bytes()).hexdigest()
-                for name in RECIPE_SKILLS['visual-preparation']
-                for path in (SKILL_DIR/name).rglob('*') if path.is_file()})
         preparation = root/'src/manimind/visual_preparation.py'
         bindings[str(preparation)] = hashlib.sha256(preparation.read_bytes()).hexdigest()
         if action != 'audio':

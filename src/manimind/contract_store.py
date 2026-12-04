@@ -36,6 +36,31 @@ _TYPE_CHECKERS: dict[str, Any] = {
 }
 
 
+def audio_output_contract(operation: str) -> dict[str, Any]:
+    """Machine contracts shared by prompt assembly and the actual audio validators."""
+    text = {'type':'string', 'minLength':1}
+    if operation == 'spoken-reading':
+        item = {'type':'object','required':['start_char','end_char','written','spoken','kind'],
+            'properties':{**{name:{'type':'integer'} for name in ('start_char','end_char')},
+                'written':text,'spoken':text,'kind':{'type':'string','enum':['mathematics','english','number']}}}
+        return {'type':'object','required':['source_sha256','replacements','full_spoken_text'],
+            'properties':{'source_sha256':text,'replacements':{'type':'array','items':item},'full_spoken_text':{'type':'string'}}}
+    if operation == 'prosody':
+        return {'type':'object','required':['source_sha256','groups'],'properties':{
+            'source_sha256':text,'groups':{'type':'array','minItems':1,'items':{
+                'type':'object','required':['text','pause_after'],'properties':{'text':{'type':'string'},
+                    'pause_after':{'type':'string','enum':['none','short','sentence','paragraph']}}}}}}
+    checks = {'spoken-reading-audit':['mathematics','english','coverage','repetition'],
+              'prosody-audit':['coverage','semantic_boundaries','protected_readings','pacing']}
+    if operation not in checks:
+        raise ValueError('unknown_audio_operation:'+operation)
+    status = {'type':'string','enum':['pass','block']}
+    return {'type':'object','required':['candidate_sha256','status','checks'],'properties':{
+        'candidate_sha256':text,'status':status,'checks':{'type':'array','minItems':4,'maxItems':4,
+            'items':{'type':'object','required':['name','status','evidence'],'properties':{
+                'name':{'type':'string','enum':checks[operation]},'status':status,'evidence':text}}}}}
+
+
 def contract_path_for_role(role_id: str) -> Path | None:
     filename = _ROLE_TO_CONTRACT.get(role_id)
     if not filename:
@@ -400,9 +425,7 @@ def default_storyboard_outline(plan: ProjectPlan) -> list[dict[str, Any]]:
 
 
 
-def validate_math_spec(shot: dict) -> None:
-    """Validate a construction plan, not the truth of its mathematics; never eval model expressions."""
-    spec = shot.get('worker_instructions', {}).get('math_spec')
+def math_spec_contract() -> dict:
     strings = {'type':'string','minLength':1}
     object_fields = ('id','definition','source','domain','units')
     parameter_fields = ('name','value','domain','units')
@@ -424,6 +447,13 @@ def validate_math_spec(shot: dict) -> None:
         'approximation':{'type':'object','required':['method','error_bound','justification'],'properties':{
             'method':{'type':'string','enum':['exact','numerical']},'error_bound':{'type':'number'},
             'justification':strings}}}}
+    return schema
+
+
+def validate_math_spec(shot: dict) -> None:
+    """Validate a construction plan, not the truth of its mathematics; never eval model expressions."""
+    spec = shot.get('worker_instructions', {}).get('math_spec')
+    schema = math_spec_contract()
     error = _validate_schema(spec, schema, 'math_spec')
     if not error:
         ids=[row['id'] for row in spec['objects']]
