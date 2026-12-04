@@ -73,10 +73,11 @@ def skill_context(chart_type: str | None = None) -> dict:
     source = json.loads((SKILL/'SOURCE.json').read_text(encoding='utf-8'))
     if sha(SKILL/'assets/template.html') != source['template_sha256']:
         raise ValueError('swiss_upstream_template_not_pristine')
+    source = {name:source[name] for name in (
+        'repository', 'commit', 'upstream_path', 'style_id', 'template_sha256', 'license')}
     template = (SKILL/'assets/template.html').read_text(encoding='utf-8-sig')
     component_css = _component_css(template)
     context = {'source': source,
-               'adaptation': (SKILL/'ADAPTATION.md').read_text(encoding='utf-8'),
                'font_paths': {p.stem: str(p.resolve()) for p in sorted((SKILL/'fonts').glob('*.ttf'))},
                'references': {'component_css': component_css},
                'available_chart_types': CHART_TYPES, 'available_compositions':COMPOSITIONS}

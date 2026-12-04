@@ -105,20 +105,19 @@ def test_changed_track_bytes_or_inputs_cannot_reuse_receipt(tmp_path,monkeypatch
     with pytest.raises(ValueError,match='track_stale'):captions.current_caption_track(plan)
 
 
-def test_reading_table_reaches_both_api_instructions_and_changes_identity(tmp_path,monkeypatch):
+def test_audio_contract_reaches_both_api_instructions_and_changes_identity(monkeypatch):
     from manimind import prompt_system
     from manimind.execution_control import digest
-    source=prompt_system.SKILL_DIR/'speech-production'
-    target=tmp_path/'speech-production'
-    (target/'references').mkdir(parents=True)
-    (target/'SKILL.md').write_bytes((source/'SKILL.md').read_bytes())
-    table=target/'references/mathematical-readings.md'
-    table.write_bytes((source/'references/mathematical-readings.md').read_bytes())
-    monkeypatch.setattr(prompt_system,'SKILL_DIR',tmp_path)
-    original=prompt_system.spoken_reading_instructions()
-    assert all(table.read_text(encoding='utf-8') in s for s in original)
-    table.write_text(table.read_text(encoding='utf-8')+'\n本次新增读法。',encoding='utf-8')
-    assert digest(original)!=digest(prompt_system.spoken_reading_instructions())
+    original = prompt_system.spoken_reading_instructions()
+    contracts = [json.loads(value) for value in original]
+    assert [value['operation'] for value in contracts] == ['spoken-reading','spoken-reading-audit']
+    schema = prompt_system.audio_output_contract
+    def changed(operation):
+        result = schema(operation)
+        result['properties']['contract_revision'] = {'type':'integer'}
+        return result
+    monkeypatch.setattr(prompt_system,'audio_output_contract',changed)
+    assert digest(original) != digest(prompt_system.spoken_reading_instructions())
 
 
 def test_real_ffmpeg_review_frame_at_non_frame_boundary_has_caption(tmp_path):

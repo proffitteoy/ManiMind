@@ -374,15 +374,15 @@ def test_manim_adapter_raises_when_binary_missing(
         )
 
 
-def test_manimgl_import_and_generation_contract() -> None:
-    from manimind.prompt_system import manim_generate_recipe, manim_repair_recipe
-
-    code = "from manimlib import *\nclass Demo(Scene):\n    def construct(self):\n        self.add(Text('demo'))\n"
-    _validate_scene_code(code, "Demo", backend="manimgl")
+@pytest.mark.parametrize('backend,package,other_backend',[
+    ('manimgl','manimlib','manimce'),('manimce','manim','manimgl')])
+def test_scene_validator_enforces_selected_backend_and_scene_identity(backend,package,other_backend) -> None:
+    code = f"from {package} import *\nclass Demo(Scene):\n    def construct(self):\n        self.add(Text('demo'))\n"
+    _validate_scene_code(code, "Demo", backend=backend)
     with pytest.raises(WorkerExecutionError, match="missing_manim_star_import"):
-        _validate_scene_code(code, "Demo", backend="manimce")
-    assert "from manimlib import *" in manim_generate_recipe("manimgl").response_contract
-    assert "manimgl" in " ".join(manim_repair_recipe("manimgl").extra_rules)
+        _validate_scene_code(code, "Demo", backend=other_backend)
+    with pytest.raises(WorkerExecutionError, match="scene_class_mismatch"):
+        _validate_scene_code(code, "OtherScene", backend=backend)
 
 
 def test_manimgl_command_uses_gl_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

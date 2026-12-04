@@ -585,7 +585,7 @@ def test_language_only_preflight_return_reaches_existing_editor_without_extra_re
         reply,meta=original(**kwargs)
         if recipe=='script-preflight':
             assert kwargs['payload']['audit_scope']=='narration'
-            assert 'audit_scope=narration' in kwargs['recipe'].response_contract
+            assert reply['audit_scope']=='narration'
             assert not any(c['name']=='visual_load' for c in reply['evidence_checks'])
         if recipe=='script-preflight' and not kwargs['payload'].get('baseline'):
             for check in reply['evidence_checks']:

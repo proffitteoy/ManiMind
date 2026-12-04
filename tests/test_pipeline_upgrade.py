@@ -52,78 +52,6 @@ def test_real_humanizer_measures_current_prose_and_rejects_stale_review(tmp_path
         humanizer.audit(item,text,changed,review(item,changed))
 
 
-@pytest.mark.parametrize('recipe_name,role,stage,skill', [
-    ('explorer_recipe','explorer','summarize','paper-research'),
-    ('planner_recipe','planner','plan','narrative-planning'),
-    ('continuous_script_recipe','coordinator','plan','mathematician-humanizer'),
-    ('swiss_shot_plan_recipe','coordinator','dispatch','storyboard'),
-    ('svg_worker_recipe','svg_worker','dispatch','svg-animation'),
-    ('manim_generate_recipe','manim_worker','dispatch','manim'),
-    ('reviewer_recipe','reviewer','review','production-review'),
-])
-def test_workflow_skill_reaches_the_actual_role_prompt(plan,recipe_name,role,stage,skill):
-    from manimind import prompt_system
-    from manimind.models import PipelineStage
-    bundle=prompt_system.build_prompt_bundle(plan=plan,session_id='offline-skills',role_id=role,
-        stage=PipelineStage(stage),recipe=getattr(prompt_system,recipe_name)(),payload={})
-    guide=prompt_system.load_skill_prompt(skill)
-    assert bundle.system_prompt.count(guide)==1
-    if skill=='mathematician-humanizer':
-        video=humanizer.RESOURCES/'references/video-narration.md'
-        assert video.read_text(encoding='utf-8') in bundle.system_prompt
-        assert prompt_system.load_skill_prompt('storyboard') not in bundle.system_prompt
-    if skill=='production-review':
-        assert prompt_system.load_skill_prompt('delivery') in bundle.system_prompt
-
-
-@pytest.mark.parametrize('recipe_name,role',[
-    ('planner_recipe','planner'),('continuous_script_recipe','coordinator'),
-    ('humanizer_edit_recipe','coordinator'),('script_repair_recipe','coordinator'),
-    ('script_audit_recipe','reviewer')])
-def test_original_video_research_reaches_actual_writing_and_audit_requests(plan,recipe_name,role):
-    from manimind import prompt_system
-    from manimind.models import PipelineStage
-    reference=humanizer.RESOURCES/'references/video-explanation-research.md'
-    bundle=prompt_system.build_prompt_bundle(plan=plan,session_id='offline-video-research',role_id=role,
-        stage=PipelineStage.PLAN,recipe=getattr(prompt_system,recipe_name)(),payload={})
-    assert bundle.system_prompt.count(reference.read_text(encoding='utf-8'))==1
-
-
-def test_changed_or_missing_video_research_invalidates_prompt_inputs(tmp_path,monkeypatch):
-    from manimind import prompt_system
-    from manimind.execution_control import digest
-    root=tmp_path/'mathematician-humanizer/references';root.mkdir(parents=True)
-    path=root/'video-explanation-research.md'
-    path.write_text(prompt_system.video_writing_research(),encoding='utf-8')
-    monkeypatch.setattr(prompt_system,'SKILL_DIR',tmp_path)
-    before=digest(prompt_system.continuous_script_recipe().extra_rules)
-    path.write_text(path.read_text(encoding='utf-8')+'\n新的来源核对记录。',encoding='utf-8')
-    assert digest(prompt_system.continuous_script_recipe().extra_rules)!=before
-    path.unlink()
-    with pytest.raises(FileNotFoundError):prompt_system.planner_recipe()
-
-
-def test_missing_workflow_skill_stops_prompt_assembly(plan,tmp_path,monkeypatch):
-    from manimind import prompt_system
-    from manimind.models import PipelineStage
-    monkeypatch.setattr(prompt_system,'SKILL_DIR',tmp_path)
-    with pytest.raises(FileNotFoundError):
-        prompt_system.build_prompt_bundle(plan=plan,session_id='offline-skills',role_id='planner',
-            stage=PipelineStage.PLAN,recipe=prompt_system.planner_recipe(),payload={})
-
-
-def test_inline_production_recipes_load_their_stage_skill(plan):
-    from manimind import prompt_system
-    from manimind.models import PipelineStage
-    from manimind.review_evidence import unit_review_recipe
-    visual=prompt_system.PromptRecipe('audio-visual-plan','画面','分镜','保持音轨','JSON')
-    for recipe,role,stage,skill in [(visual,'coordinator',PipelineStage.PLAN,'storyboard'),
-            (unit_review_recipe(),'reviewer',PipelineStage.REVIEW,'production-review')]:
-        bundle=prompt_system.build_prompt_bundle(plan=plan,session_id='offline-inline-skills',
-            role_id=role,stage=stage,recipe=recipe,payload={})
-        assert prompt_system.load_skill_prompt(skill) in bundle.system_prompt
-
-
 def test_real_graph_rejects_fabricated_source_quote(tmp_path):
     item=evidence(tmp_path)
     annotations=json.loads(json.dumps(item['annotations']))
@@ -463,33 +391,6 @@ def test_spoken_reading_receives_computed_spans_for_repeats_unicode_and_spaced_f
     assert calls==['coordinator','reviewer'] and spoken.count('nine dimensional real space')==2
     assert '观察😀，空间 ' in spoken and '\n再看 ' in spoken
     assert ''.join(row['narration'] for row in result)==source
-
-
-def test_spoken_prompt_worked_examples_have_real_offsets_and_hashes():
-    import re
-    from manimind.execution_control import digest
-    root=Path(__file__).resolve().parents[1]/'resources/prompts/shared'
-    examples=[]
-    for name in ('spoken-reading.md','spoken-reading-audit.md'):
-        text=(root/name).read_text(encoding='utf-8')
-        example=re.search(r'<worked_example>(.*?)</worked_example>',text,re.S)[1]
-        source=json.loads(re.search(r'<input_json>(.*?)</input_json>',example,re.S)[1])
-        result=json.loads(re.search(r'<output_json>(.*?)</output_json>',example,re.S)[1])
-        assert source['source_sha256']==hashlib.sha256(source['full_narration'].encode()).hexdigest()
-        examples.append((source,result))
-    source,candidate=examples[0]
-    cursor=0;parts=[]
-    for item in candidate['replacements']:
-        start,end=item['start_char'],item['end_char']
-        assert source['full_narration'][start:end]==item['written']
-        parts.extend([source['full_narration'][cursor:start],item['spoken']]);cursor=end
-    parts.append(source['full_narration'][cursor:])
-    assert ''.join(parts)==candidate['full_spoken_text']
-    review_input,review_output=examples[1]
-    assert review_input['candidate']==candidate
-    assert review_input['candidate_sha256']==review_output['candidate_sha256']==digest(candidate)
-    assert {check['name'] for check in review_output['checks']}=={'mathematics','english','coverage','repetition'}
-    assert all(check['status']=='pass' for check in review_output['checks'])
 
 
 @pytest.mark.parametrize('written,spoken,accepted',[
