@@ -425,9 +425,7 @@ def default_storyboard_outline(plan: ProjectPlan) -> list[dict[str, Any]]:
 
 
 
-def validate_math_spec(shot: dict) -> None:
-    """Validate a construction plan, not the truth of its mathematics; never eval model expressions."""
-    spec = shot.get('worker_instructions', {}).get('math_spec')
+def math_spec_contract() -> dict:
     strings = {'type':'string','minLength':1}
     object_fields = ('id','definition','source','domain','units')
     parameter_fields = ('name','value','domain','units')
@@ -449,6 +447,13 @@ def validate_math_spec(shot: dict) -> None:
         'approximation':{'type':'object','required':['method','error_bound','justification'],'properties':{
             'method':{'type':'string','enum':['exact','numerical']},'error_bound':{'type':'number'},
             'justification':strings}}}}
+    return schema
+
+
+def validate_math_spec(shot: dict) -> None:
+    """Validate a construction plan, not the truth of its mathematics; never eval model expressions."""
+    spec = shot.get('worker_instructions', {}).get('math_spec')
+    schema = math_spec_contract()
     error = _validate_schema(spec, schema, 'math_spec')
     if not error:
         ids=[row['id'] for row in spec['objects']]
