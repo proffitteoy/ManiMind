@@ -70,5 +70,11 @@
     ],
     "license": "MIT; original notice retained in LICENSE",
     "adaptation": "Select 10 physical object families only. Scope/rename selectors, fit content above captions, reuse local fonts and paper/ink/gold/category palette. No original actors, data, backgrounds, players or automatic CSS motion. Folder/dossier extraction, postcard flip, balance beam/pans, gears and progress are driven by the existing cue/tws clock."
+  },
+  "instruction_ablation": {
+    "date": "2026-12-04",
+    "decision": "remove SKILL.md, UPSTREAM-SKILL.md and ADAPTATION.md; no instruction text in runtime adaptation payload",
+    "reason": "C selected by preregistered two-point median margin; template, bridge, fonts, component CSS and licenses preserved",
+    "report": "docs/verification/agent-text-audit/report.md"
   }
 }
