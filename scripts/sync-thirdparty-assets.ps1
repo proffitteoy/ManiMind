@@ -24,7 +24,7 @@ if (-not [string]::IsNullOrWhiteSpace($HtmlSkillSource)) {
 }
 
 $htmlTarget = Join-Path $Root "resources\skills\html-animation"
-$manimSkillTarget = Join-Path $Root "resources\skills\manim\SKILL.md"
+$manimSkillTarget = Join-Path $Root "resources\skills\manim\components.py"
 if (-not [string]::IsNullOrWhiteSpace($ManimSkillSource)) {
     throw "Manim instructions are project-owned. Review source and license before editing them; automatic import is disabled."
 }
@@ -38,6 +38,7 @@ $report = [ordered]@{
         pinned = $true
         copied = @()
         skill_exists = (Test-Path -LiteralPath (Join-Path $htmlTarget "SKILL.md"))
+        instruction_text_retired = $true
         template_exists = (Test-Path -LiteralPath (Join-Path $htmlTarget "assets/template.html"))
     }
     manim_skill = [ordered]@{

@@ -1,5 +1,11 @@
 {
-  "scope": "Skill references and small scene component fragments only; no package installation or rendering integration.",
+  "scope": "Small scene component fragments and retained license notices only; no package installation or rendering integration.",
+  "instruction_policy": {
+    "date": "2026-12-04",
+    "decision": "Retire SKILL.md, README.md and references/components.md; use executable component signatures and source.",
+    "reason": "No positive keep claim from the two-task ablation; production Manim quality remains unmeasured. Component code and licenses are unchanged.",
+    "report": "docs/verification/agent-text-audit/report.md"
+  },
   "references": [
     {
       "distribution": "MF-Tools",

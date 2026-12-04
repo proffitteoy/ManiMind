@@ -28,7 +28,7 @@ $workspaceDirs = @(
 $requiredPaths = @(
     "docs",
     "resources\skills\html-animation",
-    "resources\skills\manim\SKILL.md"
+    "resources\skills\manim\components.py"
 )
 
 $created = @()
@@ -66,15 +66,6 @@ foreach ($relativeFile in $gitkeepTargets) {
     if (-not (Test-Path $target)) {
         New-Item -ItemType File -Path $target | Out-Null
     }
-}
-
-$manimSkillFile = Join-Path $Root "resources\skills\manim\SKILL.md"
-if (-not (Test-Path -LiteralPath $manimSkillFile)) {
-    @"
-# Manim Skill Placeholder
-
-Run scripts/sync-thirdparty-assets.ps1 to sync full skill content.
-"@ | Set-Content -Path $manimSkillFile -Encoding UTF8
 }
 
 $report = [ordered]@{
