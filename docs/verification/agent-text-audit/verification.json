@@ -1,0 +1,27 @@
+{
+  "baseline_commit": "80c9611d70d9ef6f804bb3fda9c6bec7463d84a1",
+  "original_files": 87,
+  "original_bytes": 1045873,
+  "removed_files": 68,
+  "removed_file_bytes": 925585,
+  "remaining_original_files": 19,
+  "remaining_original_file_bytes": 93472,
+  "root_before_bytes": 2259,
+  "root_after_bytes": 98,
+  "remaining_skill_files": [],
+  "inventory_units": 10743,
+  "classification_triage": {
+    "restates": 1242,
+    "mechanical": 1347,
+    "judgment": 8154
+  },
+  "classification_is_semantic_proof": false,
+  "never_observed_opened": 73,
+  "frozen_registration_sha256": "b5ce42751d58408c76eda7540216ff670243f8367bae0923966160d53f3d27dd",
+  "frozen_non_text_tree_sha256": "175397e22e887d180e2c689794d80139a8bbc7645b1f943a1e9ab3434a91384b",
+  "frozen_artifacts_verified": true,
+  "unchanged_html_assets": 11,
+  "request_admission_status": "passed",
+  "final_suite": "1413 passed, 15 skipped in 414.27s (0:06:54)",
+  "scope_limits": "Two coding tasks select text sets, not individual-file causal effects or production voice/math/Manim/SVG quality."
+}

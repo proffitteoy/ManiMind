@@ -18,7 +18,7 @@ Set `source_bundle.documents` to your files. `raw_material` supplies source
 content; `focus_points` supplies the desired emphasis. Paths are relative to the
 repository working directory. UTF-8 Markdown and plain text are supported;
 PDF text extraction requires `.[pdf]`. Scans need separately prepared text.
-See [PDF ingestion limits](../pdf/SKILL.md).
+See [PDF ingestion limits](../src/manimind/ingest.py).
 
 Set `source_bundle.creative_brief.central_question` and `communication_goal`:
 what question should the video answer, and what should viewers understand?
@@ -29,7 +29,7 @@ The example sets `speech_policy.math_language` to `zh-CN`. This reads
 mathematical operations, relations and structures in Chinese while preserving
 variable identities and English names. Old manifests without the field retain
 `en-US`; changing the policy requires a matching spoken script and recording.
-See the [migration notes](中文数学口播迁移-2026-11-30.md) before changing an
+See the [migration notes](../src/manimind/models.py) before changing an
 existing production. Written captions remain based on the original script.
 
 Manifest segments are initial planning hints. Their estimated duration is not
@@ -46,7 +46,7 @@ prints usage; it never resumes the previous video. Start with an offline check:
 
 Remove `-CheckOnly` to open the production console when the project brief and
 environment are ready. Local `*.local.json` manifests and archived media stay out
-of Git. See the [repository cleanup and archive record](仓库整理与成片归档-2026-11-30.md).
+of Git. See the [repository cleanup and archive record](../src/manimind/post_produce.py).
 
 ## 2. Configure model services
 
@@ -89,7 +89,7 @@ execution, apps and MCP disabled; ManiMind retains all production tools and
 approval control. Its requests use the same durable ledger and unknown-result
 protection as API requests. Explicit per-response output-token caps block CLI
 before sending because `exec` cannot enforce them. Details and evidence paths
-are in the [architecture](通用项目架构模板.md#codex-cli-模型通道).
+are in the [architecture](../src/manimind/llm_client.py).
 
 Set these explicitly: the current code's compatibility defaults target a
 third-party endpoint and particular model IDs. A copied `.env` with blank keys
@@ -102,7 +102,7 @@ may inspect candidate frames through an image-capable model route; this is
 separate from your final viewing decision. External speech services receive
 narration text. Use material you are comfortable sharing with those services.
 The request ledger reuses successful responses and stops on unknown outcomes;
-see [制作质量流程](制作质量流程.md) for reconciliation and optional budget limits.
+see [制作质量流程](../src/manimind/production_control.py) for reconciliation and optional budget limits.
 
 ## 3. Install rendering tools
 
@@ -178,7 +178,7 @@ browser, Manim, FFmpeg and media checks share one local slot by default. Formal
 storyboarding still requires measured audio and full-take listening. The former
 `MANIMIND_STREAM_AUDIO` prefix-ASR/render mode is retired for new recordings.
 
-Setup and file checks do not validate a completed recording. See [本地声音路径](制作质量流程.md#本地长稿声音路径2026-11-27).
+Setup and file checks do not validate a completed recording. See [本地声音路径](../src/manimind/tts.py).
 
 ### Other narration backends
 
@@ -193,7 +193,7 @@ An optional Qwen service uses `remote_speech`, an existing HTTPS endpoint or
 private loopback tunnel, and `MANIMIND_SPEECH_TOKEN_FILE`. The current remote
 adapter rejects a complete script longer than 600 characters. Do not select it
 for a longer recording. Service setup and all recording / alignment constraints
-are described in [制作质量流程](制作质量流程.md) and the existing adapters in
+are described in [制作质量流程](../src/manimind/production_control.py) and the existing adapters in
 [src/manimind/tts.py](../src/manimind/tts.py).
 
 ## 5. Produce and review
@@ -265,7 +265,7 @@ python -m manimind.main production-command configs/my-video.local.json return --
 Use actual shot IDs from your project's storyboard. Targeted repairs retain the
 recording, captions and unaffected shots. Optional transitions use existing
 measured pauses without shifting audio or captions; see the
-[repair and transition workflow](制作质量流程.md#用户逐镜返修与转场2026-12-01).
+[repair and transition workflow](../src/manimind/production_control.py).
 
 ## 6. Optional interfaces
 

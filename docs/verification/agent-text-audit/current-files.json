@@ -1,0 +1,135 @@
+[
+  {
+    "path": ".github/pull_request_template.md",
+    "bytes": 462,
+    "sha256": "2baf7b48204018a92e934bac43c35785844f0e525a0037c71ebf625207cb889c",
+    "audience": "human-reference",
+    "baseline_bytes": 462
+  },
+  {
+    "path": "AGENTS.md",
+    "bytes": 98,
+    "sha256": "2633792dc0308c7d08fc73fadac272ab77ee23d6e00bff862e92a438d9567fec",
+    "audience": "developer-instruction",
+    "baseline_bytes": 2259
+  },
+  {
+    "path": "CONTRIBUTING.md",
+    "bytes": 6412,
+    "sha256": "d141c95dc9ecbcb9efe95d4471837db4d184a21052a75b67fec9762c4f05458b",
+    "audience": "human-reference",
+    "baseline_bytes": 7096
+  },
+  {
+    "path": "docs/getting-started.md",
+    "bytes": 17719,
+    "sha256": "9f90a4479930c045a0279c2842860d27931df67275fd69b14c3f2591e64926da",
+    "audience": "human-reference",
+    "baseline_bytes": 17777
+  },
+  {
+    "path": "docs/README.md",
+    "bytes": 691,
+    "sha256": "3aa3017d36f1534f15b8088fa1b69d39baa3c4939bf64d25ed3bdca457417758",
+    "audience": "human-reference",
+    "baseline_bytes": 4707
+  },
+  {
+    "path": "docs/第三方整合.md",
+    "bytes": 2654,
+    "sha256": "781cc4311143d5f376f35b85ea23ba9d46311010ce0a7c7221b1b3d133147762",
+    "audience": "human-reference",
+    "baseline_bytes": 14845
+  },
+  {
+    "path": "frontend/manimind-console/README.md",
+    "bytes": 4781,
+    "sha256": "896e6f1d53073723a1c963a8829eea465c5e4fcbb5df02ee279e1fb04be0e6bd",
+    "audience": "human-reference",
+    "baseline_bytes": 4781
+  },
+  {
+    "path": "inputs/notes/note.md",
+    "bytes": 16520,
+    "sha256": "ffa180866a18360fc350b9ed25781c8435868584261d11723578d7f52e7da121",
+    "audience": "user-input",
+    "baseline_bytes": 16520
+  },
+  {
+    "path": "inputs/notes/pythagoras.md",
+    "bytes": 1662,
+    "sha256": "087294a2ce9ac857777be0152a85ca5d13be774def8c43d3266a7fa94f321a9e",
+    "audience": "user-input",
+    "baseline_bytes": 1662
+  },
+  {
+    "path": "README.md",
+    "bytes": 8089,
+    "sha256": "f2b710cf55d92d04e0642ad01a706a7b3615c55f0c64946a3cebb616507c0fc1",
+    "audience": "human-reference",
+    "baseline_bytes": 8253
+  },
+  {
+    "path": "README.zh-CN.md",
+    "bytes": 7169,
+    "sha256": "9c02714c4f12b5abffca448f54db3d56a11f79283e40bd6ecaacdd51bbf18fc4",
+    "audience": "human-reference",
+    "baseline_bytes": 7319
+  },
+  {
+    "path": "resources/README.md",
+    "bytes": 1112,
+    "sha256": "e15b581495838169cccef3366379a425d4ca731ae2e47fbe451540275ee4bc5b",
+    "audience": "human-reference",
+    "baseline_bytes": 8483
+  },
+  {
+    "path": "resources/skills/html-animation/fonts/OFL-Baloo2.txt",
+    "bytes": 4477,
+    "sha256": "7350acb49e7246c66cbbbb8ca2287f5a7c8bc912cbc26a820de1fab0baab59de",
+    "audience": "legal",
+    "baseline_bytes": 4477
+  },
+  {
+    "path": "resources/skills/html-animation/fonts/OFL-LongCang.txt",
+    "bytes": 4483,
+    "sha256": "98e35ae1e3a953dfdaa2c40fb1face14b37088ed074daeab03e80dcb5fefa2bd",
+    "audience": "legal",
+    "baseline_bytes": 4483
+  },
+  {
+    "path": "resources/skills/html-animation/fonts/OFL-ZCOOLKuaiLe.txt",
+    "bytes": 4491,
+    "sha256": "0df30c66002ff63ff435bd36139bf57642a027b966ae920d5a926d26ccb33a68",
+    "audience": "legal",
+    "baseline_bytes": 4491
+  },
+  {
+    "path": "resources/skills/manim/licenses/manim-dsa.txt",
+    "bytes": 5223,
+    "sha256": "85e8164f3d57172f6d1ce7838931a1922e14ad2769ce9c44b2a2af4bf2013cef",
+    "audience": "legal",
+    "baseline_bytes": 5223
+  },
+  {
+    "path": "resources/skills/manim/licenses/MF-Tools.txt",
+    "bytes": 1068,
+    "sha256": "8653fc0f04e2bdb0f142a4361555635abbbb7ed2f425e8624046a9fbb517164e",
+    "audience": "legal",
+    "baseline_bytes": 1068
+  },
+  {
+    "path": "resources/skills/mathematician-humanizer/references/upstream-LICENSE.txt",
+    "bytes": 1066,
+    "sha256": "4ac4810254ab36d45419141aeb8e69bf50652cfafe5b2dab947d06d44e5cbf96",
+    "audience": "legal",
+    "baseline_bytes": 1066
+  },
+  {
+    "path": "THIRD_PARTY_NOTICES.md",
+    "bytes": 5295,
+    "sha256": "911a2e06b879a2f66db702f7a9a481d2c45baaed9746385d2732d3e30103f642",
+    "audience": "legal",
+    "baseline_bytes": 5316
+  }
+]

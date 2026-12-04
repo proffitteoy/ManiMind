@@ -141,10 +141,9 @@ session evidence in `runtime/sessions/<session_id>/`, and media in
 | Read this | For |
 | --- | --- |
 | [Getting started](docs/getting-started.md) | Models, speech, renderers, production commands and troubleshooting |
-| [Documentation index](docs/README.md) | Current guides and clearly separated historical records; most detailed docs are in Chinese |
-| [Production workflow](docs/制作质量流程.md) | Review stops, imported scripts, audio reuse and targeted shot repairs |
-| [Architecture](docs/通用项目架构模板.md) and [canvas](docs/architecture.canvas) | Workflow, state ownership, versioning and recovery |
-| [Resources](resources/README.md) | Skills, templates and their actual consumers |
+| [Documentation index](docs/README.md) | User guides, executable contracts and ablation evidence |
+| [Resources](resources/README.md) | Templates, executable components and their actual consumers |
+| [Instruction audit](docs/verification/agent-text-audit/report.md) | Preregistered ablation and executable repository checks |
 | [Contributing](CONTRIBUTING.md) | Development setup, offline tests, pull requests and showcase maintenance |
 
 ## Help and contributions

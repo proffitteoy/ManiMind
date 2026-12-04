@@ -1,0 +1,41 @@
+{
+  "status": "passed",
+  "lean_toolchain": "leanprover/lean4:v4.36.0",
+  "theorems": [
+    "exactCache_no_new_send",
+    "unresolved_request_no_new_send",
+    "unresolved_event_preserves_ledger",
+    "unresolved_trace_cannot_resend",
+    "execution_resolution_enables_one_send",
+    "admission_records_pending"
+  ],
+  "model_sha256": "9dcdcdde8a1b3780e8c192c4beb143f416a3ddf734a8ab7faa2c01822f5e696c",
+  "implementation_sha256": "a6ff22997cb93af63ca760385694cc49411aa00851458e43b2f2d03248822450",
+  "baseline": {
+    "status": "passed",
+    "generated_pending_combinations": 8,
+    "blocked_reopened_requests": 32,
+    "operator_resolution_cases": 2,
+    "bill_only_case": 1,
+    "cache_reuses": 4,
+    "concurrent_admission_cases": 1,
+    "transport_calls": 15,
+    "network_requests": 0,
+    "source": "F:\\ManiMind\\src\\manimind\\execution_control.py"
+  },
+  "broken_variant_detected": true,
+  "restored": {
+    "status": "passed",
+    "generated_pending_combinations": 8,
+    "blocked_reopened_requests": 32,
+    "operator_resolution_cases": 2,
+    "bill_only_case": 1,
+    "cache_reuses": 4,
+    "concurrent_admission_cases": 1,
+    "transport_calls": 15,
+    "network_requests": 0,
+    "source": "F:\\ManiMind\\src\\manimind\\execution_control.py"
+  },
+  "remote_service_verified": false,
+  "limits": "Lean proves this abstract admission model; Python checks finite real SQLite scenarios. Scope resolution, provider behavior, whole-process crash windows and all Python inputs are not proved."
+}

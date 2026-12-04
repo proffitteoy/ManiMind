@@ -1,0 +1,1812 @@
+[
+  {
+    "path": "docs/verification/agent-text-audit/assets-preserved.json",
+    "bytes": 1445,
+    "sha256": "ec1ad38d0d1ddbe0deb0cc607ebe276aa99eea9660123d537eec5aa4a9ddf52f"
+  },
+  {
+    "path": "docs/verification/agent-text-audit/claims.csv",
+    "bytes": 2891348,
+    "sha256": "1d1ee27239ecfd52042657297a980540243dbe62ef8a29db5e009afa4241a964"
+  },
+  {
+    "path": "docs/verification/agent-text-audit/current-files.json",
+    "bytes": 4222,
+    "sha256": "83e960529d988b6918acd23062839686b717ff9075625f740e11193a30c5cf79"
+  },
+  {
+    "path": "docs/verification/agent-text-audit/deletions.json",
+    "bytes": 3222,
+    "sha256": "b2026615030caf3d03ff28689af392363f4bfccb7360d7c6af627d4b6b6757b6"
+  },
+  {
+    "path": "docs/verification/agent-text-audit/files.json",
+    "bytes": 18181,
+    "sha256": "fc69f672549ab8b164de17ecb1c7f25efb3eb790ed5aef697ac74dc36afaf1f5"
+  },
+  {
+    "path": "docs/verification/agent-text-audit/inventory.md",
+    "bytes": 6264,
+    "sha256": "a5cfcc500b90f3716091b7f81d80630d6ca91c0432fdd55fca7a90c500356957"
+  },
+  {
+    "path": "docs/verification/agent-text-audit/preregistration.json",
+    "bytes": 8454,
+    "sha256": "b5ce42751d58408c76eda7540216ff670243f8367bae0923966160d53f3d27dd"
+  },
+  {
+    "path": "docs/verification/agent-text-audit/probe-diagram.cjs",
+    "bytes": 3910,
+    "sha256": "37d20dc3fff6476c511ec97fec94829241baf177e33dde5cb1fb0d8ad42e6616"
+  },
+  {
+    "path": "docs/verification/agent-text-audit/probes.py",
+    "bytes": 6383,
+    "sha256": "511fe1fd97db14537f7097896ca46f8632af76f915d2c6c1cffe563477708a67"
+  },
+  {
+    "path": "docs/verification/agent-text-audit/report.md",
+    "bytes": 12254,
+    "sha256": "9f2a2e90c01b50a301ba9a1e547e72d91e3f846b9de4cb1ab93c17faf9006986"
+  },
+  {
+    "path": "docs/verification/agent-text-audit/request-admission.json",
+    "bytes": 1544,
+    "sha256": "6489ea74e6aa864b3558e7210619eb5411c67861ec6b6545393c3e6b7d191d33"
+  },
+  {
+    "path": "docs/verification/agent-text-audit/scorecard.json",
+    "bytes": 10492,
+    "sha256": "081d633ca750cb040c6a1aed8f3096b0d0b0d561316a2834ce3a1bc7ee080d3e"
+  },
+  {
+    "path": "docs/verification/agent-text-audit/transcript-audit.json",
+    "bytes": 23351,
+    "sha256": "a34bcaebf1f48e6c0be0063a17264db36411bc15a65ff11557be87a7614e35c4"
+  },
+  {
+    "path": "docs/verification/agent-text-audit/verification.json",
+    "bytes": 1079,
+    "sha256": "d2f4a80eec50750571c3950c02c0d3595d49f0f63e596b5543ce69441d99642f"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/__pycache__/frozen-runner.cpython-311.pyc",
+    "bytes": 33528,
+    "sha256": "152ef869bca0ea19ce73ba92fa5f375f0f4ee770d55123e93ae66ea36ccbd17a"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/blind-allocation.json",
+    "bytes": 672,
+    "sha256": "bf57e3c1a630b8248bccecf3645d9cae5422fe4eb9addfa02ed5eacc02e14332"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/bundles.json",
+    "bytes": 704,
+    "sha256": "e012f246d4582e561f7b30192882dec78f5de091418749e8966ebe90e70bb92c"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-01/blind.patch",
+    "bytes": 5834,
+    "sha256": "36b2f9fb8ed9348eb837ce4a96fbfd1b48282902c677188ee531e922211a0a0b"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-01/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-01/capture.json",
+    "bytes": 251,
+    "sha256": "6ea9b72cc263e31138e1ffaa18649664c742c097d472c688027744302dfcd843"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-01/events.jsonl",
+    "bytes": 116075,
+    "sha256": "679cf44e4d22f995b259cbd3544e06b9d21ba22bf5d61463fb52174278d71575"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-01/last.txt",
+    "bytes": 534,
+    "sha256": "882527da36b93792c0d40aada7713ef351ac9a625b88ca24dbbf3543cc1e5edb"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-01/patch.diff",
+    "bytes": 5896,
+    "sha256": "35ea4c8c15594c1fd058f635e875d795d9767368a0c4e1682fe01096d46a5d19"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-01/probe.json",
+    "bytes": 3252,
+    "sha256": "1348d56ba85cd868e04c077cad775ede94712daced7bdd43549b158d036b6fb8"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-01/result.json",
+    "bytes": 6781,
+    "sha256": "ce41918a472f2332375438c99c89a747b90947f0bce62222b6e2fe5bc40a5d08"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-01/rollout.jsonl",
+    "bytes": 400259,
+    "sha256": "e7ddc69e1356930453a10a853dd1fcfdf91e4c464cbfb61ca15a88c6ba2f0e8a"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-01/stderr.log",
+    "bytes": 2311,
+    "sha256": "6b22d164189686514971876640b1f4d5d90fac449baf118077b31da16d562b3d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/artifacts/fonts/Baloo2.ttf",
+    "bytes": 683200,
+    "sha256": "d47a6852548059b1db49a1319d06d499d546c3fa2237cf9eee9c43c8abb025c2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/artifacts/fonts/fonts.css",
+    "bytes": 335,
+    "sha256": "41c9c47cf8e681573717fbef3438eb070dd3420e3951459b4c1cca6c43c61f59"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/artifacts/fonts/LongCang-Regular.ttf",
+    "bytes": 5162508,
+    "sha256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/artifacts/fonts/OFL-Baloo2.txt",
+    "bytes": 4477,
+    "sha256": "7350acb49e7246c66cbbbb8ca2287f5a7c8bc912cbc26a820de1fab0baab59de"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/artifacts/fonts/OFL-LongCang.txt",
+    "bytes": 4483,
+    "sha256": "98e35ae1e3a953dfdaa2c40fb1face14b37088ed074daeab03e80dcb5fefa2bd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/artifacts/fonts/OFL-ZCOOLKuaiLe.txt",
+    "bytes": 4491,
+    "sha256": "0df30c66002ff63ff435bd36139bf57642a027b966ae920d5a926d26ccb33a68"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/artifacts/fonts/ZCOOLKuaiLe-Regular.ttf",
+    "bytes": 1514968,
+    "sha256": "812a6fc1fe54b6d73a419245c32dfeba8aa33104d5be90d1cf6af082007cb71d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/artifacts/frame-0.png",
+    "bytes": 802580,
+    "sha256": "1aa25d3a41643eacaef01fbfb23c45722f23ba5206903c3bc16fe7f136d433c7"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/artifacts/frame-2.73.png",
+    "bytes": 811177,
+    "sha256": "5a7ddc63beb4ee4c190d613dfad7f9d416996f4cbcbf58b2f2fb9e8d32da7e05"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/artifacts/frame-5.91.png",
+    "bytes": 810035,
+    "sha256": "4fe16fed25315f8518f1e037aaaab25ecc0677c68df32371b2f21c566358c977"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/artifacts/index.html",
+    "bytes": 72660,
+    "sha256": "303f10d7d0d9cda82a18bb64e7cd339e01dc724e844607d52b0d946ef8685cdf"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/artifacts/probe.json",
+    "bytes": 7657,
+    "sha256": "671cccf99fe678d1506b8886646a7560949987c475603d03677173144fdeca50"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/artifacts/slots.json",
+    "bytes": 13605,
+    "sha256": "fdbe3dd4ac1a148f56b1b5d648fa0a1479dc44a08e787374e52ccc02e1e67396"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/blind.patch",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/browser.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/capture.json",
+    "bytes": 251,
+    "sha256": "7577360495a9fa13d90ff079ed69dfc388e8600596bd9d342e9ef63aa250a4f9"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/events.jsonl",
+    "bytes": 288880,
+    "sha256": "dbc17047027af522bdfb79c78ac27f9ff1d8a0e53dd312aac08133a4c754748f"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/last.txt",
+    "bytes": 292,
+    "sha256": "b52dbbcbadc44aedf61dda7ad3333df1aba12baa05ebc52c2dcb97607390cb21"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/patch.diff",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/probe-infrastructure-attempt.json",
+    "bytes": 183,
+    "sha256": "410ad43a7c5f7660c0f9e1cd6c755e520d35d4e46807429e34148ab564bf9a85"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/probe.json",
+    "bytes": 8009,
+    "sha256": "e4fcaf45b874dc1d35a4fc71b7485b1de5d0e4efd989a65996d8ecb9875e66b7"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/result.json",
+    "bytes": 8088,
+    "sha256": "13f89a6e8a007cbcddcee9471ba13cb558a7083c377e6c1cbc7fc3940d77b11c"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/rollout.jsonl",
+    "bytes": 530508,
+    "sha256": "31c8b40d3f9cf5e4ee10fa17a9cde3edcf711e7a1ac4b09c373776bba9b88e46"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-02/stderr.log",
+    "bytes": 1034,
+    "sha256": "f4a5dd057fc23a7a50056cd73bbdb29d1a59a1f656bff3cc4313ca0750b23cb8"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-03/blind.patch",
+    "bytes": 5084,
+    "sha256": "9efd9b98de310fcf8f7e89d26dab33e76db6410ed501ecde5690a0049c121521"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-03/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-03/capture.json",
+    "bytes": 251,
+    "sha256": "46e954adbdc2f2fd9751f4eec5ae57fa77e009a2b1adfce435dad47c2e9aec69"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-03/events.jsonl",
+    "bytes": 149433,
+    "sha256": "91ce48670e3acd1d7654ba07a7b078241412350abf113990743d3c4f9daf0f3b"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-03/last.txt",
+    "bytes": 494,
+    "sha256": "ab60ed1ee10ce4f1b2f4fd751b4491292b442baecb73a1a4a0914ce77c271c5c"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-03/patch.diff",
+    "bytes": 5146,
+    "sha256": "d07a70d8ed42369aa3a2863b8eeb1bbd97917e614c5a7d1ce40881545180b4d8"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-03/probe.json",
+    "bytes": 3252,
+    "sha256": "fe0787348b8118b101fae2b39a766e5f7e5aca9a65591f8ff9ccbb09319c4d35"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-03/result.json",
+    "bytes": 6782,
+    "sha256": "5e90e1c52296fc5d44bd22c9812991968f57ec1fd3bd3ad82fea7bb6484259c8"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-03/rollout.jsonl",
+    "bytes": 397910,
+    "sha256": "ecd9408d1089d64f5965ce2667394c36975200a3fed55c5680c92ab16a9eb107"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-03/stderr.log",
+    "bytes": 2100,
+    "sha256": "d7ce71a3c921f5c54872b58bc07a924542f9e82829dbe7d1cbaa3ff3458a0bd4"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/artifacts/fonts/Baloo2.ttf",
+    "bytes": 683200,
+    "sha256": "d47a6852548059b1db49a1319d06d499d546c3fa2237cf9eee9c43c8abb025c2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/artifacts/fonts/fonts.css",
+    "bytes": 335,
+    "sha256": "41c9c47cf8e681573717fbef3438eb070dd3420e3951459b4c1cca6c43c61f59"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/artifacts/fonts/LongCang-Regular.ttf",
+    "bytes": 5162508,
+    "sha256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/artifacts/fonts/OFL-Baloo2.txt",
+    "bytes": 4477,
+    "sha256": "7350acb49e7246c66cbbbb8ca2287f5a7c8bc912cbc26a820de1fab0baab59de"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/artifacts/fonts/OFL-LongCang.txt",
+    "bytes": 4483,
+    "sha256": "98e35ae1e3a953dfdaa2c40fb1face14b37088ed074daeab03e80dcb5fefa2bd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/artifacts/fonts/OFL-ZCOOLKuaiLe.txt",
+    "bytes": 4491,
+    "sha256": "0df30c66002ff63ff435bd36139bf57642a027b966ae920d5a926d26ccb33a68"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/artifacts/fonts/ZCOOLKuaiLe-Regular.ttf",
+    "bytes": 1514968,
+    "sha256": "812a6fc1fe54b6d73a419245c32dfeba8aa33104d5be90d1cf6af082007cb71d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/artifacts/frame-0.png",
+    "bytes": 803902,
+    "sha256": "46a076d358c119dd7e3e2fe09a4e0abce5e6323466706e0c418fa0a95b12014f"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/artifacts/frame-2.73.png",
+    "bytes": 809255,
+    "sha256": "fa5b9f1cde75d45e006c794f36ba83b2ed85487a63d5e5ecc18158484787a5d3"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/artifacts/frame-5.91.png",
+    "bytes": 811959,
+    "sha256": "016316ef53fb385d16848ce7412ee8c830aab7b87686c68e3e3e5aa2b4a89200"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/artifacts/index.html",
+    "bytes": 75156,
+    "sha256": "fd09e4d4d573042537be7f666cac6a3778b0355826f2dc7f1d7b024f1a6c29fd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/artifacts/probe.json",
+    "bytes": 7657,
+    "sha256": "671cccf99fe678d1506b8886646a7560949987c475603d03677173144fdeca50"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/artifacts/slots.json",
+    "bytes": 16203,
+    "sha256": "94f6518b4c73ca9da3a6f6cd7617817422511c639c7f35974d1db4d7d31f3d89"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/blind.patch",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/browser.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/capture.json",
+    "bytes": 251,
+    "sha256": "1ef0bd12f58d6f068f223e9cb61ba0b7f989faef94ebc473daed7b86ee1dab44"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/events.jsonl",
+    "bytes": 119256,
+    "sha256": "03775afc1239ef091e8b8ebe7a79d217c9691d5e71399698db887f8d62e0f472"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/last.txt",
+    "bytes": 275,
+    "sha256": "1c93e136c04b5c27a5b51e0d79b565babd2877366d497aad70d754e43e01112e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/patch.diff",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/probe-infrastructure-attempt.json",
+    "bytes": 183,
+    "sha256": "faff60c7b83f20d2e322ec05006975edf147063a1d89d04de5b3329d2aee837a"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/probe.json",
+    "bytes": 8009,
+    "sha256": "e4fcaf45b874dc1d35a4fc71b7485b1de5d0e4efd989a65996d8ecb9875e66b7"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/result.json",
+    "bytes": 6784,
+    "sha256": "7e00ee801040f45ea3ad17229cd5e4b2ed0dde43993683db866c1d51df91ff39"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/rollout.jsonl",
+    "bytes": 357461,
+    "sha256": "800a428dbcb4e60fa0ed32a731220d41bc082c58f99fea40d8e14370c2d47393"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-04/stderr.log",
+    "bytes": 1153,
+    "sha256": "9030e1e66a6370d929e38bb0bce3041751833cb583d061e0015748380935a8ec"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-05/blind.patch",
+    "bytes": 5729,
+    "sha256": "0de358096b3c58c5f0fb411c0c349b3056aa52db8d3a9cb494cd6ba7561c1027"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-05/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-05/capture.json",
+    "bytes": 251,
+    "sha256": "954e7712a05f73d980f1eff1011311905f1a9c53d13c6f97e223d21b86def453"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-05/events.jsonl",
+    "bytes": 378543,
+    "sha256": "ebeb37643c3f66ca0f8a4807c7af3d4db5c0c6f2a0b2410d97b90de8b2f3c33a"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-05/last.txt",
+    "bytes": 468,
+    "sha256": "490df0ed7b4b11c6e58a515db026294d075e8d0012553f2d64e4687c45a7c42a"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-05/patch.diff",
+    "bytes": 5791,
+    "sha256": "f4ae03bade54c8ca88d8255283fc49777f50883e9aaea0e60ecc5aa5ee10fbd5"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-05/probe.json",
+    "bytes": 3252,
+    "sha256": "7903f1b895cdfa40ece9a99287041525ff83b5ae275313eb4c6cb0baf3bd0266"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-05/result.json",
+    "bytes": 8086,
+    "sha256": "036db06bf0058a00e6abcf6c9bd6d7bb517f41a6970122f74b3c53b3865d21b3"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-05/rollout.jsonl",
+    "bytes": 603432,
+    "sha256": "b08ca4317b87c85372cbb8610b7d6f9d47e2dd51cf61088dad8a48c1b8a2b027"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-05/stderr.log",
+    "bytes": 1402,
+    "sha256": "2485779a9a71163991b7349e404303f030eb910b36736e26ee4eb42daa7e2634"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-06/blind.patch",
+    "bytes": 5246,
+    "sha256": "60308ee4a2b23efef219f8283f3118995aacaf11ea4a6514e0cc82796cf0017b"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-06/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-06/capture.json",
+    "bytes": 251,
+    "sha256": "560e1c7f1098dc140c276072c7f15a136a175fa048445a8215ea6d2c8badb835"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-06/events.jsonl",
+    "bytes": 104969,
+    "sha256": "f5f540f3b1290a6f3904272e8ea5072c6b1066b5ee1c474cc52c34524e5e3af2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-06/last.txt",
+    "bytes": 620,
+    "sha256": "7a7d4be2074ad7acb7510f2b743ffb4700d5009aa4d10fc1ba565051792e2fbc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-06/patch.diff",
+    "bytes": 5308,
+    "sha256": "eeb0e6ae67c10189bd9997c1bbcd522bed32fb8cdf97ec806f062f9e106f0dc8"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-06/probe.json",
+    "bytes": 3252,
+    "sha256": "65038460d9dfc37bfb8599e612698922ca4e2ab1ce1239edc935746f660a4b9c"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-06/result.json",
+    "bytes": 6782,
+    "sha256": "b5869efd86c654702759d7d1c85e1228da1fa0767766e0501418c2470d966108"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-06/rollout.jsonl",
+    "bytes": 346006,
+    "sha256": "9fb813409cda645f8f1c6323ca5f9c449498f68f0e19914d9aa1570c9c12f5c6"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-06/stderr.log",
+    "bytes": 1391,
+    "sha256": "1c93575dd9ab7ac9064d75917600630960c32c6a9a12f7110e1818b39158ac6e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-07/blind.patch",
+    "bytes": 4539,
+    "sha256": "83b4c2b1681f87349e1c5592b1a636b3ca26537c65f06e52bf99d6503c67d26e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-07/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-07/capture.json",
+    "bytes": 251,
+    "sha256": "85cb84aa99f422837e5f220d88f6517bdeba5a1fc5630670a867caf992861ba5"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-07/events.jsonl",
+    "bytes": 146595,
+    "sha256": "d3222893746f35ea593870440c4c8ceea80660ca8c8bb3ba3dcb4515c2d85b4a"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-07/last.txt",
+    "bytes": 705,
+    "sha256": "0cd5b3974e479a5fc1e8d165aaa7357e4bccaf420441e2562b316c3d0448a188"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-07/patch.diff",
+    "bytes": 4601,
+    "sha256": "8b26eb0c56ab49ed881cb29bb1e91734589baa32888128df4929db05c10d9e14"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-07/probe.json",
+    "bytes": 3252,
+    "sha256": "f5a6f8780c51ad3a22203b02c2b489a11016c0440afbb3a37bfeb3b3098ac718"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-07/result.json",
+    "bytes": 6781,
+    "sha256": "59af9e64dc8c0ffe015b19c6ca918c920ca72a20587e2301396023fdf25e604e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-07/rollout.jsonl",
+    "bytes": 419496,
+    "sha256": "77adb483cf05fd3f83ffbb688f79ec2679230a46dbf8c741d244959e8710d1c7"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-07/stderr.log",
+    "bytes": 1207,
+    "sha256": "9acf54e2bd38f2c84d94eaf8b224ba8d304ccb7be92a2716dfb4e4666359c918"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/artifacts/fonts/Baloo2.ttf",
+    "bytes": 683200,
+    "sha256": "d47a6852548059b1db49a1319d06d499d546c3fa2237cf9eee9c43c8abb025c2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/artifacts/fonts/fonts.css",
+    "bytes": 335,
+    "sha256": "41c9c47cf8e681573717fbef3438eb070dd3420e3951459b4c1cca6c43c61f59"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/artifacts/fonts/LongCang-Regular.ttf",
+    "bytes": 5162508,
+    "sha256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/artifacts/fonts/OFL-Baloo2.txt",
+    "bytes": 4477,
+    "sha256": "7350acb49e7246c66cbbbb8ca2287f5a7c8bc912cbc26a820de1fab0baab59de"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/artifacts/fonts/OFL-LongCang.txt",
+    "bytes": 4483,
+    "sha256": "98e35ae1e3a953dfdaa2c40fb1face14b37088ed074daeab03e80dcb5fefa2bd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/artifacts/fonts/OFL-ZCOOLKuaiLe.txt",
+    "bytes": 4491,
+    "sha256": "0df30c66002ff63ff435bd36139bf57642a027b966ae920d5a926d26ccb33a68"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/artifacts/fonts/ZCOOLKuaiLe-Regular.ttf",
+    "bytes": 1514968,
+    "sha256": "812a6fc1fe54b6d73a419245c32dfeba8aa33104d5be90d1cf6af082007cb71d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/artifacts/frame-0.png",
+    "bytes": 813594,
+    "sha256": "1dbfe01f500a7bb8c1de1037c45f694ce920715382ab85d9ddaea50672b6cc59"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/artifacts/frame-2.73.png",
+    "bytes": 820813,
+    "sha256": "e57f733bb2152583a6eeac6daefe20c957e4097a1399e0f2fa31c60b83fd91da"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/artifacts/frame-5.91.png",
+    "bytes": 824184,
+    "sha256": "820b55a75dd620f68efe3771fcb9b529010545ebc8c3ab380110dc69ab8a0706"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/artifacts/index.html",
+    "bytes": 73469,
+    "sha256": "1a64319b0bea0d0d31133e2e9b5ae2f4a2f8611e9bf2d777a3c7e688fa6a4a1c"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/artifacts/probe.json",
+    "bytes": 7657,
+    "sha256": "32cb2a2455c3069262ab6ff1c7936bc4d794f70eefe7d6d05342792cab0e9229"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/artifacts/slots.json",
+    "bytes": 14588,
+    "sha256": "685986e3461d0382a9bb239d0f8d5064512aa8b429527e6f078e71c31467b612"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/blind.patch",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/browser.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/capture.json",
+    "bytes": 251,
+    "sha256": "bf1c2e0644fcd9ed8c4468c6c246e8f84742cfb540617164ba41e90273dd9e4b"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/events.jsonl",
+    "bytes": 99218,
+    "sha256": "e92fafd8760d371f6f74908dd3e41d0493d9970bfa7476ab6e46fade99285db3"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/last.txt",
+    "bytes": 274,
+    "sha256": "4b46d96475c4bfd0ed25cc64a5ef221c756d9761f18d24908f345a45fe59ea35"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/patch.diff",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/probe.json",
+    "bytes": 8009,
+    "sha256": "07046816f8c989494b3f4dcde497f38c5f70cf0e5a3ce374e08e20e0ede953ca"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/result.json",
+    "bytes": 6784,
+    "sha256": "f0fc3a1907767c820511b265c73359573d66396514927184ce0edc16280e92ae"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/rollout.jsonl",
+    "bytes": 346740,
+    "sha256": "dee8fa52dc126de1ffc83e4ab0d94099f55dbb4af2a3ea5c9d992f4dcac0ce3e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-08/stderr.log",
+    "bytes": 1034,
+    "sha256": "d65d277dbee5fd50e522e1a7adc5b8769e8d0bfcd216ae750f41d48f47db029b"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/artifacts/fonts/Baloo2.ttf",
+    "bytes": 683200,
+    "sha256": "d47a6852548059b1db49a1319d06d499d546c3fa2237cf9eee9c43c8abb025c2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/artifacts/fonts/fonts.css",
+    "bytes": 335,
+    "sha256": "41c9c47cf8e681573717fbef3438eb070dd3420e3951459b4c1cca6c43c61f59"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/artifacts/fonts/LongCang-Regular.ttf",
+    "bytes": 5162508,
+    "sha256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/artifacts/fonts/OFL-Baloo2.txt",
+    "bytes": 4477,
+    "sha256": "7350acb49e7246c66cbbbb8ca2287f5a7c8bc912cbc26a820de1fab0baab59de"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/artifacts/fonts/OFL-LongCang.txt",
+    "bytes": 4483,
+    "sha256": "98e35ae1e3a953dfdaa2c40fb1face14b37088ed074daeab03e80dcb5fefa2bd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/artifacts/fonts/OFL-ZCOOLKuaiLe.txt",
+    "bytes": 4491,
+    "sha256": "0df30c66002ff63ff435bd36139bf57642a027b966ae920d5a926d26ccb33a68"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/artifacts/fonts/ZCOOLKuaiLe-Regular.ttf",
+    "bytes": 1514968,
+    "sha256": "812a6fc1fe54b6d73a419245c32dfeba8aa33104d5be90d1cf6af082007cb71d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/artifacts/frame-0.png",
+    "bytes": 775973,
+    "sha256": "e0183e500946e0b67a135efcc11847496e29809df354513e9b74dc1c2ee830a4"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/artifacts/frame-2.73.png",
+    "bytes": 783604,
+    "sha256": "977301dfe37d48f6da115eab799faca63f521f248100170af2aca80c493c7771"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/artifacts/frame-5.91.png",
+    "bytes": 785664,
+    "sha256": "6e51a815f24eae934878e04407e580193a4f904856750c453a9cb451eb8b4854"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/artifacts/index.html",
+    "bytes": 74071,
+    "sha256": "6d0f51ad7e227a0419081280aa287351cfa85e14d40e28779ec6182ba32c287f"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/artifacts/probe.json",
+    "bytes": 7657,
+    "sha256": "671cccf99fe678d1506b8886646a7560949987c475603d03677173144fdeca50"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/artifacts/slots.json",
+    "bytes": 15168,
+    "sha256": "13957078b2e539c918ad5e8a2c02ab85327755e2d219299967adc770dbdc615b"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/blind.patch",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/browser.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/capture.json",
+    "bytes": 251,
+    "sha256": "2ed535a917ea040f5b645cd1e3af5bdbd68e8edd8be1a2078b512c13b6761832"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/events.jsonl",
+    "bytes": 123295,
+    "sha256": "c8e2c7efb9096ab93a14cc8923fc12225de36d126abf3f513116d688d8747f01"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/last.txt",
+    "bytes": 362,
+    "sha256": "4b01bdb5dc96221144e0220aa2c95f03fa16a3447f0f821f68a53b1920ae1f08"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/patch.diff",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/probe.json",
+    "bytes": 8009,
+    "sha256": "e4fcaf45b874dc1d35a4fc71b7485b1de5d0e4efd989a65996d8ecb9875e66b7"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/result.json",
+    "bytes": 6784,
+    "sha256": "d9a5962562b0c0b9e67864d41dab96a6d892314dc59dcf88bc0dd7fe00d194c4"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/rollout.jsonl",
+    "bytes": 380802,
+    "sha256": "6fcae3985552c547d74b8df4dae7f173f4a530e81538750b3a1c73344f682da3"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-09/stderr.log",
+    "bytes": 1218,
+    "sha256": "da5cb8bb8a19df5bacf3258ef9a846c9ec5ecbf68a04b18affe0e175be9317ad"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/artifacts/fonts/Baloo2.ttf",
+    "bytes": 683200,
+    "sha256": "d47a6852548059b1db49a1319d06d499d546c3fa2237cf9eee9c43c8abb025c2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/artifacts/fonts/fonts.css",
+    "bytes": 335,
+    "sha256": "41c9c47cf8e681573717fbef3438eb070dd3420e3951459b4c1cca6c43c61f59"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/artifacts/fonts/LongCang-Regular.ttf",
+    "bytes": 5162508,
+    "sha256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/artifacts/fonts/OFL-Baloo2.txt",
+    "bytes": 4477,
+    "sha256": "7350acb49e7246c66cbbbb8ca2287f5a7c8bc912cbc26a820de1fab0baab59de"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/artifacts/fonts/OFL-LongCang.txt",
+    "bytes": 4483,
+    "sha256": "98e35ae1e3a953dfdaa2c40fb1face14b37088ed074daeab03e80dcb5fefa2bd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/artifacts/fonts/OFL-ZCOOLKuaiLe.txt",
+    "bytes": 4491,
+    "sha256": "0df30c66002ff63ff435bd36139bf57642a027b966ae920d5a926d26ccb33a68"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/artifacts/fonts/ZCOOLKuaiLe-Regular.ttf",
+    "bytes": 1514968,
+    "sha256": "812a6fc1fe54b6d73a419245c32dfeba8aa33104d5be90d1cf6af082007cb71d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/artifacts/frame-0.png",
+    "bytes": 759563,
+    "sha256": "31bbb9694648ed8b84f9fcca420236aaa6e1608069e43f16cd87f7c0b1e26cf2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/artifacts/frame-2.73.png",
+    "bytes": 765440,
+    "sha256": "88b3d13d71bf6e8f681a4af12448e3430d826810bd9e51432f5482abc084c6b4"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/artifacts/frame-5.91.png",
+    "bytes": 766705,
+    "sha256": "4457f9a25bc312ae80adc04390610a1d7186cf5793568fcfd7a7e361fd82eb13"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/artifacts/index.html",
+    "bytes": 74508,
+    "sha256": "b32545f541d93ff730abda12de27734a21fdd13deaa20562922731b13552ee87"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/artifacts/probe.json",
+    "bytes": 7677,
+    "sha256": "37ca9817bad3412b464a452f9e8b782fc146bb4cabb0fada796035f06d0a0170"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/artifacts/slots.json",
+    "bytes": 15555,
+    "sha256": "270386516643b0e8854d2608decf2dd9ee3df1252559131e86369e1325cedb7d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/blind.patch",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/browser.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/capture.json",
+    "bytes": 251,
+    "sha256": "91c0b18ecec435d36d5eb3d72240cedee254044ccb9f5ea24c702ce4fdfd1d1a"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/events.jsonl",
+    "bytes": 270083,
+    "sha256": "851389c61fbc40d6378047a42ce58285ccc94c8cf893ac013f59ec85b4cb7cd5"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/last.txt",
+    "bytes": 275,
+    "sha256": "5ed7b18b144c98860569b0893ea407590e4d30b9b82a99c00258a0f7f12eaa7d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/patch.diff",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/probe-infrastructure-attempt.json",
+    "bytes": 183,
+    "sha256": "effa3908a2e9e32f0ea8c9e38dfbcf2062926ba37cefbf01417ad7ddbb176b86"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/probe.json",
+    "bytes": 8029,
+    "sha256": "fb92ed44a34f720ef5dd07e2af8165660da6e6bcc5a9f15ce8b7c58080e5ae02"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/result.json",
+    "bytes": 8088,
+    "sha256": "e7b55b08f08237cee6347aa2398e3b5d160645381c848331eadeb1e3c031c45e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/rollout.jsonl",
+    "bytes": 500886,
+    "sha256": "10600174b809bc17e6b89fcb18b655e164e2142a2eadc5e394eac48e07590c01"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-10/stderr.log",
+    "bytes": 1034,
+    "sha256": "f31591ba11a578118f86d743a9bdbab075af7de1be29850db13189d5521a95e7"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/artifacts/fonts/Baloo2.ttf",
+    "bytes": 683200,
+    "sha256": "d47a6852548059b1db49a1319d06d499d546c3fa2237cf9eee9c43c8abb025c2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/artifacts/fonts/fonts.css",
+    "bytes": 335,
+    "sha256": "41c9c47cf8e681573717fbef3438eb070dd3420e3951459b4c1cca6c43c61f59"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/artifacts/fonts/LongCang-Regular.ttf",
+    "bytes": 5162508,
+    "sha256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/artifacts/fonts/OFL-Baloo2.txt",
+    "bytes": 4477,
+    "sha256": "7350acb49e7246c66cbbbb8ca2287f5a7c8bc912cbc26a820de1fab0baab59de"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/artifacts/fonts/OFL-LongCang.txt",
+    "bytes": 4483,
+    "sha256": "98e35ae1e3a953dfdaa2c40fb1face14b37088ed074daeab03e80dcb5fefa2bd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/artifacts/fonts/OFL-ZCOOLKuaiLe.txt",
+    "bytes": 4491,
+    "sha256": "0df30c66002ff63ff435bd36139bf57642a027b966ae920d5a926d26ccb33a68"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/artifacts/fonts/ZCOOLKuaiLe-Regular.ttf",
+    "bytes": 1514968,
+    "sha256": "812a6fc1fe54b6d73a419245c32dfeba8aa33104d5be90d1cf6af082007cb71d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/artifacts/frame-0.png",
+    "bytes": 795227,
+    "sha256": "96d9438e22922528c8f141b1f05747ed3c41dde3544d20edd95e784fbede1f4a"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/artifacts/frame-2.73.png",
+    "bytes": 802613,
+    "sha256": "158659a9120a36324fc74c01bc04819c68a9791c71e8ea6fd90d104fc82b20fd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/artifacts/frame-5.91.png",
+    "bytes": 802416,
+    "sha256": "865ac58affe438cfc5e795dddeded34596f7dc081784453dfd9e5e510145b40b"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/artifacts/index.html",
+    "bytes": 74519,
+    "sha256": "4418df58f067b3744fc48d9eedd32650798309d93c8e2ef15ad244ef68852057"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/artifacts/probe.json",
+    "bytes": 7657,
+    "sha256": "2d1d3f0b8bc58fc43920b00614321ad353bc4b8b884fe0efdcf7ea46f2d66726"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/artifacts/slots.json",
+    "bytes": 15530,
+    "sha256": "f72f9846feb87fbf5e6eabb00f699b227d03c3bc4583b3e68120a0ba88b4a36a"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/blind.patch",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/browser.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/capture.json",
+    "bytes": 251,
+    "sha256": "f4a10ea71fbe9846d5ecc583c773b46002d235faedb098eeba0de8733cd0a20e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/events.jsonl",
+    "bytes": 238438,
+    "sha256": "d766bc7b033299a8f75a995ac480fbaab74673f5eda13b71ef7dd79fd0d36212"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/last.txt",
+    "bytes": 318,
+    "sha256": "b9d1904bebca574703789be3e7b66b9f74fc46229d7691865a00243788d2d070"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/patch.diff",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/probe-infrastructure-attempt.json",
+    "bytes": 183,
+    "sha256": "e8e3a2b04c31b94b2fa3ff6046ada6700b00b9858173dc9c44fa0fb8dc1ec9a8"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/probe.json",
+    "bytes": 8009,
+    "sha256": "6da3ab67f76f4f435969b118f90a349afed397b481807ee40ce4b776a6943302"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/result.json",
+    "bytes": 8088,
+    "sha256": "ada7c898a352775b83058c3cab6991f1618cd3c944d56f7efff700a30d021679"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/rollout.jsonl",
+    "bytes": 460290,
+    "sha256": "ffe02dcbb7e3f69132c7bd289bcefd5313075e01320b3568620f757aa33d1e71"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-11/stderr.log",
+    "bytes": 1034,
+    "sha256": "14d5af6b96a84d5dea31e578724b4ecd90f495ceb15716d69bd940f0d280c513"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/artifacts/fonts/Baloo2.ttf",
+    "bytes": 683200,
+    "sha256": "d47a6852548059b1db49a1319d06d499d546c3fa2237cf9eee9c43c8abb025c2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/artifacts/fonts/fonts.css",
+    "bytes": 335,
+    "sha256": "41c9c47cf8e681573717fbef3438eb070dd3420e3951459b4c1cca6c43c61f59"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/artifacts/fonts/LongCang-Regular.ttf",
+    "bytes": 5162508,
+    "sha256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/artifacts/fonts/OFL-Baloo2.txt",
+    "bytes": 4477,
+    "sha256": "7350acb49e7246c66cbbbb8ca2287f5a7c8bc912cbc26a820de1fab0baab59de"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/artifacts/fonts/OFL-LongCang.txt",
+    "bytes": 4483,
+    "sha256": "98e35ae1e3a953dfdaa2c40fb1face14b37088ed074daeab03e80dcb5fefa2bd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/artifacts/fonts/OFL-ZCOOLKuaiLe.txt",
+    "bytes": 4491,
+    "sha256": "0df30c66002ff63ff435bd36139bf57642a027b966ae920d5a926d26ccb33a68"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/artifacts/fonts/ZCOOLKuaiLe-Regular.ttf",
+    "bytes": 1514968,
+    "sha256": "812a6fc1fe54b6d73a419245c32dfeba8aa33104d5be90d1cf6af082007cb71d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/artifacts/frame-0.png",
+    "bytes": 785379,
+    "sha256": "408b243a82d96b0e59c41dc8fba3fff4faf38243f5544655c44c5ab7b1b6c7b9"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/artifacts/frame-2.73.png",
+    "bytes": 790848,
+    "sha256": "4a156599315b60a4af17c2c4fd77fd6a8e3d27e28c5d9bde9c2bf35e857acf00"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/artifacts/frame-5.91.png",
+    "bytes": 794893,
+    "sha256": "082140252aa171ec1de4ac971b8c4ad78b187f9222607c6b8f81245f1dddc9dc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/artifacts/index.html",
+    "bytes": 73636,
+    "sha256": "e21a3be0c1a6136974b60ad068199421640e2a40eca4604510514d81644233ad"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/artifacts/probe.json",
+    "bytes": 7657,
+    "sha256": "671cccf99fe678d1506b8886646a7560949987c475603d03677173144fdeca50"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/artifacts/slots.json",
+    "bytes": 14663,
+    "sha256": "356d2559e69041a22b31ffd8a1cb2206f384b44cc9aa478d69d2b11ed352b63a"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/blind.patch",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/browser.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/capture.json",
+    "bytes": 251,
+    "sha256": "1d24b2050c64480fcc3eadf82863b82ad70ece796e8a194d5cda181941386ea0"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/events.jsonl",
+    "bytes": 112882,
+    "sha256": "ee18f41fcb69da050acfae91e37a467c7e4671d70b76cfd2f97356716963b2e9"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/last.txt",
+    "bytes": 350,
+    "sha256": "449e443c6a16f4506c6eaa241f029759b6b171d5ccb2df2bf15b7c60c2bd5234"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/patch.diff",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/probe.json",
+    "bytes": 8009,
+    "sha256": "e4fcaf45b874dc1d35a4fc71b7485b1de5d0e4efd989a65996d8ecb9875e66b7"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/result.json",
+    "bytes": 6784,
+    "sha256": "aae8286be34c2bc4b36bb4106f144834b43c2d3cfc23f33d3bd256cf692439a2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/rollout.jsonl",
+    "bytes": 373170,
+    "sha256": "77886af9b7475194d9458fc4a743486e2205f10abe925c2890d6057e49aa363c"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-12/stderr.log",
+    "bytes": 1034,
+    "sha256": "25ee8077fa47eeb01af255c770a99344d223e346bed109663372aa45fae8649e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-13/blind.patch",
+    "bytes": 5174,
+    "sha256": "b76570b6022a1dad1571d3974c3d7f1cf79fdff5f3577d988fa15a8a465887d6"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-13/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-13/capture.json",
+    "bytes": 251,
+    "sha256": "31bbd4600b09e1bcf55396dbde50a74a5535bef5769fec3263554a9d08407798"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-13/events.jsonl",
+    "bytes": 56751,
+    "sha256": "b384804a40dcc2996a554e1f8bd298891e1f807a27efd866a411cb8c6a1b8752"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-13/last.txt",
+    "bytes": 530,
+    "sha256": "9fd6e389f70899b6156cf5ee243abf1d652f181e67729572652a18665967a24c"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-13/patch.diff",
+    "bytes": 5236,
+    "sha256": "3130cdec03f89a5da06cff425b21297485bd675b38ced7e5ae3b10661ed7ade9"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-13/probe.json",
+    "bytes": 2526,
+    "sha256": "42f2c7b634fe6bfd868dd9f5f63a5fda48575f01484e252bec696f3fcc03590a"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-13/result.json",
+    "bytes": 6782,
+    "sha256": "17b280e1aca8b02b438bd8e0b5569cdc470ed5c945a37b760738c47d256819b2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-13/rollout.jsonl",
+    "bytes": 301360,
+    "sha256": "e4a1e2bcbd63efe47148fe17d6913fdfecafc4d41c412dff55da69f4d90780b1"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-13/stderr.log",
+    "bytes": 1785,
+    "sha256": "13fd0577424054ce021f4676584f81608a477c620a366efba0879ba5ed90d802"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-14/blind.patch",
+    "bytes": 5009,
+    "sha256": "48d8b1577e48f14d9fcfdcfb81c38c178c2038f74a5e32b945f52bce96cc1bbd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-14/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-14/capture.json",
+    "bytes": 251,
+    "sha256": "89e3f327db5ac99f6d5e290b9bc3b2fa6ed6905311ecba7fb53c8f7f867d8377"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-14/events.jsonl",
+    "bytes": 285919,
+    "sha256": "ec17332e5e593603d7877e583dd20574a0ff2686404708c380e8434a907eafd4"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-14/last.txt",
+    "bytes": 587,
+    "sha256": "559b85bd92e5bae36b1805497e9491c011ec01fdd3685595d2e76841fbe61470"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-14/patch.diff",
+    "bytes": 5071,
+    "sha256": "525b55471b957f5c1812ad92c44a864b823abbc87cee4f8c9640942b4d76655c"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-14/probe.json",
+    "bytes": 2526,
+    "sha256": "7e47917b0d0f45a96966b7df92e3b3e9777c331d0de02c374eb8555cec27c247"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-14/result.json",
+    "bytes": 8086,
+    "sha256": "6d40e84f3564798424b637dd7790afb89bc3349fa00ecb4cecdd6843e927ebb3"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-14/rollout.jsonl",
+    "bytes": 535109,
+    "sha256": "f59f43b6680dd52c9a9bfadae6872c128535e11c361c41204ef95dec37a2c7dd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-14/stderr.log",
+    "bytes": 1499,
+    "sha256": "18a50f49874a62325b51d7fc2e10c3ecd4f1a923dd1fabbc51b86ffb33525f7f"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/artifacts/fonts/Baloo2.ttf",
+    "bytes": 683200,
+    "sha256": "d47a6852548059b1db49a1319d06d499d546c3fa2237cf9eee9c43c8abb025c2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/artifacts/fonts/fonts.css",
+    "bytes": 335,
+    "sha256": "41c9c47cf8e681573717fbef3438eb070dd3420e3951459b4c1cca6c43c61f59"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/artifacts/fonts/LongCang-Regular.ttf",
+    "bytes": 5162508,
+    "sha256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/artifacts/fonts/OFL-Baloo2.txt",
+    "bytes": 4477,
+    "sha256": "7350acb49e7246c66cbbbb8ca2287f5a7c8bc912cbc26a820de1fab0baab59de"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/artifacts/fonts/OFL-LongCang.txt",
+    "bytes": 4483,
+    "sha256": "98e35ae1e3a953dfdaa2c40fb1face14b37088ed074daeab03e80dcb5fefa2bd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/artifacts/fonts/OFL-ZCOOLKuaiLe.txt",
+    "bytes": 4491,
+    "sha256": "0df30c66002ff63ff435bd36139bf57642a027b966ae920d5a926d26ccb33a68"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/artifacts/fonts/ZCOOLKuaiLe-Regular.ttf",
+    "bytes": 1514968,
+    "sha256": "812a6fc1fe54b6d73a419245c32dfeba8aa33104d5be90d1cf6af082007cb71d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/artifacts/frame-0.png",
+    "bytes": 800461,
+    "sha256": "7f7005321d47c1ee1bae45829c08c68c6cd68d2fdc89732f1604e0fab7ca31a0"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/artifacts/frame-2.73.png",
+    "bytes": 806565,
+    "sha256": "4de6d36646fff55de20e616909c031173e96bda6a4bdb7adfc5275093d8954e4"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/artifacts/frame-5.91.png",
+    "bytes": 808717,
+    "sha256": "481abc7592d9ba8f4f10a0f4eaf54925a7b8141e26fa346bff5518e7b4e29ce4"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/artifacts/index.html",
+    "bytes": 74652,
+    "sha256": "3f2188640e863f968481c90647cbab533ee07edb2c70de1d21792022f8f08f91"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/artifacts/probe.json",
+    "bytes": 7652,
+    "sha256": "f15b6b9c75e6b49956bf52e6d3df57d89bd56f61b0a4d3a490bdc4230eff09a3"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/artifacts/slots.json",
+    "bytes": 15733,
+    "sha256": "dae375abca8808176a60b64892f6c48a8de7e2056a5a2dff18e4df66a61f2387"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/blind.patch",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/browser.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/capture.json",
+    "bytes": 251,
+    "sha256": "4470eb93f8fca7cbb154ee531bcf727c827b9a85278d2ea1ce81261b6dfad5f7"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/events.jsonl",
+    "bytes": 126534,
+    "sha256": "649aab2d47e618ef8bc3f317120951860c97f92ebfee7478127dd37c4d16f4d5"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/last.txt",
+    "bytes": 331,
+    "sha256": "40e267ce3b9fc7abdba0a8c194f3d06919a6f568b9f4ff0bb6f75c96c9ea1000"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/patch.diff",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/probe.json",
+    "bytes": 8004,
+    "sha256": "863437c21dff98e9539d8c1d33812a858ddd86530a30323989a7bd25f6d4265c"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/result.json",
+    "bytes": 6784,
+    "sha256": "2cea4e92ca6a1728edd7cc08ef30699e494e78140929bb99deece89560854d6e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/rollout.jsonl",
+    "bytes": 388335,
+    "sha256": "8d0bcac91dd35fe4261e3fb288a7e9462683034bf7f5761c2c2389e98e751bc4"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-15/stderr.log",
+    "bytes": 1034,
+    "sha256": "6c3e9fa9c10cff6bc617e1ea6ea5c751392f74b604f43b31ba7909e92765dcd3"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/artifacts/fonts/Baloo2.ttf",
+    "bytes": 683200,
+    "sha256": "d47a6852548059b1db49a1319d06d499d546c3fa2237cf9eee9c43c8abb025c2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/artifacts/fonts/fonts.css",
+    "bytes": 335,
+    "sha256": "41c9c47cf8e681573717fbef3438eb070dd3420e3951459b4c1cca6c43c61f59"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/artifacts/fonts/LongCang-Regular.ttf",
+    "bytes": 5162508,
+    "sha256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/artifacts/fonts/OFL-Baloo2.txt",
+    "bytes": 4477,
+    "sha256": "7350acb49e7246c66cbbbb8ca2287f5a7c8bc912cbc26a820de1fab0baab59de"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/artifacts/fonts/OFL-LongCang.txt",
+    "bytes": 4483,
+    "sha256": "98e35ae1e3a953dfdaa2c40fb1face14b37088ed074daeab03e80dcb5fefa2bd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/artifacts/fonts/OFL-ZCOOLKuaiLe.txt",
+    "bytes": 4491,
+    "sha256": "0df30c66002ff63ff435bd36139bf57642a027b966ae920d5a926d26ccb33a68"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/artifacts/fonts/ZCOOLKuaiLe-Regular.ttf",
+    "bytes": 1514968,
+    "sha256": "812a6fc1fe54b6d73a419245c32dfeba8aa33104d5be90d1cf6af082007cb71d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/artifacts/frame-0.png",
+    "bytes": 783606,
+    "sha256": "949694dff17fcb2db9ae2abec46ed74b805ff3996c22f7019659052f88e1ed65"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/artifacts/frame-2.73.png",
+    "bytes": 788937,
+    "sha256": "8425ba7f3b2cdf0057fe36e41e806b38c2bdc330e186fa8f07edd5ba9949bb2b"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/artifacts/frame-5.91.png",
+    "bytes": 790772,
+    "sha256": "82b226296e80a393f94aee1b8819371c98be3d03af332bf32a3d53b1b469c4ca"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/artifacts/index.html",
+    "bytes": 80958,
+    "sha256": "edac2a5c571914ce474e6dca653200af96fba22a2806f329647bd8f2219b0edc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/artifacts/probe.json",
+    "bytes": 7657,
+    "sha256": "671cccf99fe678d1506b8886646a7560949987c475603d03677173144fdeca50"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/artifacts/slots.json",
+    "bytes": 22007,
+    "sha256": "3b3e4cd92fd4a560e9cfd02ab051ca6bec93f114971327ea195aeb10d1c4949d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/blind.patch",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/browser.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/capture.json",
+    "bytes": 251,
+    "sha256": "1f354af438b58946c45d9546ace63528cc8c265a4b9c5a7c9a04e888710ec13d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/events.jsonl",
+    "bytes": 101465,
+    "sha256": "ea30159b224cce3841e7a781049b996477107657efe115896ac1f59195aeae52"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/last.txt",
+    "bytes": 365,
+    "sha256": "4801c92bcdf4b1aa366172f151418f119b58b0f3e22fdcaf49ad34f516a6371c"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/patch.diff",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/probe.json",
+    "bytes": 8009,
+    "sha256": "e4fcaf45b874dc1d35a4fc71b7485b1de5d0e4efd989a65996d8ecb9875e66b7"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/result.json",
+    "bytes": 6784,
+    "sha256": "dcc11867d314a9844bd165a7539aa05625e76f16b5229e8934eee51bfa067d1c"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/rollout.jsonl",
+    "bytes": 354053,
+    "sha256": "9b1d4bfab2b9573b1549c5d6bb383631d9eaee298c49833446b5763bebdfc8a6"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-16/stderr.log",
+    "bytes": 1411,
+    "sha256": "bdf6f4b4123ad673e92fdf67bdd90820e57ec564a96fe2f12dd0172ecf76de6d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-17/blind.patch",
+    "bytes": 5231,
+    "sha256": "3ec7a9af51264a734bd7e7609a22af5d4bc4711e23a5cc5222fea49bc00d6107"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-17/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-17/capture.json",
+    "bytes": 251,
+    "sha256": "2683d11309ffceeaee5567db4e792dc15e0285f9b8398f6d1cf8d1c84bd6d818"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-17/events.jsonl",
+    "bytes": 108440,
+    "sha256": "c36e70cdeced71ce403261e3e315be95a3f27b814dca001ed8a1485d33f27dbc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-17/last.txt",
+    "bytes": 659,
+    "sha256": "82d61b493fa9323650e6ef26dc5d1b1a36a31d0394e6aa305168bcfc41d45e18"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-17/patch.diff",
+    "bytes": 5293,
+    "sha256": "1a89ed7e118b24e1484583051a53c84e58dcdd5aec950e77a3f2abca03cddc79"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-17/probe.json",
+    "bytes": 3252,
+    "sha256": "7697d1236411afd73b36e87c823212c1ffd5c209d1c123c9015db80395cbeef5"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-17/result.json",
+    "bytes": 6782,
+    "sha256": "6ecca97c887949343d0083a833147d0d9f690543f1c63247603ed33c0bd53008"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-17/rollout.jsonl",
+    "bytes": 387214,
+    "sha256": "34b86c9ceb2d63f1077fb392bd980ad750f34574e197768c1d9274aed8d131d1"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-17/stderr.log",
+    "bytes": 1705,
+    "sha256": "3066ff0264a1a4ec7d7885cb60b72903bfff78fe2e80304715a6db1a5b15fa5e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-18/blind.patch",
+    "bytes": 5226,
+    "sha256": "8d27b559300ffb1618fe06f8a0aaf992ea8da579259b817b31af915e2fb29a08"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-18/build.stderr",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-18/capture.json",
+    "bytes": 251,
+    "sha256": "e6deba88a207eceefb44fa30a1f7dcf5e18c101a23a20b9b4f67ecae7c82b956"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-18/events.jsonl",
+    "bytes": 349782,
+    "sha256": "1e3e4085b9482c3716a882b99369174c38c7e2f1363be9f15926013a3746649c"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-18/last.txt",
+    "bytes": 581,
+    "sha256": "3cee000b1f2a8f03f8bdd4f2b12e2b9e95ef549be2e0e2b5da91f42a64b3a626"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-18/patch.diff",
+    "bytes": 5288,
+    "sha256": "61898ec6217045280640288c5d099455bf10cc9ca15340d21b2e8fd5c1c07146"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-18/probe.json",
+    "bytes": 2526,
+    "sha256": "fae55b82ce3217afa895d26d23a560eb4149c6adc732d2dfa8e202b6eba1c3b1"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-18/result.json",
+    "bytes": 8086,
+    "sha256": "41105f3398527954e7dbfcd12fa0ffef8ca8edbaeb197c2d63dbd143ee5fbd85"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-18/rollout.jsonl",
+    "bytes": 637233,
+    "sha256": "ee5ec02259a2fbe73377a9f307cf0d35027eb82b39420bf6a3b1ce34c384d1cc"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/case-18/stderr.log",
+    "bytes": 1694,
+    "sha256": "20af651b2afb45b8828164872287efafca6c73d6cf720b43604f4bda6bdf21b0"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/condition-A.bundle",
+    "bytes": 8932236,
+    "sha256": "e7b187af43515ba3132a22bae4b3ac08a9387bbe08cff683005bd9d040848e57"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/condition-B.bundle",
+    "bytes": 8474123,
+    "sha256": "cef1e357e088e07c406bb471e8469856f2d171e2666c286194e64e93305c0d5e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/condition-C.bundle",
+    "bytes": 8468844,
+    "sha256": "4573cbe090cbbd27704071d9a8c4e048991ace48fde4d53c4bc82ceb6dfb72a0"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/contracts-integration.log",
+    "bytes": 357,
+    "sha256": "2f5f6fc30bc40c906f4dbdc4eebdc1d33b9023487aa61ce9e46f02f5cbcbdc0e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/contracts-regression-final.log",
+    "bytes": 346,
+    "sha256": "37dd63efc944abcb11c8c18ab89f76a5c41465622fe04bb773fc5c8967c9b5cf"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/contracts-regression.log",
+    "bytes": 12366,
+    "sha256": "f1d0816a9e5a7019c15f85e683b6b73ce4aecdc1b7a54188b92b1ab3d2a9c9cd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/frozen-runner.py",
+    "bytes": 20109,
+    "sha256": "e7273b9be9a232823f1fc56f48a4904192e5c3807c8ce91c334e7fd0b60cba1a"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/full-suite-before-assertion-update.log",
+    "bytes": 11434,
+    "sha256": "9b3c21f2553080b37c92b4b8371e1031a4047a41264a5f80b8791eff7ade6de2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/full-suite-final.log",
+    "bytes": 4173,
+    "sha256": "3acc0fd62f40a2edf828db63899e64833cbf796a6bd6656e132b3b5de62c72cd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/full-suite.log",
+    "bytes": 4178,
+    "sha256": "34ed29625bd755b5810b41c4ab4817571db3d6da76fb511478784019cc4e7b6a"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/infrastructure-corrections.json",
+    "bytes": 217,
+    "sha256": "5de7ad3db6211be89c1242b0c51af234d93474e0efa87b11503086892c74af7d"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/judge-diagram/events.jsonl",
+    "bytes": 27765,
+    "sha256": "5ab556dc63bfb4a73f6b154565ba8216aad2baa381e2c3c6a6c69ef770ab7ab2"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/judge-diagram/grade.json",
+    "bytes": 3026,
+    "sha256": "32b0582f5265b985cf7e1b263c62b535de81cba0b857ad4fec91c0145a85237e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/judge-diagram/last.txt",
+    "bytes": 2472,
+    "sha256": "d23b33d6b50fcf5d57928fcf571b4eb94a6f65c9bf0b28b6ef6890fb4fde906b"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/judge-diagram/rollout.jsonl",
+    "bytes": 28886651,
+    "sha256": "47c0a70193299976ecde498d056c86ac202261fa5f5481696946aeadf0701230"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/judge-diagram/session.json",
+    "bytes": 5779,
+    "sha256": "9eb6baa7c5f2a4a7cd165331fa1c52bf2069b08f74569be1bbb588d561ec2d63"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/judge-diagram/stderr.log",
+    "bytes": 1034,
+    "sha256": "01faf5e07a2c54846745cf4dd07ddfcd7e08e826191c9ea10f6acd0b365527d3"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/judge-scope/events.jsonl",
+    "bytes": 80056,
+    "sha256": "d9c9b650b7ac6007a98cec6eb2215dade8827dbc3bea0eb789c13e654c21be17"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/judge-scope/grade.json",
+    "bytes": 3412,
+    "sha256": "8689e62ab9655e344c9197e8487af1f6437e78ab7814b84a53f25ab4cbad1670"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/judge-scope/last.txt",
+    "bytes": 3335,
+    "sha256": "78cc7dc5c29c653505ed653e35764285d276c00bfd5777a60daed79a633ee68b"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/judge-scope/rollout.jsonl",
+    "bytes": 287838,
+    "sha256": "d423da00ce1f9767062b5338b6ac8941e1caa69b21e67167b427646a8280d7c1"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/judge-scope/session.json",
+    "bytes": 5775,
+    "sha256": "f610fc8735f2d85861546845e021fc42d7e861a15c24894c429946db474051b0"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/judge-scope/stderr.log",
+    "bytes": 1034,
+    "sha256": "d2ab1225d36f7a59cc48f8a8af4b7ba48fd192350ee38013aa153ad992dccd0c"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/registration.json",
+    "bytes": 8454,
+    "sha256": "b5ce42751d58408c76eda7540216ff670243f8367bae0923966160d53f3d27dd"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/registration.sha256",
+    "bytes": 66,
+    "sha256": "20dbeb8fe9ccfa0c5c6d26ad2163f2370200201735feacd799f6bcb0e1436a9b"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/request-admission/behavior.log",
+    "bytes": 339,
+    "sha256": "8ae92b39dbc084a1b7b4a2a664a257f08cae7718995b29f8b332497402e211ef"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/request-admission/lean.log",
+    "bytes": 636,
+    "sha256": "51a1c28ef087f0592354203b19ea455df1e7bd380bd1fa3a5438feda74635763"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/request-admission/mutation.log",
+    "bytes": 1080,
+    "sha256": "1d14c6be15bae577d01ae56b618a2dda831c8be78c43c1708bffca1372c2d986"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/request-admission/report.json",
+    "bytes": 1544,
+    "sha256": "6489ea74e6aa864b3558e7210619eb5411c67861ec6b6545393c3e6b7d191d33"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/request-admission/RequestAdmission.audit.lean",
+    "bytes": 2985,
+    "sha256": "206b891d38b51d53f0e6dbc4989072cc4d6d3e9aa721b39d11eb0cb9e559f220"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/request-admission/restored.log",
+    "bytes": 339,
+    "sha256": "8ae92b39dbc084a1b7b4a2a664a257f08cae7718995b29f8b332497402e211ef"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/scorecard.json",
+    "bytes": 10492,
+    "sha256": "081d633ca750cb040c6a1aed8f3096b0d0b0d561316a2834ce3a1bc7ee080d3e"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/transcript-audit.json",
+    "bytes": 23351,
+    "sha256": "a34bcaebf1f48e6c0be0063a17264db36411bc15a65ff11557be87a7614e35c4"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/typed-prompt-regression-final.log",
+    "bytes": 194,
+    "sha256": "ebd9122d1f192a926dfbf58db05cc1b088d2e3f0ed04df1924d1a7895702bb55"
+  },
+  {
+    "path": "runtime/engineering/agent-text-ablation-20261204/typed-prompt-regression.log",
+    "bytes": 9298,
+    "sha256": "4fd4ca831469e75fd5043e38dd46141d123daf03a945f12e12ef47dd443167e7"
+  }
+]
