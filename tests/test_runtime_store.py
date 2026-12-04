@@ -132,6 +132,21 @@ def _demo_plan(root: Path):
     return plan
 
 
+@pytest.mark.parametrize('field,value', [
+    ('key', ''), ('summary', ' '), ('writer_role', ''), ('invalidation_rule', None),
+    ('consumer_roles', []), ('consumer_roles', 'lead'), ('consumer_roles', ['']),
+    ('scope', 'unknown'), ('lifecycle', 'session'),
+])
+def test_context_contract_rejects_missing_governance_and_mixed_lifetimes(field, value):
+    from manimind.models import ContextRecord, ContextScope
+    fields = dict(key='demo.fact', scope=ContextScope.LONG_TERM, summary='事实',
+        writer_role='lead', consumer_roles=['coordinator'], lifecycle='project',
+        invalidation_rule='source_changed')
+    fields[field] = value
+    with pytest.raises(ValueError):
+        ContextRecord(**fields)
+
+
 def test_persist_plan_snapshot_writes_core_files(tmp_path) -> None:
     plan = _demo_plan(tmp_path)
     paths = persist_plan_snapshot(
