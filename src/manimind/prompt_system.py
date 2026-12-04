@@ -15,6 +15,7 @@ from .context_assembly import (
     section,
 )
 from .models import PipelineStage, ProjectPlan
+from .contract_store import audio_output_contract
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 ROLE_PROMPT_DIR = _REPO_ROOT / "resources" / "prompts" / "roles"
@@ -54,10 +55,8 @@ def video_writing_research() -> str:
 
 
 def spoken_reading_instructions() -> tuple[str, str]:
-    skill = load_skill_prompt('speech-production')
-    readings = (SKILL_DIR/'speech-production/references/mathematical-readings.md').read_text(encoding='utf-8')
-    return tuple(skill+'\n\n'+readings+'\n\n'+(SHARED_PROMPT_DIR/name).read_text(encoding='utf-8')
-                 for name in ('spoken-reading.md', 'spoken-reading-audit.md'))
+    return tuple(json.dumps({'operation':name,'output_contract':audio_output_contract(name)},ensure_ascii=False)
+                 for name in ('spoken-reading','spoken-reading-audit'))
 
 
 def spoken_reading_input(plan: ProjectPlan, outline: list[dict]) -> dict:
@@ -96,9 +95,8 @@ def spoken_reading_input(plan: ProjectPlan, outline: list[dict]) -> dict:
 
 
 def narration_prosody_instructions() -> tuple[str, str]:
-    rules = (SHARED_PROMPT_DIR/'narration-prosody.md').read_text(encoding='utf-8')
-    return ('你负责断句规划，只输出规划契约，不自行审核。\n\n' + rules,
-            '你是独立断句审核者，只输出审核契约，不重新规划。\n\n' + rules)
+    return tuple(json.dumps({'operation':name,'output_contract':audio_output_contract(name)},ensure_ascii=False)
+                 for name in ('prosody','prosody-audit'))
 
 
 def load_role_prompt(role_id: str) -> str:

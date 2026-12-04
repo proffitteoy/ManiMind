@@ -204,7 +204,7 @@ def test_complete_narration_calls_tts_once_then_slices_the_same_pcm(plan,tmp_pat
     assert not (tmp_path/'unused.wav').exists()
 
 
-def test_audio_reuse_rejects_changed_spoken_skill_rules(plan,monkeypatch):
+def test_audio_reuse_rejects_changed_spoken_contract(plan,monkeypatch):
     from manimind import prompt_system
     from manimind.stages.audio import synthesize_and_build_timing
     from manimind.production_quality import require_audio_timing
@@ -221,7 +221,7 @@ def test_audio_reuse_rejects_changed_spoken_skill_rules(plan,monkeypatch):
     require_audio_timing(plan,script)
     instructions=prompt_system.spoken_reading_instructions()
     monkeypatch.setattr(prompt_system,'spoken_reading_instructions',
-        lambda:(instructions[0]+'\n更新读法规则',instructions[1]))
+        lambda:(json.dumps({**json.loads(instructions[0]),'contract_revision':2}),instructions[1]))
     with pytest.raises(ValueError,match='spoken_narration_policy_changed'):
         require_audio_timing(plan,script)
 
@@ -259,12 +259,11 @@ def test_api_spoken_reading_part_audits_exact_replacements_and_reuses_passed_art
     calls=[]
     def generate(**kwargs):
         payload=json.loads(kwargs['prompt']);calls.append(kwargs['role_id'])
-        prompt_name='spoken-reading.md' if kwargs['role_id']=='coordinator' else 'spoken-reading-audit.md'
-        prompt_path=Path(__file__).resolve().parents[1]/'resources/prompts/shared'/prompt_name
-        from manimind.prompt_system import load_skill_prompt
-        readings=(Path(__file__).resolve().parents[1]/'resources/skills/speech-production/references/mathematical-readings.md').read_text(encoding='utf-8')
-        assert kwargs['instructions']==load_skill_prompt('speech-production')+'\n\n'+readings+'\n\n'+prompt_path.read_text(encoding='utf-8')
-        assert all(tag in kwargs['instructions'] for tag in ('<positive_examples>','<counterexamples>','<worked_example>','JSON'))
+        from manimind.contract_store import audio_output_contract
+        operation='spoken-reading' if kwargs['role_id']=='coordinator' else 'spoken-reading-audit'
+        instructions=json.loads(kwargs['instructions'])
+        assert instructions['operation']==operation
+        assert instructions['output_contract']==audio_output_contract(operation)
         assert payload['full_narration']==source
         assert payload['source_spans']==[{k:r[k] for k in ('start_char','end_char','written')} for r in replacements]
         assert '138faa3fbdcc7c5c876d782776d06a81bc92016bb11e84ca96a7e59a3a02b6b9' not in kwargs['prompt']
@@ -342,7 +341,7 @@ def test_spoken_audit_drives_targeted_repair_and_reaudits_current_candidate(plan
                 assert audit['candidate_sha256']==hashlib.sha256(json.dumps(previous,ensure_ascii=False,
                     sort_keys=True,separators=(',',':')).encode()).hexdigest()
                 assert any(c['evidence']==blocked_evidence for c in audit['checks'])
-                assert '定向修复' in kwargs['instructions']
+                assert json.loads(kwargs['instructions'])['operation']=='spoken-reading'
             spoken='K N N' if len(calls)>=(5 if resume else 3) else 'K N N N'
             value={'source_sha256':payload['source_sha256'],'replacements':[{
                 'start_char':3,'end_char':6,'written':'KNN','spoken':spoken,'kind':'english'}],

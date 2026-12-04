@@ -7,6 +7,7 @@ import pytest
 from test_execution_control import plan
 from manimind.stages import audio as executor
 from manimind.execution_control import digest
+from manimind.contract_store import audio_output_contract
 from manimind.runtime_store import _write_json
 from manimind.tts import build_prosody_text
 
@@ -45,8 +46,10 @@ def install_model(monkeypatch, *, first_block=False, invalid_audit=False):
     def generate(**kwargs):
         payload=json.loads(kwargs['prompt'])
         calls.append((kwargs['role_id'],payload))
+        operation='prosody' if kwargs['role_id']=='coordinator' else 'prosody-audit'
+        assert json.loads(kwargs['instructions']) == {
+            'operation':operation,'output_contract':audio_output_contract(operation)}
         if kwargs['role_id']=='coordinator':
-            assert '断句' in kwargs['instructions']
             result={'source_sha256':payload['source_sha256'],'groups':[
                 {'text':'我们先观察局部结构，再比较不同尺度，','pause_after':'sentence'},
                 {'text':'最后检查结论。','pause_after':'none'}]}
