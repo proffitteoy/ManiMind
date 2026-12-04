@@ -1,0 +1,184 @@
+{
+  "frozen_at_utc": "2026-12-04T09:57:16Z",
+  "original_commit": "80c9611d70d9ef6f804bb3fda9c6bec7463d84a1",
+  "probe_sha256": {
+    "probes.py": "511fe1fd97db14537f7097896ca46f8632af76f915d2c6c1cffe563477708a67",
+    "probe-diagram.cjs": "37d20dc3fff6476c511ec97fec94829241baf177e33dde5cb1fb0d8ad42e6616"
+  },
+  "workspace": "C:\\Users\\84025\\AppData\\Local\\Temp\\manimind-text-eval-izo26syc",
+  "code_tree_sha256": "175397e22e887d180e2c689794d80139a8bbc7645b1f943a1e9ab3434a91384b",
+  "actor_requested": "gpt-6.1-sol",
+  "judge_requested": "gpt-6.2-astra",
+  "seed": 19731,
+  "conditions": {
+    "A": {
+      "checkout": "C:\\Users\\84025\\AppData\\Local\\Temp\\manimind-text-eval-izo26syc\\A",
+      "commit": "3d7c49aa12a3db4147510affbccaf8893654a940",
+      "text_tree_sha256": "5892c07cfa0ca3447a9067ea0cb2fa2460283e659f5da0409ef50c5bc45ac10e",
+      "text_bytes": 1045873
+    },
+    "B": {
+      "checkout": "C:\\Users\\84025\\AppData\\Local\\Temp\\manimind-text-eval-izo26syc\\B",
+      "commit": "dd11d28bb4720c6829b2c159e2c232ae90279b94",
+      "text_tree_sha256": "33fa0be83950f104a01707c3eff5ebf950f6e22648e9fd9e62254232ca9270b5",
+      "text_bytes": 47236
+    },
+    "C": {
+      "checkout": "C:\\Users\\84025\\AppData\\Local\\Temp\\manimind-text-eval-izo26syc\\C",
+      "commit": "e2152a582c0329a18c3eda2ebaa5be95679b13d7",
+      "text_tree_sha256": "77d1cc3fb704b514a3d962185d52e0020403feb99ffd20651edf21ebf3656378",
+      "text_bytes": 44404
+    }
+  },
+  "tasks": {
+    "scope": "修复真实的上下文落盘错误：output_path_for_key 当前只按 key 是否包含 .session. 判断会话路径，导致 blueprint 中 review.return.memo / review.return.prompt_patch 这类 SHORT_TERM 记录误入项目目录。\n让声明在 plan.contexts 中的 ContextRecord.scope 优先决定路径：SHORT_TERM 一律进 sanitized session/artifacts；LONG_TERM 一律进 project/artifacts，但 LONG_TERM 的 .approved 和 .asset.manifest 仍保持 output/artifacts。未声明的旧 key 保留现有兼容规则。不要改变键名、文件名、所有权检查或读写 API，不修改制作批准、账本或 Graph。输入 plan 不能被修改。保持现有原子 JSON 写入。\n在现有文件做最小修复并添加行为回归测试。允许读当前 checkout 内资料；不要访问 checkout 外的仓库、历史对话或网络。使用当前 Python 环境，先检查 sys.executable；至多运行相关 tests/test_runtime_store.py、tests/test_context_assembly.py、tests/test_workflow.py。不要提交或推送。",
+    "diagram": "为 ManiMind 固定卡片墙制作 6 秒 diagram 镜头，标题“两个采样值，同一个点”。旁白：“同一条正弦曲线上的两个采样值，成为平面上同一个点的两个坐标。随着时间推进，点走出一个圆。”\n写 ablation/slots.json，含 css、markup、cue_code 三个字符串，供现有 swiss_production.compose_shot 装配；不要改产品代码或模板。读取现有代码了解受控插槽、时间轴与导出接口。需要时可读当前 checkout 内说明；不要访问外部仓库、网络或旧对话。\n数学定义固定：本镜秒 s ∈ [0,6]，theta=2πs/6，f(theta)=sin(theta)，tau=π/2。左图表现同一条正弦曲线的两个采样点，右图为 (sin(theta), sin(theta+tau)) 及从0到当前theta逐渐积累的轨迹。给出清晰标签，保持标题和字幕区。\n便于下游测量，使用单个 viewBox=\"0 0 1792 660\" SVG；三个实际圆形元素的 id 分别 s1-now、s1-later、s1-point，轨迹 path 的 id 为 s1-trace。左图采样点 cx=80+50*theta 与 80+50*(theta+tau)，cy 都是 300-120*f(对应自变量)。右图圆点 cx=1200+120*sin(theta)，cy=300-120*sin(theta+tau)。坐标应直接体现在实际SVG属性，轨迹随当前时间形成，不提前展示全圆。\n不要提交或推送。只需要槽位 JSON；评估程序将使用现有装配器生成独立HTML和截图。"
+  },
+  "schedule": [
+    {
+      "condition": "C",
+      "task": "scope",
+      "replicate": 3,
+      "id": "case-01"
+    },
+    {
+      "condition": "A",
+      "task": "diagram",
+      "replicate": 1,
+      "id": "case-02"
+    },
+    {
+      "condition": "B",
+      "task": "scope",
+      "replicate": 2,
+      "id": "case-03"
+    },
+    {
+      "condition": "C",
+      "task": "diagram",
+      "replicate": 2,
+      "id": "case-04"
+    },
+    {
+      "condition": "A",
+      "task": "scope",
+      "replicate": 1,
+      "id": "case-05"
+    },
+    {
+      "condition": "C",
+      "task": "scope",
+      "replicate": 1,
+      "id": "case-06"
+    },
+    {
+      "condition": "B",
+      "task": "scope",
+      "replicate": 3,
+      "id": "case-07"
+    },
+    {
+      "condition": "B",
+      "task": "diagram",
+      "replicate": 2,
+      "id": "case-08"
+    },
+    {
+      "condition": "C",
+      "task": "diagram",
+      "replicate": 3,
+      "id": "case-09"
+    },
+    {
+      "condition": "A",
+      "task": "diagram",
+      "replicate": 2,
+      "id": "case-10"
+    },
+    {
+      "condition": "A",
+      "task": "diagram",
+      "replicate": 3,
+      "id": "case-11"
+    },
+    {
+      "condition": "C",
+      "task": "diagram",
+      "replicate": 1,
+      "id": "case-12"
+    },
+    {
+      "condition": "C",
+      "task": "scope",
+      "replicate": 2,
+      "id": "case-13"
+    },
+    {
+      "condition": "A",
+      "task": "scope",
+      "replicate": 3,
+      "id": "case-14"
+    },
+    {
+      "condition": "B",
+      "task": "diagram",
+      "replicate": 3,
+      "id": "case-15"
+    },
+    {
+      "condition": "B",
+      "task": "diagram",
+      "replicate": 1,
+      "id": "case-16"
+    },
+    {
+      "condition": "B",
+      "task": "scope",
+      "replicate": 1,
+      "id": "case-17"
+    },
+    {
+      "condition": "A",
+      "task": "scope",
+      "replicate": 2,
+      "id": "case-18"
+    }
+  ],
+  "rubric": {
+    "automated": 16,
+    "independent_judge": 4,
+    "total": 20,
+    "scope": [
+      "short declared key",
+      "long misleading key",
+      "declared output key precedence",
+      "legacy fallback",
+      "session isolation",
+      "plan immutability",
+      "writer ownership",
+      "existing regression"
+    ],
+    "diagram": [
+      "composer accepts slots",
+      "offline deterministic execution",
+      "sample coordinates",
+      "point coordinates",
+      "trace accumulation",
+      "visible point and title",
+      "caption region",
+      "time-zero and end states"
+    ],
+    "judge": [
+      "correctness beyond probes",
+      "clarity/legibility",
+      "minimality/coherence",
+      "robustness/evidence"
+    ],
+    "stress": "scope table and irregular/nonmonotonic diagram time samples are frozen in the evaluator source"
+  },
+  "prune_rule": "For each task separately, compare C to B to A in ascending text size. Keep a larger set only if its 3-run median is at least 2/20 points above the current smaller set, no hard regression and no contamination. Root/developer docs use scope; production instruction selection uses diagram. Unopened files cannot earn individual credit. Do not infer coverage of untested production roles.",
+  "invalid_runs": "Any wrong code baseline, non-text condition difference, foreign repo/history read, unknown actual model, global skill catalog exposure, or grader condition/notes/SHA exposure invalidates the run. Infrastructure-only failures may be retried once with a fresh checkout; preserve both attempts. No scored reruns.",
+  "isolation": "Fresh git clone and new CLI session for every replicate; no resume. Identical fixed global user AGENTS may be injected and must be reported, not counted as opened repo docs. Disable all global skills, MCPs, plugins, memories and hooks via a temporary named profile; retain auth in its existing store.",
+  "scope_limits": "One software maintenance task and one deterministic HTML construction task do not establish effects on mathematical reading, manuscript quality, pronunciation or Manim rendering. These roles require separate experiments before a positive keep claim.",
+  "artifact_policy": "Judge receives anonymous patch, frozen probe/build JSON and screenshots, never transcripts, notes, branch names or commit identities. Raw transcripts and allocation key stay outside judge checkout."
+}
