@@ -581,7 +581,7 @@ def transition_plan(plan, rows=None, *, shots=None, authority='planner') -> dict
 
 
 def _apply_transitions(plan, source: Path, output: Path) -> Path:
-    from .execution_control import run_logged_process
+    from .execution_control import run_ffmpeg
     edit=transition_plan(plan)
     if not edit:
         return source
@@ -595,9 +595,10 @@ def _apply_transitions(plan, source: Path, output: Path) -> Path:
         # Fade out and hold paper until the existing next-shot boundary. Never
         # fade the outgoing image back in or use a duration-shortening xfade.
         filters.append(f"fade=t=out:st={a:.9f}:d={min(.3,(b-a)/2):.9f}:color=0x{color.lstrip('#')}:enable='gte(t,{a:.9f})*lt(t,{b:.9f})'")
-    result=run_logged_process([_resolve_ffmpeg_path(),'-y','-i',str(source),'-vf',','.join(filters),
+    result=run_ffmpeg([_resolve_ffmpeg_path(),'-y','-i',str(source),'-vf',','.join(filters),
         '-an','-c:v','libx264','-crf','18','-preset','fast','-pix_fmt','yuv420p','-movflags','+faststart',str(output)],
-        log_path=output.with_suffix('.log'),timeout=7200,progress_label='实测停顿转场')
+        log_path=output.with_suffix('.log'), task='final.transitions', label='实测停顿转场',
+        duration=_probe_video_duration(str(source)), stop_path=Path(plan.runtime_layout.project_context_dir)/'stop-requested')
     if result.returncode or not output.is_file():
         raise RuntimeError('transition_render_failed:'+str(output))
     if abs(_probe_video_duration(str(source))-_probe_video_duration(str(output)))>1/30:
@@ -613,6 +614,7 @@ def _build_final_video(
     approved_records: list[dict[str, Any]],
     tts_output: str | None,
 ) -> tuple[str | None, str | None]:
+    from .execution_control import run_ffmpeg
     ffmpeg = _resolve_ffmpeg_path()
     if not ffmpeg:
         return None, "ffmpeg_not_found"
@@ -634,6 +636,7 @@ def _build_final_video(
     # HTML and Manim can have different frame rates/time bases. Normalize the
     # actual clips before concat; stream-copy alone can change segment lengths.
     normalized: dict[str, str] = {}
+    durations = {}
     profile = json.loads((Path(__file__).resolve().parents[2]/'configs/visual-style.json').read_text(encoding='utf-8'))
     timing_path = Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json'
     timing_record = json.loads(timing_path.read_text(encoding='utf-8-sig')) if timing_path.is_file() else {}
@@ -648,6 +651,7 @@ def _build_final_video(
         target = video_dir/f'normalized-{index:03d}.mp4'
         filters = f"scale={profile['canvas']['width']}:{profile['canvas']['height']}:force_original_aspect_ratio=decrease,pad={profile['canvas']['width']}:{profile['canvas']['height']}:(ow-iw)/2:(oh-ih)/2:color=0x{profile['colors']['paper'].lstrip('#')},fps=30"
         segment_id = plan.segments[index].id
+        duration = None
         if rate and segment_id in shots:
             shot=shots[segment_id]
             first_frame=round(shot['start_sample']*30/rate)
@@ -668,13 +672,17 @@ def _build_final_video(
             # Individual Manim plays round to frames; avoid accumulating that
             # drift at every chapter boundary. Keep audio and earlier cues intact.
             filters += f",tpad=stop_mode=clone:stop_duration={max(0.0,duration-actual):.6f},trim=duration={duration:.6f},setpts=PTS-STARTPTS"
-        process = subprocess.run([ffmpeg, '-y', '-i', source, '-an', '-vf',
+        process = run_ffmpeg([ffmpeg, '-y', '-i', source, '-an', '-vf',
             filters,
             '-c:v', 'libx264', '-preset', 'fast', '-crf', '20', '-pix_fmt', 'yuv420p',
-            '-video_track_timescale', '90000', str(target)], capture_output=True, text=True, timeout=600)
+            '-video_track_timescale', '90000', str(target)], task='final.normalize.'+segment_id,
+            label='统一片段规格 · '+segment_id, duration=duration,
+            log_path=target.with_suffix('.log'), timeout=600,
+            stop_path=Path(plan.runtime_layout.project_context_dir)/'stop-requested')
         if process.returncode != 0:
             return None, f'ffmpeg_normalization_failed:{process.stderr[-800:]}'
         normalized[source] = str(target)
+        durations[str(target)] = duration
     segment_videos = [normalized[source] for source in segment_videos]
     for medium in ('html','manim','svg'):
         tracks[medium] = [normalized[source] for source in tracks[medium]]
@@ -703,13 +711,10 @@ def _build_final_video(
             "copy",
             str(output_file),
         ]
-        merge_proc = subprocess.run(
-            merge_cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        duration = sum(durations[p] for p in clip_paths) if all(durations[p] for p in clip_paths) else None
+        merge_proc = run_ffmpeg(merge_cmd, task='final.concat.'+list_name, label='拼接画面 · '+list_name,
+            duration=duration, log_path=output_file.with_suffix('.log'),
+            stop_path=Path(plan.runtime_layout.project_context_dir)/'stop-requested')
         if merge_proc.returncode == 0:
             return None
         # copy codec 合并失败时回退到重编码，保证可以出片
@@ -730,13 +735,9 @@ def _build_final_video(
             "aac",
             str(output_file),
         ]
-        merge_proc = subprocess.run(
-            merge_cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        merge_proc = run_ffmpeg(merge_cmd, task='final.concat.'+list_name, label='重新编码拼接 · '+list_name,
+            duration=duration, log_path=output_file.with_suffix('.log'),
+            stop_path=Path(plan.runtime_layout.project_context_dir)/'stop-requested')
         if merge_proc.returncode == 0:
             return None
         return merge_proc.stderr.strip() or merge_proc.stdout.strip() or "unknown"
@@ -782,13 +783,9 @@ def _build_final_video(
             "-shortest",
             str(final_video),
         ]
-        mux_proc = subprocess.run(
-            mux_cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        duration = sum(durations[p] for p in segment_videos) if all(durations[p] for p in segment_videos) else None
+        mux_proc = run_ffmpeg(mux_cmd, task='final.mux', label='音画封装', duration=duration,
+            log_path=final_video.with_suffix('.log'), stop_path=Path(plan.runtime_layout.project_context_dir)/'stop-requested')
         if mux_proc.returncode == 0:
             return str(final_video), None
         return str(merged_video), (
@@ -901,6 +898,10 @@ def export_review_video(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     captions = current_caption_track(plan)
     if captions:
         video = overlay_captions(video,captions,output/'review-with-captions.mp4')
+    from .execution_control import progress_operation, progress_event
+    with progress_operation('final.output-check', '检查成片输出', object_id='review.video', object_label='成片审阅文件'):
+        if not Path(video).is_file() or _probe_video_duration(video) <= 0:
+            raise RuntimeError('review_video_invalid')
     from .caption_track import caption_timeline
     script=json.loads(output_path_for_key(plan,session_id,f'{plan.project_id}.narration.script').read_text(encoding='utf-8'))
     subtitles=None
@@ -915,6 +916,8 @@ def export_review_video(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
               'caption_track':captions,
               'input_bindings':draft['input_bindings'],'task_advancement':False}
     (output/'review-video.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+    progress_event('artifact', 'final.review', '成片已提交，等待观看确认', state='completed', ready=True,
+                   object_id='review.video', object_label='成片审阅文件', part='final')
     return result
 
 
@@ -1000,6 +1003,9 @@ def _archive_delivery(plan, session_id, *, manifest_path, final_video, subtitle_
     record={'version':1,'archive_id':identity,'project_id':plan.project_id,'scope':scope,'files':inventory}
     target=root/identity
     pending=root/('.'+identity+'.pending')
+    from .execution_control import progress_event
+    progress_event('operation', 'delivery.copy', '复制交付清单', state='started', part='delivery',
+        object_id='delivery.archive', object_label='正式交付包', completed=0, total=len(inventory), unit='文件')
     if target.exists():
         try:
             intact=(json.loads((target/'manifest.json').read_text(encoding='utf-8'))==record
@@ -1012,7 +1018,7 @@ def _archive_delivery(plan, session_id, *, manifest_path, final_video, subtitle_
             raise RuntimeError('delivery_archive_changed:'+str(target))
     else:
         pending.mkdir(parents=True,exist_ok=True)
-        for row in inventory:
+        for index, row in enumerate(inventory):
             destination=pending/row['path']
             if not destination.resolve().is_relative_to(pending.resolve()):
                 raise RuntimeError('delivery_archive_path_outside_staging')
@@ -1020,14 +1026,24 @@ def _archive_delivery(plan, session_id, *, manifest_path, final_video, subtitle_
             if not destination.is_file() or _file_sha256(destination)!=row['sha256']:
                 if row['path'] in sources:shutil.copyfile(sources[row['path']],destination)
                 else:destination.write_bytes(data[row['path']])
+            progress_event('operation', 'delivery.copy', '复制交付清单', part='delivery',
+                object_id='delivery.archive', completed=index+1, total=len(inventory), unit='文件', detail=row['path'])
             if (_file_sha256(destination)!=row['sha256'] or destination.stat().st_size!=row['bytes'] or
                     row['path'] in sources and _file_sha256(sources[row['path']])!=row['sha256']):
                 raise RuntimeError('delivery_archive_source_changed:'+row['path'])
+            progress_event('operation', 'delivery.verify', '校验交付清单', part='delivery',
+                object_id='delivery.archive', completed=index+1, total=len(inventory), unit='文件', detail=row['path'])
         write_json(pending/'manifest.json',record)
         os.rename(pending,target)
+    progress_event('operation', 'delivery.copy', '复制交付清单', state='completed', part='delivery',
+        object_id='delivery.archive', completed=len(inventory), total=len(inventory), unit='文件')
+    progress_event('operation', 'delivery.verify', '校验交付清单', state='completed', part='delivery',
+        object_id='delivery.archive', completed=len(inventory), total=len(inventory), unit='文件')
     reference={'archive_id':identity,'path':str(target),'manifest':str(target/'manifest.json'),
                'manifest_sha256':_file_sha256(target/'manifest.json')}
     write_json(output/'artifacts'/(plan.project_id+'.delivery.archive.json'),reference)
+    progress_event('artifact', 'delivery.commit', '归档已提交', state='completed', part='delivery', ready=True,
+        object_id='delivery.archive', object_label='正式交付包', version=identity)
     return reference
 
 
@@ -1291,8 +1307,11 @@ def _finalize_delivery(
         raise RuntimeError(f"package_start_failed:{package_start.reason}")
     _log_finalize(session_id, "package", "package.delivery in_progress")
 
-    archive=_archive_delivery(plan,session_id,manifest_path=manifest_path,final_video=final_video,
-                              subtitle_file=subtitle_path,audio_path=tts_output)
+    from .execution_control import progress_operation
+    with progress_operation('delivery.archive', '复制、校验并提交归档', part='delivery',
+                            object_id='delivery.archive', object_label='正式交付包'):
+        archive=_archive_delivery(plan,session_id,manifest_path=manifest_path,final_video=final_video,
+                                  subtitle_file=subtitle_path,audio_path=tts_output)
     _log_finalize(session_id,'archive','archive='+archive['path'])
     if report['input_bindings'] != review_input_bindings(plan,review_session):
         raise RuntimeError('review_inputs_changed_during_archive')

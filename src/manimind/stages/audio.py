@@ -402,7 +402,7 @@ def synthesize_and_build_timing(
 
 
 def analyze_complete_audio(plan, session_id, *, storyboard_outline=None, timing=None):
-    from ..execution_control import digest
+    from ..execution_control import digest, progress_operation
     from ..audio_timeline import split_complete_audio
     from ..audio_quality import check_complete_take
     from ..bootstrap import sanitize_identifier
@@ -435,7 +435,9 @@ def analyze_complete_audio(plan, session_id, *, storyboard_outline=None, timing=
                 review[key] = getattr(exc, key)
     transcript=review.get('transcript')
     try:
-        segments=split_complete_audio(result,rows,transcript=transcript,allow_partial=True)
+        with progress_operation('audio.alignment', '匹配实测时间与讲稿', part='audio',
+                                object_id='audio.recording', object_label='完整录音与时间映射'):
+            segments=split_complete_audio(result,rows,transcript=transcript,allow_partial=True)
         alignment_status='complete' if len(segments)==len(rows) else 'partial'
     except (ValueError,RuntimeError) as exc:
         segments={};alignment_status='invalid'
@@ -506,7 +508,10 @@ def run_audio_action(plan, state):
     state['audio_master']=timing['complete_audio_path']
     state['warnings']=list(timing.get('audio_quality',{}).get('issues',[]))
     try:
-        build_timeline(plan,script,timing)
+        from ..execution_control import progress_operation
+        with progress_operation('audio.timeline', '提交段落时间索引', part='audio',
+                                object_id='audio.recording', object_label='完整录音与时间映射'):
+            build_timeline(plan,script,timing)
     except (ValueError,RuntimeError) as exc:
         from ..audio_timeline import narration_identity,timeline_path
         diagnostic={'detail':str(exc),'complete_audio_sha256':timing['complete_audio_sha256'],
@@ -526,3 +531,7 @@ def run_audio_action(plan, state):
         'voice_control':{'provider':provider,'text_direction_supported':provider=='remote_speech',
             'note':'本地模型以参考音频控制声音，不声称支持文字语调指令。完整录音仍须实际转写、声学检查与人工试听。'}}
     state['redo_audio'] = False
+    progress_event('artifact', 'audio.recording', '录音已就绪，等待完整试听', state='completed', ready=True,
+        part='audio', object_id='audio.recording', object_label='完整录音与时间映射',
+        version=timing['complete_audio_sha256'], reused=reuse,
+        outcome='时间映射：'+str(timing.get('alignment_status', 'unknown')))

@@ -400,7 +400,9 @@ def _controlled_worker(function):
         if (plan.production_context or {}).get('stream_candidate'):
             from .streaming_audio import require_candidate
             deps['stream_candidate'] = require_candidate(plan)
-        with request_task(plan, kwargs['session_id'], task_id=task.id, stage='dispatch',
+        from .execution_control import progress_scope
+        with progress_scope(object_id=segment.id, object_label=segment.title,
+                unit_id=target if shot else None), request_task(plan, kwargs['session_id'], task_id=task.id, stage='dispatch',
                           profile=task.owner_role.removesuffix('_worker'), target=target,
                           dependencies=deps, recipe='render'):
             current_task().update(render_environment_key=renderer_key, quality_environment_key=quality_key)

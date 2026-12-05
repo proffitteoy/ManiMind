@@ -533,8 +533,9 @@ def test_review_video_export_keeps_human_review_pending(prepared_review, monkeyp
     target = tmp_path/'review.mp4'
     target.write_bytes(b'encoded review fixture')
     monkeypatch.setattr(post_produce, '_resolve_ffmpeg_path', lambda:'ffmpeg')
-    monkeypatch.setattr(post_produce.subprocess, 'run', lambda *args, **kwargs:SimpleNamespace(returncode=0,stderr=''))
+    monkeypatch.setattr(post_produce.subprocess, 'run', lambda *args, **kwargs:SimpleNamespace(returncode=0,stderr='',stdout='1.0'))
     monkeypatch.setattr(post_produce, '_build_final_video', lambda **kwargs:(str(target),None))
+    monkeypatch.setattr(post_produce, '_probe_video_duration', lambda _:1.0)
     result=post_produce.export_review_video(prepared_review,'session-1')
     assert result['status']=='review_video' and result['human_review']=='pending'
     assert next(t.status for t in prepared_review.execution_tasks if t.id=='review.outputs')==TaskStatus.IN_PROGRESS
