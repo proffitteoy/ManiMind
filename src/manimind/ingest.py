@@ -212,19 +212,8 @@ def documents_for_role(
 
 
 def extract_formulas(text: str) -> list[str]:
-    formulas: list[str] = []
-    for match in re.findall(r"\$\$(.+?)\$\$", text, flags=re.DOTALL):
-        value = match.strip()
-        if value:
-            formulas.append(value)
-    if formulas:
-        return formulas[:16]
-
-    for match in re.findall(r"\$(.+?)\$", text):
-        value = match.strip()
-        if value:
-            formulas.append(value)
-    return formulas[:16]
+    from .manuscript import math_spans
+    return [span['formula'].strip() for span in math_spans(text)]
 
 
 def _clean_glossary_candidate(value: str) -> str:
