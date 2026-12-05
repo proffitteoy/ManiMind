@@ -469,9 +469,14 @@ def test_bilingual_reading_preserves_prose_and_uses_english_math(plan,monkeypatc
             # English text may share a computed span with an expression. The
             # converter preserves the prose within that exact span as well.
             spans=payload['source_spans']
-            if source.isascii():
+            if payload['math_spans']:
+                span = next(s for s in spans if s['written'] == r'$\frac{a+b}{c}$')
+                replacements=[{**span,'spoken':'the sum of a and b divided by c','kind':'mathematics'}]
+            elif source.isascii():
                 assert spans==[{'start_char':0,'end_char':len(source),'written':source}]
-            replacements=[] if source==converted else [{**spans[0],'spoken':converted,'kind':'mathematics'}]
+                replacements=[] if source==converted else [{**spans[0],'spoken':converted,'kind':'mathematics'}]
+            else:
+                replacements=[]
             value={'source_sha256':payload['source_sha256'],'replacements':replacements,'full_spoken_text':converted}
         else:
             value={'candidate_sha256':payload['candidate_sha256'],'status':'pass','checks':[

@@ -234,6 +234,11 @@ class ShotSpec:
             if (type(span.get('start_char')) is not int or type(span.get('end_char')) is not int
                     or not 0 <= span['start_char'] < span['end_char'] <= len(text)):
                 raise ValueError('invalid_shot_text_span')
+        from .manuscript import math_spans
+        formulas = math_spans(text, strict=True)
+        if any(formula['start_char'] < span[key] < formula['end_char']
+               for span in self.text_spans for key in ('start_char','end_char') for formula in formulas):
+            raise ValueError('shot_text_splits_formula:'+self.shot_id)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

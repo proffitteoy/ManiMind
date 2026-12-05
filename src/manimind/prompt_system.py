@@ -21,7 +21,11 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = _REPO_ROOT / "resources" / "skills"
 
 def spoken_reading_instructions() -> tuple[str, str]:
-    return tuple(json.dumps({'operation':name,'output_contract':audio_output_contract(name)},ensure_ascii=False)
+    return tuple(json.dumps({'operation':name,'output_contract':audio_output_contract(name),
+        'manuscript_contract': 'full_narration是只读Markdown原稿。仅替换source_spans列出的完整范围；'
+            '数学公式含定界符、多行及中文标签，必须整体转换，按speech_policy.math_language保留数学含义。'
+            'markup_replacements由程序固定处理，不要在replacements中输出或更改它们。'
+            'full_spoken_text必须用全部口播替换和markup_replacements从原稿精确重建；其余正文逐字保留。'},ensure_ascii=False)
                  for name in ('spoken-reading','spoken-reading-audit'))
 
 
@@ -31,13 +35,26 @@ def spoken_reading_input(plan: ProjectPlan, outline: list[dict]) -> dict:
     import re
     import unicodedata
     from .artifact_store import read_project_output
+    from .manuscript import math_spans, markdown_replacements, parser_fingerprint
     source = ''.join(row['narration'] for row in outline)
-    spans, boundaries, paragraphs, offset = [], [], [], 0
+    spans, boundaries, paragraphs, markup, mathematics, offset = [], [], [], [], [], 0
     pattern = (r"[A-Za-z0-9\\$^_%⁰¹²³⁴⁵⁶⁷⁸⁹\u2070-\u209f\u1d2c-\u1d6a\u1d9b-\u1dbf\u0370-\u03ff\u2100-\u22ff"
                r"\U0001d400-\U0001d7ff\uff01-\uff5e()\[\]{},.;:=+*/<>×÷√−﹣‐‑‒–—′″'|!‖ \t-]+")
     for index, row in enumerate(outline):
         text = row['narration']
-        for match in re.finditer(pattern, text):
+        formulas = math_spans(text, strict=True)
+        edits = markdown_replacements(text)
+        masked = list(text)
+        for span in [*formulas, *edits]:
+            a, b = span['start_char'], span['end_char']
+            masked[a:b] = '\0' * (b-a)
+        for formula in formulas:
+            mathematics.append({**formula, 'start_char': offset+formula['start_char'],
+                                'end_char': offset+formula['end_char']})
+            spans.append({key: mathematics[-1][key] for key in ('start_char','end_char','written')})
+        markup.extend({**item, 'start_char': offset+item['start_char'], 'end_char': offset+item['end_char']}
+                      for item in edits)
+        for match in re.finditer(pattern, ''.join(masked)):
             # Fullwidth punctuation may be internal to a formula, but ordinary
             # sentence separators must stay outside its replacement range.
             written = match.group().strip(' \t，；：')
@@ -53,11 +70,13 @@ def spoken_reading_input(plan: ProjectPlan, outline: list[dict]) -> dict:
         if index + 1 < len(outline):
             boundaries.append(offset)
     return {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'full_narration': source,
-        'speech_policy': dict(plan.speech_policy), 'reading_policy_version': 1,
+        'speech_policy': dict(plan.speech_policy), 'reading_policy_version': 2,
+        'manuscript_parser_sha256': parser_fingerprint(),
         'math_context': {'paragraphs': paragraphs,
             'formula_catalog': read_project_output(plan, 'formula.catalog'),
             'glossary': read_project_output(plan, 'glossary')},
-        'source_spans': spans, 'paragraph_boundaries': boundaries}
+        'source_spans': sorted(spans, key=lambda span: span['start_char']),
+        'math_spans': mathematics, 'markup_replacements': markup, 'paragraph_boundaries': boundaries}
 
 
 def narration_prosody_instructions() -> tuple[str, str]:
@@ -296,15 +315,15 @@ def coordinator_recipe() -> PromptRecipe:
 def continuous_script_recipe() -> PromptRecipe:
     return PromptRecipe(
         name="continuous-script", focus="先写一篇可以连续讲完的数学讲解，再安排画面。",
-        deliverable="全片通稿及论证主线 JSON",
-        task_brief="从原材料中选一条可解释的主线，连起具体对象、当前障碍、采用的方法和所得结论；通读整篇后再交给分镜阶段。",
+        deliverable="Markdown全片通稿及论证主线 JSON",
+        task_brief="从原材料中选一条可解释的主线，连起具体对象、当前障碍、采用的方法和所得结论；full_narration使用Markdown，行内公式用$...$，展示公式用独立的$$块，保留LaTeX与论证条件；口播读法由后续阶段派生，通读整篇后再交给分镜阶段。",
     )
 
 
 def humanizer_edit_recipe() -> PromptRecipe:
     return PromptRecipe(
         name="humanizer-editorial", focus="依据 Mathematician Humanizer v2 通读并改写整片口播。",
-        deliverable="修订后的完整讲稿 JSON", task_brief="先读本稿数学审核，再通读整片；修复割裂、抽象空话、拗口术语和重复铺垫，保留数学条件、公式与来源范围。",
+        deliverable="修订后的完整讲稿 JSON", task_brief="先读本稿数学审核，再通读整片；修复割裂、抽象空话、拗口术语和重复铺垫，保留数学条件、Markdown结构、$行内公式$、$$展示公式$$及来源范围；不把书面公式改成读法。",
     )
 
 

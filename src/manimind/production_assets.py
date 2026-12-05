@@ -61,6 +61,26 @@ def spoken_record(plan, *, include_pending=False):
     return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
 
 
+def script_formula_catalog(plan, script=None) -> list[dict]:
+    """Reference source formulas and exact written formulas without editing facts."""
+    from .manuscript import math_spans
+    script = _read(plan, 'narration.script') if script is None else script
+    text = script.get('full_narration') or ''.join(r['narration'] for r in script.get('script_outline', []))
+    items = [{**item, 'id': item.get('id', 'formula-'+digest(item)[:16])}
+             for item in _read(plan, 'formula.catalog').get('items', [])]
+    by_formula = {item['formula']: item for item in items}
+    for span in math_spans(text, strict=True):
+        formula = span['formula'].strip()
+        if formula not in by_formula:
+            item = {'id': 'manuscript-formula-'+digest(formula)[:16], 'formula': formula,
+                    'source': 'approved_manuscript', 'manuscript_spans': []}
+            items.append(item)
+            by_formula[formula] = item
+        by_formula[formula].setdefault('manuscript_spans', []).append(
+            {key: span[key] for key in ('start_char', 'end_char', 'written', 'display')})
+    return items
+
+
 def shot_view(plan, shots, *, require_complete=False):
     """Validate independent shots and derive the legacy worker input view.
 
@@ -83,8 +103,7 @@ def shot_view(plan, shots, *, require_complete=False):
     from .streaming_audio import ready_candidates
     stream_records = ready_candidates(plan)
     markers = measured_markers(plan, script, stream_records=stream_records)
-    formulas = _read(plan, 'formula.catalog').get('items', [])
-    catalog = {f.get('id', 'formula-'+digest(f)[:16]):f['formula'] for f in formulas}
+    catalog = {f['id']: f['formula'] for f in script_formula_catalog(plan, script)}
     result, seen, previous, text_end = [], set(), 0, 0
     if not isinstance(shots, list) or not shots:
         raise ValueError('independent_shots_required')
@@ -342,6 +361,7 @@ def checkpoint_identity(plan, checkpoint, state, targets=None):
         current=spoken_reading_input(plan,script.get('script_outline',[]))
         identity['speech_policy']=current['speech_policy']
         identity['reading_policy_version']=current['reading_policy_version']
+        identity['manuscript_parser_sha256']=current['manuscript_parser_sha256']
         identity['math_context_sha256']=digest(current['math_context'])
         audio = state.get('versions', {}).get('audio')
         identity['audio'] = read_version(audio) if audio else None

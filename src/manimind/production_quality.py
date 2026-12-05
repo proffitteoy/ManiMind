@@ -25,7 +25,7 @@ def policy_files() -> list[Path]:
              Path(__file__).with_name('prompt_system.py'),Path(__file__).with_name('contract_store.py'),Path(__file__).with_name('visual_quality.py'),
              Path(__file__).with_name('context_assembly.py'),
              Path(__file__).with_name('swiss_production.py'), Path(__file__).with_name('worker_adapters.py'),
-             Path(__file__).with_name('humanizer.py'), Path(__file__).with_name('tts.py'),
+             Path(__file__).with_name('humanizer.py'), Path(__file__).with_name('manuscript.py'), Path(__file__).with_name('tts.py'),
              root/'scripts/html_to_video.js',root/'scripts/frame-ocr.ps1',root/'configs/visual-style.json']
     files += list((root/'resources/skills/mathematician-humanizer').rglob('*.*'))
     files += [p for p in (root/'resources/skills/html-animation').rglob('*') if p.is_file()]
@@ -34,14 +34,16 @@ def policy_files() -> list[Path]:
 
 def policy_fingerprint() -> str:
     root = Path(__file__).resolve().parents[2]
-    paths = [Path(__file__).with_name('contract_store.py'),Path(__file__).with_name('humanizer.py')]
+    paths = [Path(__file__).with_name(name) for name in ('contract_store.py','humanizer.py')]
     paths += list((root/'resources/skills/mathematician-humanizer').rglob('*.*'))
     from dataclasses import asdict
     from .prompt_system import script_audit_recipe, humanizer_edit_recipe
+    from .manuscript import parser_fingerprint
     return fingerprint({'version':'text-policy-v5','audit':asdict(script_audit_recipe()),
                         'narration_audit':asdict(script_audit_recipe(narration_only=True)),
                         'narration_profile':NARRATION_PROFILE,
                         'editor':asdict(humanizer_edit_recipe()),
+                        'manuscript_parser':parser_fingerprint(),
                         'files':{str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
                                  for p in paths if p.is_file()}})
 
@@ -416,6 +418,9 @@ def require_audio_timing(plan, script: dict, *, allow_historical_spoken: bool = 
     from .prompt_system import spoken_reading_instructions, spoken_reading_input
     from .execution_control import digest
     current=spoken_reading_input(plan,script['script_outline'])
+    if (reading.get('manuscript_parser_sha256') is not None
+            and reading['manuscript_parser_sha256'] != current['manuscript_parser_sha256']):
+        raise ValueError('spoken_narration_parser_changed:recheck_audio')
     chinese=current['speech_policy']['math_language']=='zh-CN'
     # This check precedes *all* historical compatibility. An approved English
     # take can be viewed in history but cannot satisfy a Chinese target.
