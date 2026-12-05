@@ -233,6 +233,8 @@ def run_dispatch_stage(
         dispatch_workers = min(len(runnable_entries), scheduler.agent_workers)
         error_by_task_id = {}
         action = (plan.production_context or {}).get('action','batch')
+        formal = read_output_payload(plan, session_id, f'{plan.project_id}.storyboard.master') or {}
+        shot_ids = {row['shot_id'] for row in formal.get('shots', [])}
         order = {segment.id:index+1 for index,segment in enumerate(plan.segments)}
         for entry in runnable_entries:
             segment=entry['segment']
@@ -241,6 +243,8 @@ def run_dispatch_stage(
                          task_id=entry['task'].id, backend=entry['worker_role'].removesuffix('_worker'), phase='dispatch',
                          production_work_id=((plan.production_context or {}).get('active_work') or {}).get('work_id'))
             entry['progress_context']={'part':action,'shot_id':segment.id,'shot_title':segment.title,
+                'object_id':segment.id, 'object_label':segment.title,
+                'object_kind':'shot' if segment.id in shot_ids else 'segment',
                 'shot_index':order[segment.id],'shot_total':len(plan.segments),'worker':entry['worker_role'],
                 'task_id':entry['task'].id}
             progress_event('task',entry['task'].id,'等待镜头制作',state='queued',**entry['progress_context'])
@@ -282,7 +286,7 @@ def run_dispatch_stage(
                 progress_event('task',task.id,'镜头制作失败',state='failed',detail=reason[:600],
                     **entry['progress_context'])
             else:
-                progress_event('task',task.id,'镜头已提交',state='completed',job_done=True,**entry['progress_context'])
+                progress_event('task',task.id,'镜头工具执行结束，等待提交回执',state='completed',job_done=True,**entry['progress_context'])
         # Long independent render paths start early; returned evidence remains
         # in the original storyboard order, including partial repair targets.
         ordered = sorted(runnable_entries, key=lambda row: row['segment'].estimated_seconds, reverse=True)
@@ -324,6 +328,8 @@ def run_dispatch_stage(
                 }
                 output_paths.append(str(write_output_key(plan, session_id, output_key, payload)))
             complete_task(plan, session_id, task.id, worker_role)
+            progress_event('artifact', task.id, '镜头产物已提交', state='completed', ready=True,
+                version=render_result.metadata.get('source_sha256'), **entry['progress_context'])
             persist_agent_message(
                 plan=plan,
                 session_id=session_id,

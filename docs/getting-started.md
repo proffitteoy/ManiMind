@@ -253,6 +253,17 @@ The default human stops are the route, script, full-take listening and final
 viewing; technical storyboard and batch checks advance automatically. Set
 `MANIMIND_HUMAN_REVIEW=stepwise` to add intermediate sample and batch reviews.
 Imported Markdown scripts are user-authored and adopted locally.
+To start directly from a user-authored manuscript, the `use_script` production
+command accepts a payload containing its absolute `path` and current file
+`sha256`. It snapshots the exact UTF-8 text, skips route selection and AI
+writing/review, and waits at script confirmation without starting audio. The
+same source file remains the editable working copy. Save changes, import them,
+then confirm the script to begin audio; full listening and final viewing still
+require user decisions.
+In the plain terminal, `编辑讲稿` opens the last saved manuscript even while a
+previous script run is marked running. On Windows it requests the editor
+association, with Notepad as a fallback. Opening it does not import or approve
+edits; imports still require an available submission action and matching version.
 
 The terminal accepts `continue` / `继续`, `exit` / `退出`, or concrete feedback.
 Its `continue` at an audio review records your listening confirmation: use it
@@ -312,9 +323,27 @@ recording, captions and unaffected shots. Optional transitions use existing
 measured pauses without shifting audio or captions; see the
 [repair and transition workflow](../src/manimind/production_control.py).
 
-## 6. Optional terminal panel and API
+## 6. Terminal workbench and optional API
 
-For the Textual panel, install `.[console]` and add `--panel` to `console`.
+The standard installation includes Textual 8.2.8. `console` opens the workbench
+in an interactive terminal. `--panel` and the old `.[console]` extra remain
+compatible. Add `--plain` for a text conversation without screen redraws;
+pipes, `NO_COLOR` (including an empty value) and `TERM=dumb` select plain mode
+automatically. A missing Textual installation also falls back to plain mode.
+
+Browse stages without leaving the active run. F2 returns to the active stage,
+F6 opens object history, and F8 switches light/dark themes. At 120 columns the
+stage navigation is on the left; 80 columns uses a top selector; below 80 columns
+objects use two rows. Feedback supports Chinese and multiple lines. Expand
+the modification controls for manuscript editing/import, timing, targeted repair
+and request reconciliation. Both terminals use the same controller and checkpoint
+checks. In plain mode, `阶段 讲稿` and `历史 讲稿` inspect saved work.
+
+Ctrl+C during production requests a stop and waits for the owned process tree
+to exit. Reopening reads checkpoints, receipts and the request ledger; it does
+not send requests, re-record or approve anything. Details, event semantics and
+verification limits are in the [workbench guide](console-workbench.md).
+
 The independent local API exposes saved project state and production commands:
 
 ```bash

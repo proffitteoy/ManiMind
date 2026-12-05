@@ -121,6 +121,12 @@ def run_summarize_stage(
         findings=[]
     else:
         log_progress(session_id,'explorer-findings',f'复用已完成的 {len(findings)} 个材料读取结果')
+    from ..execution_control import progress_event, digest
+    for chunk in pending_chunks:
+        progress_event('task', 'explore.references', '等待资料读取', state='queued',
+            object_id=digest([chunk['path'],chunk['source_sha256'],chunk['start_char'],chunk['end_char']]),
+            object_label=Path(chunk['path']).name+f" · {chunk['start_char']}–{chunk['end_char']} 字符",
+            object_kind='source_chunk')
     def scan_chunk(chunk):
         from ..execution_control import digest
         part={**explorer_payload,'documents':[chunk],'source_excerpt':'',
@@ -142,6 +148,11 @@ def run_summarize_stage(
         'lifecycle':'current source ranges and explorer input/prompt identity',
         'invalidation':'source, recipe, input outline or explorer rules change; not a mathematical approval',
         'coverage':[{k:v for k,v in c.items() if k!='excerpt'} for c in chunks], 'findings':findings})
+    for chunk in chunks:
+        progress_event('artifact', 'explore.references', '资料片段已就绪', state='completed', ready=True,
+            object_id=digest([chunk['path'],chunk['source_sha256'],chunk['start_char'],chunk['end_char']]),
+            object_label=Path(chunk['path']).name+f" · {chunk['start_char']}–{chunk['end_char']} 字符",
+            object_kind='source_chunk', version=cache_identity, reused=not bool(pending_chunks))
     explorer_formulas = coerce_str_list(explorer_findings.get("formula_candidates"), limit=16)
     if not explorer_formulas:
         explorer_formulas = seed_formulas

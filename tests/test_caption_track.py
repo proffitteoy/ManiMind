@@ -351,7 +351,8 @@ def test_removed_ai_review_images_do_not_block_a_valid_caption_track(tmp_path,mo
 def test_caption_render_reuses_track_without_automatic_picture_review_frames(tmp_path,monkeypatch):
     data=captions.caption_plan(*inputs())
     plan=SimpleNamespace(runtime_layout=SimpleNamespace(output_dir=str(tmp_path/'outputs'),
-                                                      session_context_root=str(tmp_path/'sessions')))
+                                                      session_context_root=str(tmp_path/'sessions'),
+                                                      project_context_dir=str(tmp_path/'project')))
     monkeypatch.setattr(captions,'_inputs',lambda _: (data,'caption-input-identity'))
     monkeypatch.setattr('manimind.worker_adapters._find_tool',lambda *args:'offline-manim')
     calls=[]

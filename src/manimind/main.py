@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
+import sys
 
 from .bootstrap import check_tools, ensure_workspace, sanitize_identifier
 from .artifact_store import has_output_key
@@ -36,6 +38,18 @@ from .workflow import load_project_plan as _build_plan_model_from_manifest
 DEFAULT_SESSION_ID = "manual-session"
 
 
+def console_mode(*, plain=False, panel=False, stdin=None, stdout=None, environ=None):
+    """No terminal control sequences in pipes, dumb terminals or NO_COLOR mode."""
+    stdin = sys.stdin if stdin is None else stdin
+    stdout = sys.stdout if stdout is None else stdout
+    environ = os.environ if environ is None else environ
+    if (plain or 'NO_COLOR' in environ or environ.get('TERM') == 'dumb'
+            or not getattr(stdin, 'isatty', lambda:False)()
+            or not getattr(stdout, 'isatty', lambda:False)()):
+        return 'plain'
+    return 'panel'
+
+
 def build_plan_from_manifest(manifest_path: Path) -> dict:
     return _build_plan_model_from_manifest(manifest_path).to_dict()
 
@@ -49,7 +63,7 @@ def _configure_parser() -> argparse.ArgumentParser:
 
     command_parser=subparsers.add_parser('production-command',help='向当前制作 Graph 提交命令')
     command_parser.add_argument('manifest',type=Path)
-    command_parser.add_argument('action',choices=['continue','approve','return','realign','update_timing','cancel','reconcile_request'])
+    command_parser.add_argument('action',choices=['continue','approve','return','realign','update_timing','cancel','reconcile_request','use_script'])
     command_parser.add_argument('--checkpoint-id')
     command_parser.add_argument('--target-version')
     command_parser.add_argument('--payload',type=Path,help='命令参数JSON文件')
@@ -143,7 +157,9 @@ def _configure_parser() -> argparse.ArgumentParser:
         control_parser.add_argument('manifest',type=Path)
         control_parser.add_argument('--session-id',default=DEFAULT_SESSION_ID)
         if name=='console':
-            control_parser.add_argument('--panel',action='store_true',help='使用高级Textual面板；默认逐部分停止、文字交互')
+            modes = control_parser.add_mutually_exclusive_group()
+            modes.add_argument('--panel', action='store_true', help='兼容参数：使用 Textual 工作台（交互终端默认）')
+            modes.add_argument('--plain', action='store_true', help='纯文本交互与事件摘要，不重绘终端')
         if name=='work-plan':
             control_parser.add_argument('--all',action='store_true')
             control_parser.add_argument('--output',type=Path)
@@ -303,18 +319,18 @@ def main() -> None:
         load_execution_task_snapshot(plan)
         sync_routes(plan)
         if args.command=='console':
-            if not args.panel:
+            if console_mode(plain=args.plain, panel=args.panel) == 'plain':
                 from .simple_console import run_console
                 run_console(args.manifest,args.session_id)
                 return
-            import importlib.util
             import sys
-            if importlib.util.find_spec('textual') is None:
-                from .bootstrap import repo_root
-                cached = repo_root()/'runtime/cache/console-deps'
-                if cached.is_dir():
-                    sys.path.insert(0,str(cached))
-            from .console import run_console
+            try:
+                from .console import run_console
+            except ModuleNotFoundError as exc:
+                if exc.name != 'textual':
+                    raise
+                print('Textual 未安装，使用纯文本模式。更新标准安装即可启用工作台。', file=sys.stderr)
+                from .simple_console import run_console
             run_console(args.manifest,args.session_id)
             return
         if args.command=='work-plan':

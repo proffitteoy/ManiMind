@@ -118,21 +118,24 @@ rendering tools. Production sends source excerpts and prompts to the
 configured model services; external speech services receive narration text.
 Check your provider configuration before starting.
 
-Once configured, start the checkpoint-based terminal:
+Once configured, start the stage-based terminal workbench:
 
 ```bash
 python -m manimind.main console configs/my-video.local.json --session-id my-video
 ```
 
-Choose a route when prompted. Later stops accept `continue`, `exit` or specific
-feedback; confirm audio only after listening to the entire take. Run the same
-command to resume. The Python CLI reads environment
+Interactive terminals use Textual by default, with stage navigation, object details,
+history and version-bound review actions. Confirm audio only after listening to the
+entire take. Add `--plain` for the text conversation; redirected output, `NO_COLOR`
+and `TERM=dumb` select it automatically. Reopening observes saved state; production
+resumes only after an explicit action. The Python CLI reads environment
 variables; it **does not automatically load `.env`**.
 
 For local Windows VibeVoice production, `./start.ps1` requires an explicit
 `-Manifest` and reads `.env`; run `-CheckOnly` first as described in the guide.
 
-An optional Textual panel is available. Project state lives in `runtime/projects/<project_id>/`,
+Textual ships with the standard installation; `--panel` remains compatible.
+See the [workbench guide](docs/console-workbench.md). Project state lives in `runtime/projects/<project_id>/`,
 session evidence in `runtime/sessions/<session_id>/`, and media in
 `outputs/<project_id>/`.
 

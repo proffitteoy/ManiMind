@@ -24,6 +24,7 @@ def test_panel_requires_a_route_and_approves_the_selected_one(narrative_plan, tm
     advance(plan, 'new-panel', 'fixture')
     manifest = tmp_path / 'manifest.json'
     manifest.write_text(json.dumps(plan.to_dict(), ensure_ascii=False), encoding='utf-8')
+    monkeypatch.setattr('manimind.console.load_project_plan', lambda _: plan)
     app = ProductionConsole(manifest, 'new-panel')
     app.plan = plan
     commands = []
@@ -85,4 +86,415 @@ def test_listening_confirmations_reset_when_the_bound_audio_changes(plan,tmp_pat
             state['binding']='wave-two';_write_json(state_path(plan),state)
             app.refresh_state();await pilot.pause()
             assert not app.query_one('#listen-whole_recording',Checkbox).value
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('width,height', [(60, 24), (80, 30), (120, 40)])
+def test_workbench_layout_keeps_navigation_and_primary_action_accessible(plan, tmp_path, monkeypatch, width, height):
+    from textual.widgets import Button, DataTable
+    monkeypatch.setattr('manimind.console.load_project_plan', lambda _:plan)
+    app = ProductionConsole(tmp_path/'manifest.json', 'layout')
+    monkeypatch.setattr(app, 'execute_child', lambda _:pytest.fail('mounting must not start production'))
+    async def exercise():
+        async with app.run_test(size=(width, height)) as pilot:
+            await pilot.pause()
+            assert app.query_one('#stage-nav').display == (width >= 120)
+            assert app.query_one('#stage').display == (width < 120)
+            assert len(app.query_one('#objects', DataTable).columns) == (2 if width < 80 else 5)
+            button = app.query_one('#continue', Button)
+            assert button.region.y >= 0 and button.region.bottom <= height-1
+            assert app.query_one('#work').text
+            app.controller.running = True
+            app.controller.run_id = 'layout-run'
+            for index in range(3):
+                app.controller.model.apply({'kind':'task', 'task':'explore.references', 'label':'读取资料',
+                    'run_id':'layout-run',
+                    'execution_id':f'layout-{index}', 'object_id':f'chunk-{index}',
+                    'object_label':f'资料 {index}', 'part':'facts', 'state':'started'})
+            app.refresh_state()
+            await pilot.pause()
+            assert app.query_one('#objects', DataTable).row_count == 3
+            if width < 80:
+                assert not app.query_one('#view-tabs').display
+                await pilot.press('f6')
+                await pilot.pause()
+                assert app.query_one('#view-tabs').display and not app.query_one('#objects').display
+                await pilot.press('f6')
+                await pilot.pause()
+                assert app.query_one('#objects').display
+            (tmp_path/f'workbench-{width}.svg').write_text(app.export_screenshot(), encoding='utf-8')
+            app.controller.running = False
+    asyncio.run(exercise())
+
+
+def test_background_updates_preserve_browsed_stage_and_chinese_multiline_feedback(plan, tmp_path, monkeypatch):
+    from textual.widgets import Collapsible, TextArea, Select
+    monkeypatch.setattr('manimind.console.load_project_plan', lambda _:plan)
+    app = ProductionConsole(tmp_path/'manifest.json', 'history')
+    commands = []
+    monkeypatch.setattr(app, 'execute_child', lambda command:commands.append(command))
+    async def exercise():
+        async with app.run_test(size=(80, 38)) as pilot:
+            await pilot.pause()
+            app.query_one('#stage', Select).value = 'script'
+            await pilot.pause()
+            current = dict(app.shown_state, status='running', action='batch', writer_active=True)
+            app.controller.model.reconcile(current, owner_active=True)
+            monkeypatch.setattr(app.controller, 'snapshot', lambda:current)
+            app.refresh_state()
+            assert app.view_stage == 'script'
+            assert '画面制作' in str(app.query_one('#summary').render())
+            app.query_one('#advanced', Collapsible).collapsed = False
+            feedback = app.query_one('#feedback', TextArea)
+            feedback.focus()
+            feedback.load_text('请保留公式与中文。')
+            await pilot.press('end', 'enter', 'c', 'q')
+            await pilot.pause()
+            assert '请保留公式与中文。' in feedback.text and '\n' in feedback.text and 'cq' in feedback.text
+            assert not commands and app.view_stage == 'script'
+            await pilot.press('f8')
+            assert app.theme == 'textual-light'
+    asyncio.run(exercise())
+
+
+def test_reading_history_cannot_approve_the_active_checkpoint(narrative_plan, tmp_path, monkeypatch):
+    from textual.widgets import Button, Select
+    from manimind.production_control import advance
+    plan, _, _ = narrative_plan
+    advance(plan, 'history-panel', 'fixture')
+    monkeypatch.setattr('manimind.console.load_project_plan', lambda _:plan)
+    app = ProductionConsole(tmp_path/'manifest.json', 'history-panel')
+    async def exercise():
+        async with app.run_test(size=(80, 32)) as pilot:
+            await pilot.pause()
+            app.query_one('#stage', Select).value = 'facts'
+            await pilot.pause()
+            assert app.query_one('#continue', Button).disabled
+            await pilot.press('f2')
+            await pilot.pause()
+            assert app.view_stage == 'narrative' and not app.query_one('#continue', Button).disabled
+    asyncio.run(exercise())
+
+
+def test_child_failure_before_a_checkpoint_is_visible_in_the_workbench(plan, tmp_path, monkeypatch):
+    import subprocess
+    monkeypatch.setattr('manimind.console.load_project_plan', lambda _:plan)
+    app = ProductionConsole(tmp_path/'manifest.json', 'child-exit')
+    monkeypatch.setattr(app.controller, 'execute', lambda _:subprocess.CompletedProcess([], 7, '', ''))
+    async def exercise():
+        async with app.run_test(size=(80, 30)) as pilot:
+            await pilot.pause()
+            app.execute_child('run-to-review')
+            await app.workers.wait_for_complete()
+            assert '退出码 7' in str(app.query_one('#error').render())
+            assert not app.launching
+    asyncio.run(exercise())
+
+
+def test_late_refresh_during_screen_teardown_does_not_access_removed_widgets(plan, tmp_path, monkeypatch):
+    monkeypatch.setattr('manimind.console.load_project_plan', lambda _:plan)
+    app = ProductionConsole(tmp_path/'manifest.json', 'late-refresh')
+    async def exercise():
+        async with app.run_test(size=(80, 30)) as pilot:
+            await pilot.pause()
+            await app.query_one('#summary').remove()
+            app.refresh_state()
+            app.show_error('late child diagnostic')
+            await pilot.pause()
+    asyncio.run(exercise())
+
+
+def test_opening_a_saved_manuscript_is_read_only_even_while_production_runs(plan, tmp_path, monkeypatch):
+    from textual.widgets import Button
+    monkeypatch.setattr('manimind.console.load_project_plan', lambda _:plan)
+    manuscript = tmp_path/'saved.md'
+    manuscript.write_text('已保存的讲稿。', encoding='utf-8')
+    monkeypatch.setattr('manimind.console.editable_script', lambda *a:(manuscript, 'base'))
+    app = ProductionConsole(tmp_path/'manifest.json', 'read-during-run')
+    opened = []
+    monkeypatch.setattr(app, 'open_file', lambda path, **kwargs:opened.append((path, kwargs)))
+    monkeypatch.setattr(app, 'execute_child', lambda _:pytest.fail('editing must not execute'))
+    async def exercise():
+        async with app.run_test(size=(80, 35)) as pilot:
+            await pilot.pause()
+            app.controller.running = True
+            app.select_stage('script')
+            app.refresh_state()
+            app.query_one('#edit-script', Button).press()
+            await pilot.pause()
+            app.controller.running = False
+            assert opened == [(manuscript, {'edit':True})]
+            assert manuscript.read_text(encoding='utf-8') == '已保存的讲稿。'
+    asyncio.run(exercise())
+
+
+def test_manuscript_version_and_primary_action_stay_visible(narrative_plan,tmp_path,monkeypatch):
+    import hashlib
+    from textual.widgets import Button,Collapsible,Static
+    from test_production_graph import send
+    plan,_,_=narrative_plan
+    source=tmp_path/'讲稿.md'
+    source.write_bytes('用户完整讲稿。\n天地从来无空地，新芽尽发旧坟茔。'.encode('utf-8'))
+    send(plan,'use_script',path=str(source),sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    monkeypatch.setattr('manimind.console.load_project_plan',lambda _:plan)
+    app=ProductionConsole(tmp_path/'manifest.json','version-display')
+    monkeypatch.setattr(app,'execute_child',lambda _:pytest.fail('view must not launch production'))
+    async def exercise():
+        async with app.run_test(size=(80,30)) as pilot:
+            await pilot.pause()
+            primary=app.query_one('#continue',Button)
+            assert primary.display and not primary.disabled
+            assert '已同步' in str(app.query_one('#manuscript-status',Static).render())
+            assert '新芽尽发旧坟茔' in str(app.query_one('#manuscript-status',Static).render())
+            assert app.query_one('#manuscript-status').parent.id == 'results-tab'
+            assert '新芽尽发旧坟茔' not in str(app.query_one('#summary',Static).render())
+            source.write_bytes('刚保存的新稿。'.encode('utf-8'))
+            app.refresh_state();await pilot.pause()
+            assert primary.disabled and '未导入' in str(app.query_one('#manuscript-status',Static).render())
+            assert app.query_one('#advanced',Collapsible).collapsed
+            importer=app.query_one('#import-script',Button)
+            assert importer.visible and not importer.disabled and importer.region.bottom<=29
+            await pilot.press('f5');await pilot.pause()
+            current=dict(app.shown_state,status='running',action='audio',writer_active=True)
+            monkeypatch.setattr(app.controller,'snapshot',lambda:current)
+            app.refresh_state();await pilot.pause()
+            assert primary.display and primary.disabled and '执行中' in str(primary.label)
+            app.select_stage('audio');await pilot.pause()
+            assert not app.query_one('#manuscript-status').display
+    asyncio.run(exercise())
+
+
+def test_human_manuscript_navigation_and_flow_follow_the_imported_path(narrative_plan, tmp_path, monkeypatch):
+    import hashlib
+    from manimind.console_controller import ConsoleController
+    from test_production_graph import send
+    plan, _, _ = narrative_plan
+    plan.source_bundle.creative_brief = {}
+    source = tmp_path/'human.md'
+    source.write_text('用户确认的完整讲稿。', encoding='utf-8')
+    send(plan, 'use_script', path=str(source), sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    owner = ConsoleController(tmp_path/'manifest.json', 'human-path', plan=plan)
+    snap = owner.snapshot()
+    stages = {row['key']:row for row in owner.model.stages()}
+    assert 'facts' not in stages and 'narrative' not in stages
+    assert stages['script']['inputs'] == []
+    assert stages['storyboard']['inputs'] == ['script', 'audio']
+    assert stages['final']['inputs'] == ['batch', 'captions', 'audio']
+    assert snap['human_script_path']
+    assert '用户讲稿 → 讲稿' in owner.flow_text()
+    monkeypatch.setenv('MANIMIND_VISUAL_PREPARATION', '1')
+    assert '与配音并行' in owner.flow_text()
+    monkeypatch.setenv('MANIMIND_VISUAL_PREPARATION', '0')
+    assert '与配音并行' not in owner.flow_text()
+    monkeypatch.setattr('manimind.console.load_project_plan',lambda _:plan)
+    app = ProductionConsole(tmp_path/'manifest.json','human-without-brief')
+    async def exercise():
+        async with app.run_test(size=(80,32)) as pilot:
+            await pilot.pause()
+            assert not app.query_one('#brief-pane').display
+            assert not app.query_one('#continue').disabled
+    asyncio.run(exercise())
+    from manimind import simple_console
+    monkeypatch.setattr(simple_console,'load_project_plan',lambda _:plan)
+    prompts=[]
+    simple_console.run_console(tmp_path/'manifest.json','plain-human-path',
+        read=lambda prompt:prompts.append(prompt) or '退出', open_file=lambda _:None,
+        run_part=lambda *a:pytest.fail('opening an imported manuscript must not produce anything'))
+    assert prompts and not any('核心问题' in prompt for prompt in prompts)
+    parts=[]
+    original_init=simple_console.ProgressDisplay.__init__
+    def record_parts(self,*args,**kwargs):
+        parts.append(kwargs['parts'])
+        original_init(self,*args,**kwargs)
+    monkeypatch.setattr(simple_console.ProgressDisplay,'__init__',record_parts)
+    import subprocess
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',lambda command,**kwargs:
+        subprocess.CompletedProcess(command,0,'',''))
+    simple_console._run_part(plan,tmp_path/'manifest.json','plain-human-path','run-to-review',shown=snap)
+    assert parts == [list(snap['stage_dependencies'])]
+
+
+def test_open_and_rework_follow_the_highlighted_shot(plan, tmp_path, monkeypatch):
+    from textual.widgets import Button, Collapsible, DataTable, Input, TextArea
+    monkeypatch.setattr('manimind.console.load_project_plan', lambda _:plan)
+    app = ProductionConsole(tmp_path/'manifest.json', 'object-actions')
+    opened, submitted = [], []
+    monkeypatch.setattr(app, 'open_file', opened.append)
+    monkeypatch.setattr(app.controller, 'view_path', lambda part, obj:str(part)+'/'+str(obj))
+    monkeypatch.setattr(app.controller, 'submit', lambda action, shown, **payload:submitted.append((action,payload)))
+    async def exercise():
+        async with app.run_test(size=(120,50)) as pilot:
+            await pilot.pause()
+            current = dict(app.shown_state, action='batch', checkpoint='batch', status='waiting_for_human',
+                           shots=[{'shot_id':sid} for sid in ('S010','S020')], display_run_id='selection-run')
+            app.controller.model.reconcile(current)
+            monkeypatch.setattr(app.controller, 'snapshot', lambda:current)
+            for sid in ('S010','S020'):
+                app.controller.model.apply({'kind':'task','task':'render.'+sid,'label':'镜头制作',
+                    'state':'completed','part':'batch','run_id':'selection-run','object_id':sid,
+                    'object_kind':'shot','execution_id':sid})
+            app.select_stage('batch')
+            await pilot.pause()
+            app.query_one('#advanced',Collapsible).collapsed=False
+            feedback=app.query_one('#feedback',TextArea)
+            feedback.focus()
+            feedback.load_text('写给 S010 的修改意见。')
+            await pilot.pause()
+            app.query_one('#objects',DataTable).move_cursor(row=1)
+            await pilot.pause()
+            assert app.selected_object == app.query_one('#shot',Input).value == 'S020'
+            app.query_one('#return',Button).press()
+            await pilot.pause()
+            assert not submitted
+            assert '对象已变化' in str(app.query_one('#error').render())
+            app.query_one('#open',Button).press()
+            await pilot.pause()
+            assert opened == ['batch/S020']
+            feedback.focus()
+            feedback.load_text('')
+            await pilot.pause()
+            feedback.load_text('保留原文，调整画面。')
+            await pilot.pause()
+            app.render_stage()
+            await pilot.pause()
+            assert app.selected_object == app.query_one('#shot',Input).value == 'S020'
+            app.query_one('#return',Button).press()
+            await pilot.pause()
+            assert submitted[-1][0] == 'return'
+            assert submitted[-1][1]['checkpoint'] == 'batch'
+            assert submitted[-1][1]['shot_id'] == 'S020'
+            assert submitted[-1][1]['segment_id'] is None
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('tty,term,clears', [(True,'xterm-256color',2),(False,'xterm-256color',0),(True,'dumb',0)])
+def test_fullscreen_entry_and_exit_clear_the_viewport_only_on_a_tty(tmp_path, monkeypatch, tty, term, clears):
+    import io
+    from types import SimpleNamespace
+    from manimind.console import run_console
+    output = io.StringIO()
+    output.isatty = lambda:tty
+    monkeypatch.setattr('sys.stdout', output)
+    monkeypatch.setenv('TERM', term)
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    fake_controller = SimpleNamespace(snapshot=lambda:None, plain_summary=lambda:'已退出工作台', log_path=tmp_path/'log')
+    monkeypatch.setattr('manimind.console.ProductionConsole', lambda *a:SimpleNamespace(run=lambda:None, controller=fake_controller))
+    run_console(tmp_path/'manifest.json', 'clear-screen')
+    assert output.getvalue().count('\x1b[2J\x1b[H') == clears
+    assert '\x1b[3J' not in output.getvalue()
+
+
+def test_opening_a_verified_archive_directory_uses_the_native_opener(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    opened=[]
+    monkeypatch.setattr('manimind.console.os.startfile',lambda path,*args:opened.append(path),raising=False)
+    monkeypatch.setattr('manimind.console.subprocess.Popen',lambda args:opened.append(args[-1]))
+    ProductionConsole.open_file(SimpleNamespace(),tmp_path)
+    assert opened == [str(tmp_path.resolve())]
+    with pytest.raises(ValueError,match='可打开'):
+        ProductionConsole.open_file(SimpleNamespace(),tmp_path,edit=True)
+
+
+def test_primary_action_uses_actual_next_action_instead_of_a_previous_checkpoint(plan,tmp_path,monkeypatch):
+    from textual.widgets import Button
+    monkeypatch.setattr('manimind.console.load_project_plan',lambda _:plan)
+    app=ProductionConsole(tmp_path/'manifest.json','next-action')
+    monkeypatch.setattr(app,'execute_child',lambda _:pytest.fail('viewing must not start production'))
+    async def exercise():
+        async with app.run_test(size=(80,32)) as pilot:
+            await pilot.pause()
+            current=dict(app.shown_state,status='ready',action='audio',checkpoint='script',
+                         available_actions=['continue','return'],narrative_first_required=False)
+            app.controller.model.reconcile(current)
+            monkeypatch.setattr(app.controller,'snapshot',lambda:current)
+            app.select_stage('audio')
+            await pilot.pause()
+            primary=app.query_one('#continue',Button)
+            assert not primary.disabled and '开始配音' in str(primary.label)
+            assert '确认讲稿' not in str(primary.label)
+            app.select_stage('script')
+            await pilot.pause()
+            assert primary.disabled and 'F2' in str(primary.label)
+            await pilot.press('f5')
+            await pilot.pause()
+    asyncio.run(exercise())
+
+
+def test_import_button_preserves_windows_newlines_and_accepts_next_edit(narrative_plan,tmp_path,monkeypatch):
+    import hashlib
+    from textual.widgets import Button
+    from test_production_graph import send
+    from manimind.production_control import _read,load_control
+    plan,_,_=narrative_plan
+    source=tmp_path/'讲稿.md'
+    source.write_bytes('初稿。\r\n\r\n结尾。'.encode('utf-8'))
+    send(plan,'use_script',path=str(source),sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    monkeypatch.setattr('manimind.console.load_project_plan',lambda _:plan)
+    app=ProductionConsole(tmp_path/'manifest.json','repeated-import')
+    monkeypatch.setattr(app,'open_file',lambda *a,**k:None)
+    monkeypatch.setattr(app,'execute_child',lambda _:send(plan,'continue'))
+    async def exercise():
+        async with app.run_test(size=(100,45)) as pilot:
+            await pilot.pause()
+            app.query_one('#edit-script',Button).press();await pilot.pause()
+            importer=app.query_one('#import-script',Button)
+            importer.active_effect_duration=0
+            for text in ('新版。\r\n\r\n古诗结尾。','再改一处。\r\n\r\n古诗结尾。'):
+                source.write_bytes(text.encode('utf-8'))
+                importer.press();await pilot.pause()
+                assert _read(plan,'narration.script')['full_narration']==text
+                assert source.read_bytes()==text.encode('utf-8')
+                assert load_control(plan)['status']=='waiting_for_human'
+                assert not load_control(plan)['approvals']
+    asyncio.run(exercise())
+
+
+def test_unknown_audio_request_opens_reconciliation_instead_of_starting(narrative_plan,tmp_path,monkeypatch):
+    import hashlib
+    from copy import deepcopy
+    from textual.widgets import Button,Checkbox,Collapsible,Select,Static
+    from manimind.execution_control import request_task,execute_request,pending_requests,ledger_summary
+    from manimind.production_control import load_control,work_list
+    from production_fixtures import freeze_control
+    from test_production_graph import send
+    plan,_,_=narrative_plan
+    source=tmp_path/'讲稿.md';source.write_bytes('用户已经保存的新版讲稿。'.encode('utf-8'))
+    send(plan,'use_script',path=str(source),sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    before=load_control(plan)
+    running=deepcopy(before)
+    running.update(status='running',action='audio',active_work=work_list(plan,'audio'))
+    freeze_control(plan,running)
+    route=next(r['route'] for r in running['active_work']['allowed'] if r['task_id']=='audio.spoken-reading')
+    with request_task(plan,'old',task_id='audio.spoken-reading',stage='plan',profile='script',
+            target='audio',recipe='spoken-reading',dependencies='old-script'):
+        with pytest.raises(TimeoutError):
+            execute_request(payload={'model':route['model'],'prompt':'old'},route=route['name'],
+                endpoint=route['endpoint'],
+                send=lambda:(_ for _ in ()).throw(TimeoutError('unknown')))
+    freeze_control(plan,before)
+    monkeypatch.setattr('manimind.console.load_project_plan',lambda _:plan)
+    app=ProductionConsole(tmp_path/'manifest.json','unknown-request')
+    monkeypatch.setattr(app,'execute_child',lambda _:pytest.fail('blocked request must not start production'))
+    async def exercise():
+        async with app.run_test(size=(80,32)) as pilot:
+            await pilot.pause()
+            primary=app.query_one('#continue',Button)
+            assert str(primary.label)=='处理请求 1' and not primary.disabled
+            assert '尚未开始配音' in str(app.query_one('#decision',Static).render())
+            assert app.shown_state['blocking_requests'][0]['attempt_id']==1
+            await pilot.press('f5');await pilot.pause()
+            assert not app.query_one('#advanced',Collapsible).collapsed
+            assert app.query_one('#pending-request',Select).value=='1'
+            assert app.query_one('#resolution',Select).value=='retry_authorized'
+            assert not app.query_one('#duplicate-cost',Checkbox).value
+            assert load_control(plan)==before
+            save=app.query_one('#reconcile',Button);save.active_effect_duration=0
+            save.press();await pilot.pause()
+            assert len(pending_requests(plan))==1
+            assert '请先勾选' in str(app.query_one('#error',Static).render())
+            app.query_one('#duplicate-cost',Checkbox).value=True
+            save.press();await pilot.pause()
+            assert not pending_requests(plan)
+            assert ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends']==1
+            assert load_control(plan)==before
     asyncio.run(exercise())

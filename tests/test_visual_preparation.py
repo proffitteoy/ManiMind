@@ -203,6 +203,26 @@ def test_actual_audio_stage_runs_asr_only_after_tts_exits(drafting, monkeypatch)
     assert events == ['remote-preparation', 'tts-start', 'tts-exit', 'asr']
 
 
+def test_unknown_audio_request_blocks_before_remote_visual_preparation(drafting,monkeypatch):
+    from manimind.execution_control import request_task
+    from manimind.stages import audio
+    plan,calls,_=drafting
+    route=next(r['route'] for r in plan.production_context['active_work']['allowed']
+               if r['task_id']=='audio.spoken-reading')
+    with request_task(plan,'stopped-old-script',task_id='audio.spoken-reading',stage='plan',
+            profile='script',target='audio',recipe='spoken-reading',dependencies='old-script'):
+        with pytest.raises(TimeoutError):
+            execute_request(payload={'model':route['model'],'prompt':'old manuscript'},route=route['name'],
+                endpoint=route['endpoint'],
+                send=lambda:(_ for _ in ()).throw(TimeoutError('unknown result')))
+    monkeypatch.setattr('manimind.production_quality.require_preproduction',lambda *a:None)
+    monkeypatch.setattr(audio,'synthesize_and_build_timing',lambda **k:pytest.fail('unresolved audio must stop before synthesis'))
+    with pytest.raises(RequestBlocked,match='request_result_unknown_in_prior_scope'):
+        audio.run_audio_action(plan,plan.production_context)
+    assert calls==[]
+    assert ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends']==1
+
+
 def test_preparation_failure_cannot_replace_the_original_audio_failure(drafting, monkeypatch):
     plan, _, _ = drafting
     def remote(*args): raise RuntimeError('draft unavailable')

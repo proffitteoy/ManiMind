@@ -16,9 +16,8 @@ import unicodedata
 from .audio_timeline import timeline_path
 from .bootstrap import sanitize_identifier
 from .workflow import load_project_plan
-from .artifact_store import write_json as _write_json
-from .production_control import (_read, decide, load_control,
-                                 project_lock, rework_preview, save_timeline, status)
+from .production_control import (_read, load_control,
+                                 project_lock, rework_preview, status)
 
 from .execution_control import PART_LABELS
 PARTS = {**PART_LABELS, 'script':'完整讲稿', 'audio':'完整配音', 'final':'最终成片'}
@@ -338,26 +337,13 @@ def _confirm_audio(plan, binding):
         return state['binding']
 
 
-def _time_feedback(plan, sid, feedback):
-    if '时间：' not in feedback and '时间:' not in feedback:
-        return False
-    span = json.loads(timeline_path(plan).read_text(encoding='utf-8'))['segments'][sid]
-    texts = re.findall(r'.+?(?:[。！？!?]+|$)', span['narration'], re.S)
-    raw = re.split(r'时间[：:]', feedback, maxsplit=1)[1]
-    ranges = re.findall(r'(\d+(?:\.\d+)?)\s*[-到–]\s*(\d+(?:\.\d+)?)', raw)
-    if len(texts) != len(ranges):
-        raise ValueError(f'本段有{len(texts)}句，需要相同数量的实测时间范围。')
-    marks = [{'text': text, 'start_seconds': float(a), 'end_seconds': float(b), 'source': 'human'}
-             for text,(a,b) in zip(texts,ranges)]
-    save_timeline(plan, sid, marks, span.get('bookmarks', []), False)
-    return True
-
-
 class ProgressDisplay:
     """One child's Rich live screen; all view state expires when it closes."""
 
     def __init__(self, label, *, stream=None, part=None, shots=(), parts=None, project='', console=None,
                  completed_parts=()):
+        from .progress_model import ProgressModel
+        self.model = ProgressModel()
         from rich.console import Console
         from rich.progress import BarColumn, Progress, TextColumn
         from rich.table import Column
@@ -422,7 +408,7 @@ class ProgressDisplay:
 
     def location(self, row):
         shot = row.get('shot_id')
-        if not shot:return '整稿 / 全片'
+        if not shot:return row.get('object_label') or PARTS.get(row.get('part', self.part), '制作任务')
         index,total = row.get('shot_index'),row.get('shot_total')
         number = f'分镜 {index:02d}/{total:02d}' if type(index) is int and type(total) is int else '分镜 '+shot
         title = row.get('shot_title') or shot
@@ -436,9 +422,9 @@ class ProgressDisplay:
             self.live.start(refresh=True)
 
     def _task(self, event):
-        key = event['task']
-        if key.startswith('render.') and not event.get('shot_id'):
-            shot_id = key[len('render.'):].rsplit('.',1)[0]
+        key = event.get('execution_id') or event.get('trace_id') or event['task']
+        if event['task'].startswith('render.') and not event.get('shot_id'):
+            shot_id = event['task'][len('render.'):].rsplit('.',1)[0]
             event = {**self.catalog.get(shot_id,{'shot_id':shot_id}),**event}
         for name in ('shot_id','shot_title'):
             if name in event:event[name]=self.clean(event[name])
@@ -488,6 +474,7 @@ class ProgressDisplay:
             event = json.loads(line[len(prefix):])
             if not isinstance(event,dict) or not isinstance(event.get('label'),str) or not isinstance(event.get('task'),str):return True
         except ValueError:return True
+        self.model.apply(event)
         for name in ('label','task','detail','shot_id','shot_title','part','step'):
             if name in event:event[name]=self.clean(event[name])
         for name in ('shot_index','shot_total','attempt','attempt_limit','tokens'):
@@ -501,16 +488,11 @@ class ProgressDisplay:
                 part = event.get('action') or event.get('part') or self.part
                 if not isinstance(part,str) or part not in {*self.parts,'samples','repair'}:return True
                 if state=='started' and part!=self.part:
-                    for old in self.tasks.values():self.progress.remove_task(old['progress_id'])
-                    self.tasks.clear();self.groups.clear();self.resources={}
                     self.part_started=now
                 self.part,self.label,self.state = part,event['label'],state
                 if state=='completed':
                     self.completed_parts.add({'samples':'batch','repair':'batch'}.get(part,part))
-                    for row in self.tasks.values():
-                        if row.get('state')!='failed':
-                            row['job_done']=True;row.setdefault('finished_at',now)
-            elif kind=='task':event=self._task(event)
+            elif kind in {'task','request','operation'}:event=self._task(event)
             elif kind=='resources':self.resources=event
             elif kind=='group':self.groups[event['task']]=event
             else:self.notices.append(event['label']+(' · '+event['detail'] if event.get('detail') else ''))
@@ -673,42 +655,36 @@ def failure_panel(summary, *, title, diagnostics=(), tail=()):
     return Panel(Group(*body),title=text(title,'bold red'),border_style='red',padding=(1,1))
 
 
-def _run_part(plan, manifest, session_id, command):
+def _run_part(plan, manifest, session_id, command, *, shown=None):
+    from .console_controller import ConsoleController
+    controller = ConsoleController(manifest, session_id, plan=plan)
     folder = Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)
     folder.mkdir(parents=True, exist_ok=True)
     log = folder/'console-execution.log'
-    current = status(plan)
+    current = shown or status(plan)
     print('开始处理；自动检查通过后继续，遇到需要你决定的停点或失败时停止。')
     print('本次完整日志：'+str(log))
     master=_read(plan,'storyboard.master') or {}
     shots=master.get('shots') or [{'shot_id':segment.id,'title':segment.title} for segment in plan.segments]
     catalog=[{'shot_id':shot['shot_id'],'shot_title':shot.get('title',shot['shot_id']),
         'shot_index':index+1,'shot_total':len(shots)} for index,shot in enumerate(shots)]
-    parts=['facts','narrative','script','audio','storyboard','batch','captions','final','delivery']
-    if not (plan.source_bundle.creative_brief or current.get('narrative_first_required')):parts.remove('narrative')
+    controller.snapshot()
+    parts = [row['key'] for row in controller.model.stages()]
     display = ProgressDisplay(PARTS.get(current.get('action'),'制作中'),part=current.get('action'),
         project=plan.title,shots=catalog,parts=parts,
         completed_parts=[row['checkpoint'] for row in current.get('approvals',[])])
-    environment = os.environ.copy()
-    environment.update(MANIMIND_PROGRESS_EVENTS='1',PYTHONUNBUFFERED='1')
-    from .execution_control import run_logged_process
-    stop = Path(plan.runtime_layout.project_context_dir)/'stop-requested'
+    display.model = controller.model
+    display.tty = False
     try:
-        if stop.is_file():
-            from .production_control import _check_command
-            with project_lock(plan):
-                _check_command(plan, current['checkpoint_id'], current['target_version'])
-                stop.unlink(missing_ok=True)
         display.start()
-        result = run_logged_process([sys.executable,'-u','-m','manimind.main',command,str(manifest),
-            '--session-id',session_id],log_path=log,stop_path=stop,env=environment,on_output=display.update).returncode
+        result = controller.execute(command, shown=current, on_output=display.update).returncode
         current=status(plan)
         failed=bool(result) or current['status']=='blocked'
         if failed:display.state='failed'
     except KeyboardInterrupt:
         display.state='cancelled'
         display.close()
-        print('已请求停止；合格片段和检查点已保留，可稍后恢复。')
+        print('本轮执行已停止；合格片段和检查点已保留，可稍后恢复。')
         raise
     except Exception as exc:
         display.state='failed'
@@ -759,7 +735,7 @@ def _request_list(current):
     return rows
 
 
-def _reconcile_interactive(plan, current, session_id, read, attempt=''):
+def _reconcile_interactive(plan, current, session_id, read, attempt='', *, submit_command=None):
     """Collect an explicit decision; the existing command owns validation and writes."""
     from .production_control import command as submit
     rows=_request_list(current)
@@ -804,14 +780,18 @@ def _reconcile_interactive(plan, current, session_id, read, attempt=''):
     evidence=ask('填写供应商记录、账单编号或本次处置依据')
     if evidence is None:return
     data['evidence']=evidence
-    submit(plan,action='reconcile_request',checkpoint_id=current['checkpoint_id'],
-        target_version=current['target_version'],session_id=session_id,**data)
+    if submit_command is not None:
+        submit_command('reconcile_request', current, **data)
+    else:
+        submit(plan,action='reconcile_request',checkpoint_id=current['checkpoint_id'],
+            target_version=current['target_version'],session_id=session_id,**data)
     print('账单已登记；请求执行状态不变。' if choice=='4' else '对账决定已保存；输入“继续”后再恢复制作。')
     print('没有发送新请求或批准制作。')
 
 
 def _console_help(current):
     print('常用命令：状态、帮助、查看、诊断、日志、请求列表、请求详情 编号、请求对账 编号、退出。')
+    print('阶段 阶段名 / 历史 阶段名：查看各阶段成果与执行记录。')
     if current['status']=='waiting_for_human' and current.get('checkpoint')=='narrative':
         print('当前：输入路线 ID 或“选择路线 ID”确认；也可“导入路线 JSON路径”。')
     elif current['status']=='complete':
@@ -828,9 +808,15 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
     read = read or input
     if open_file is None:
         open_file = os.startfile if os.name == 'nt' else lambda p: None
-    run_part = run_part or _run_part
     manifest = manifest.resolve()
     plan = load_project_plan(manifest)
+    from .console_controller import ConsoleController
+    controller = ConsoleController(manifest, session_id, plan=plan)
+    if run_part is None:
+        def run_part(p, path, session, child_command):
+            expected = controller.expected_snapshot
+            controller.expected_snapshot = None
+            return _run_part(p, path, session, child_command, shown=expected)
     from .production_control import review_mode
     print('ManiMind：自动推进技术步骤，在关键创作与试听处停下。输入“帮助”查看命令。')
     print('人工停点：路线选择、讲稿、整稿试听、最终成片；其他步骤通过检查后自动推进。'
@@ -840,7 +826,9 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
     failure_shown = None  # Current error reference only; reset on terminal restart.
     state_shown = None
     try:
-        if status(plan).get('narrative_first_required') and not plan.source_bundle.creative_brief:
+        initial = status(plan)
+        human_script = initial.get('script_import') or _read(plan, 'narration.script').get('production_quality', {}).get('human_authority')
+        if initial.get('narrative_first_required') and not plan.source_bundle.creative_brief and not human_script:
             print('新项目先确定创作目标：填写后研究资料，再由你选择叙事路线。')
             question = read('本期视频要回答的核心问题（输入“退出”取消） > ').strip()
             if question.lower() in EXIT or not question:
@@ -850,10 +838,8 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
             if goal.lower() in EXIT or not goal:
                 print('尚未保存创作目标，项目未启动。')
                 return
-            payload = json.loads(manifest.read_text(encoding='utf-8-sig'))
-            payload['source_bundle']['creative_brief'] = {'central_question': question, 'communication_goal': goal}
-            _write_json(manifest, payload)
-            plan = load_project_plan(manifest)
+            controller.set_brief(status(plan), question, goal)
+            plan = controller.plan
         while True:
             current = status(plan)
             delivered=False
@@ -979,6 +965,16 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                         'waiting_for_human':'等待你确认','complete':'已完成','cancelled':'已停止'}.get(current['status'],current['status'])
                     print('项目：'+plan.project_id+' · 状态：'+state_label+' · 当前：'+PARTS.get(current['action'],current['action']))
                     print('成果目录：'+plan.runtime_layout.output_dir)
+                    controller.snapshot()
+                    print(controller.plain_summary())
+                    continue
+                if answer.startswith('阶段 ') or answer.startswith('历史 '):
+                    from .progress_model import STAGES
+                    name = answer.split(' ', 1)[1].strip()
+                    part = next((key for key, label in STAGES.items() if name in {key, label}), None)
+                    if part is None:raise ValueError('阶段名称：'+'、'.join(STAGES.values()))
+                    controller.snapshot()
+                    print(controller.stage_text(part) if answer.startswith('阶段 ') else controller.model.details(part))
                     continue
                 if answer in {'查看','诊断','日志'}:
                     path=(review_page(plan,current,audio_review_error=audio_review_error) if answer=='查看' else
@@ -998,7 +994,8 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     _request_details(row)
                     continue
                 if answer=='请求对账' or answer.startswith('请求对账 ') and answer.removeprefix('请求对账 ').strip().isdigit():
-                    _reconcile_interactive(plan,current,session_id,read,answer.removeprefix('请求对账').strip())
+                    _reconcile_interactive(plan,current,session_id,read,answer.removeprefix('请求对账').strip(),
+                                           submit_command=controller.submit)
                     continue
                 if waiting and current['checkpoint'] == 'narrative':
                     route_ids = [route['id'] for route in _read(plan, 'narrative.options')['routes']]
@@ -1020,9 +1017,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     if set(payload)-{'attempt_id','operation_id','request_hash','resolution','evidence',
                                      'response','accept_duplicate_cost','settlement'}:
                         raise ValueError('对账文件含不支持的字段，请输入“请求对账 编号”交互填写。')
-                    submit(plan, action='reconcile_request', checkpoint_id=current['checkpoint_id'],
-                           target_version=current['target_version'], session_id=session_id,
-                           **payload)
+                    controller.submit('reconcile_request', current, **payload)
                     print('对账决定已保存；没有发送新请求或批准制作。输入继续后再恢复。')
                     continue
                 if answer.startswith('选择路线') or answer.startswith('导入路线 '):
@@ -1033,35 +1028,44 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                             answer.removeprefix('导入路线 ').strip().strip(chr(34))).read_text(encoding='utf-8-sig')))
                     if not isinstance(payload, dict) or set(payload) - {'route_id', 'route', 'content_selection'}:
                         raise ValueError('路线文件只接受route_id、route和content_selection。')
-                    decide(plan, session_id, decision='approve', **payload)
+                    controller.submit('approve', current, **payload)
                     run_part(plan, manifest, session_id, 'run-to-review')
                     continue
                 if answer.lower() in CONTINUE and manuscript is not None and current.get('action') == 'script':
                     from .production_control import script_for_editing
                     if manuscript.read_bytes().decode('utf-8-sig') != script_for_editing(plan,current)['full_narration']:
                         answer = '导入讲稿'
-                if answer=='编辑讲稿' or answer=='导入讲稿' or answer.startswith('导入讲稿 '):
+                if answer=='编辑讲稿':
+                    path,_ = _editable_script(plan,current)
+                    target = str(path.resolve())
+                    if os.name == 'nt' and open_file is os.startfile:
+                        try:
+                            open_file(target, 'edit')
+                        except OSError:
+                            import subprocess
+                            subprocess.Popen(['notepad.exe', target])
+                    else:
+                        open_file(target)
+                    print('已请求编辑器打开：'+target)
+                    continue
+                if answer=='导入讲稿' or answer.startswith('导入讲稿 '):
                     if manuscript is None:
                         raise ValueError('当前尚无可编辑的完整讲稿，请等待讲稿停点。')
-                    if answer=='编辑讲稿':
-                        open_file(str(manuscript))
-                        continue
                     from .production_control import command as submit
                     path=(Path(answer.removeprefix('导入讲稿 ').strip().strip(chr(34)))
                           if answer.startswith('导入讲稿 ') else manuscript)
-                    submit(plan,action='import_script',checkpoint_id=current['checkpoint_id'],
-                        target_version=current['target_version'],session_id=session_id,
+                    controller.submit('import_script', current,
                         base_sha256=manuscript_base,text=path.read_bytes().decode('utf-8-sig'))
                     run_part(plan,manifest,session_id,'run-to-review')
                     continue
                 if answer=='重新对齐':
+                    controller.expected_snapshot = current
                     run_part(plan,manifest,session_id,'production-realign')
                     continue
                 if answer.startswith('更新时间 '):
                     from .production_control import command as submit
                     path=Path(answer.removeprefix('更新时间 ').strip().strip(chr(34)))
-                    submit(plan,action='update_timing',checkpoint_id=current['checkpoint_id'],target_version=current['target_version'],
-                           session_id=session_id,**json.loads(path.read_text(encoding='utf-8-sig')))
+                    controller.submit('update_timing', current, **json.loads(path.read_text(encoding='utf-8-sig')))
                     continue
                 if answer.lower() in CONTINUE:
                     if delivered:
@@ -1077,19 +1081,11 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     if audio_review_error:
                         print('旧音频不能批准或继续制作。请提交音频修改意见，或输入“退出”。')
                         continue
-                    command = 'run-to-review'
-                    if waiting and current.get('human_review_mode')=='essential' and current['checkpoint'] in {'storyboard','batch'}:
-                        command = 'run-to-review'
-                    elif waiting and current['checkpoint'] == 'storyboard' and not current.get('samples_verified'):
-                        command = 'samples'
-                    elif waiting:
-                        binding = current['binding']
-                        if current['checkpoint'] == 'audio':
-                            binding = _confirm_audio(plan, binding)
-                        decide(plan, session_id, decision='approve', binding=binding,
-                               listening_checks={'whole_recording':True} if current['checkpoint']=='audio' else None)
-                    if load_control(plan)['status'] == 'complete':
-                        command = 'finalize'
+                    binding = current.get('binding')
+                    if waiting and current['checkpoint'] == 'audio':
+                        binding = _confirm_audio(plan, binding)
+                    command = controller.continue_command(current, binding=binding,
+                        listening_checks={'whole_recording': True} if current.get('checkpoint') == 'audio' else None)
                     run_part(plan, manifest, session_id, command)
                 else:
                     checkpoint = current.get('checkpoint') if waiting else current['action']
@@ -1102,7 +1098,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     sid = _target(plan, current, answer, read) if checkpoint in {'audio','batch','final'} and not whole_audio else None
                     if checkpoint in {'audio','batch','final'} and sid is None and not whole_audio:
                         return
-                    if checkpoint == 'audio' and sid and _time_feedback(plan, sid, answer):
+                    if checkpoint == 'audio' and sid and controller.time_feedback(sid, answer, current):
                         print('时间已保存。请复查后输入继续。')
                         continue
                     master = _read(plan, 'storyboard.master')
@@ -1110,7 +1106,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     shot = shots[0] if len(shots)==1 else None
                     rework_preview(plan, checkpoint, sid, shot)
                     print('本轮修改：'+(shot or sid or PARTS[checkpoint])+('；保留讲稿和音轨。' if checkpoint in {'batch','final'} else '。'))
-                    decide(plan, session_id, decision='return', checkpoint=checkpoint, reason=answer, segment_id=sid, shot_id=shot)
+                    controller.submit('return', current, checkpoint=checkpoint, reason=answer, segment_id=sid, shot_id=shot)
                     run_part(plan, manifest, session_id, 'run-to-review')
             except (ValueError, RuntimeError, OSError) as exc:
                 from rich.console import Console
@@ -1122,15 +1118,5 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
 
 def _editable_script(plan, current):
     """Export an edit copy once; reopening never overwrites the user's file."""
-    from .production_quality import fingerprint, script_content
-    from .production_control import script_for_editing
-    script=script_for_editing(plan,current)
-    base=fingerprint(script_content(script['script_outline'],script['narrative_contract']))
-    path=Path(plan.runtime_layout.output_dir)/'manuscripts'/base/'讲稿.md'
-    path.parent.mkdir(parents=True,exist_ok=True)
-    try:
-        with path.open('xb') as stream:
-            stream.write(script['full_narration'].encode('utf-8'))
-    except FileExistsError:
-        pass
-    return path,base
+    from .console_controller import editable_script
+    return editable_script(plan, current)

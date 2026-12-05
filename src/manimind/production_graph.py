@@ -37,6 +37,7 @@ def execute_stage(plan, state):
     from .models import TaskStatus
     from .stages import audio, summarize, plan as planning, storyboard, dispatch, review, package
     from .task_board import complete_task
+    from .execution_control import progress_event, progress_operation, digest
 
     session_id = state['session_id']
     source_manifest = state.get('source_manifest', 'graph')
@@ -70,7 +71,8 @@ def execute_stage(plan, state):
         return control.wait_for_review(plan, state, 'narrative', 'script')
     if action == 'script':
         if state.get('script_import'):
-            planning.adopt_human_script(plan,state['script_import'])
+            with progress_operation('script.import', '导入人工讲稿与本地校验', object_id='narration.script', object_label='完整讲稿'):
+                planning.adopt_human_script(plan,state['script_import'])
             state.pop('script_import')
             state['reaudit_script']=False
         elif (read_project_output(plan,'narration.script').get('production_quality',{}).get('human_authority')
@@ -85,8 +87,11 @@ def execute_stage(plan, state):
             planning.run_script_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache(),
                                       script_draft=state.get('script_draft'))
         state['rewrite_script'] = False
-        if next(t for t in plan.execution_tasks if t.id=='plan.research_brief').status != TaskStatus.COMPLETED:
+        if (not read_project_output(plan,'narration.script').get('production_quality',{}).get('human_authority')
+                and next(t for t in plan.execution_tasks if t.id=='plan.research_brief').status != TaskStatus.COMPLETED):
             complete_task(plan,session_id,'plan.research_brief','planner')
+        progress_event('artifact', 'script.ready', '当前讲稿已就绪，等待用户确认', state='completed', ready=True,
+            object_id='narration.script', object_label='完整讲稿', version=digest(read_project_output(plan,'narration.script')))
         return control.wait_for_review(plan,state,'script','audio')
     if action == 'audio':
         audio.run_audio_action(plan,state)
@@ -101,10 +106,15 @@ def execute_stage(plan, state):
         cfg = config()
         script = read_project_output(plan,'narration.script')
         previous = read_project_output(plan,'storyboard.master')
-        master = storyboard.build_storyboard(plan=plan,session_id=session_id,cfg=cfg,
-            script=script,previous=previous,call_role=role_executor.call_json_role)
-        control.commit_storyboard(plan,session_id,master,previous,source_manifest)
+        with progress_operation('storyboard.plan', '规划镜头与核对原文、录音绑定', object_id='storyboard.master', object_label='实测镜头规划'):
+            master = storyboard.build_storyboard(plan=plan,session_id=session_id,cfg=cfg,
+                script=script,previous=previous,call_role=role_executor.call_json_role)
+            control.commit_storyboard(plan,session_id,master,previous,source_manifest)
+        progress_event('artifact', 'storyboard.ready', '镜头规划已提交', state='completed', ready=True,
+            object_id='storyboard.master', object_label='实测镜头规划', version=digest(master))
         task = next(t for t in plan.execution_tasks if t.id=='plan.storyboard')
+        if script.get('production_quality',{}).get('human_authority'):
+            task.blocked_by=[]  # User text replaces the AI research/writing dependency.
         if task.status != TaskStatus.COMPLETED:
             complete_task(plan,session_id,'plan.storyboard','coordinator')
         return control.wait_for_review(plan,state,'storyboard','batch')
@@ -116,6 +126,8 @@ def execute_stage(plan, state):
         preview_targets = control.batch_preview_targets(plan,action,targets)
         state['preview'] = ({'segments':preview_targets} if control.review_mode()=='essential'
                             else export_batch_preview(plan,session_id,preview_targets))
+        state['preview']['producer_action'] = action
+        state['preview']['input_binding'] = control.checkpoint_binding(plan, 'batch', preview_targets, state)
         if action=='samples': state['samples_verified'] = True
         return control.wait_for_review(plan,state,'storyboard' if action=='samples' else 'batch','batch',targets)
     if action == 'captions':
@@ -130,6 +142,8 @@ def execute_stage(plan, state):
         review.run_review_stage(plan=plan,session_id=session_id,cfg=None,prompt_cache=PromptSectionCache())
         from .post_produce import export_review_video
         state['preview'] = export_review_video(plan,session_id)
+        state['preview']['producer_action'] = 'final'
+        state['preview']['input_binding'] = control.checkpoint_binding(plan, 'final', control=state)
         return control.wait_for_review(plan,state,'final','delivery')
     if action == 'delivery':
         state['delivery'] = package.run_delivery_stage(plan,session_id)
@@ -176,27 +190,28 @@ def graph_for(plan, *, readonly=False, errors=None):
     def execute(value):
         state = deepcopy(value['control'])
         plan.production_context = state
-        from .execution_control import progress_event, PART_LABELS
+        from .execution_control import progress_event, progress_scope, PART_LABELS
         action = state['action']
-        progress_event('phase','phase',PART_LABELS[action],state='started',action=action)
-        try:
-            control.sync_routes(plan)
-            restore_tasks(plan, state)
-            execute_stage(plan, state)
-            completed_action = state.get('checkpoint') if state.get('status')=='waiting_for_human' else action
-            progress_event('phase','phase',PART_LABELS.get(completed_action,PART_LABELS[action]),state='completed',action=completed_action)
-            if state['status']=='complete':
-                from .production_assets import capture_versions
-                capture_versions(plan,state)
-        except Exception as exc:
-            failed_action=state.get('action',action)
-            progress_event('phase','phase',PART_LABELS[failed_action],state='failed',action=failed_action,detail=str(exc)[:600])
-            # interrupt() is confined to the separate human node, never caught here.
-            if errors is not None:errors.append(exc)
-            control._record_failure(plan, state, exc)
-        finally:
-            state['task_results'] = [t.to_dict() for t in plan.execution_tasks]
-            plan.production_context = None
+        with progress_scope(event_path=str(Path(plan.runtime_layout.project_context_dir)/'progress-events.jsonl')):
+            progress_event('phase','phase',PART_LABELS[action],state='started',action=action)
+            try:
+                control.sync_routes(plan)
+                restore_tasks(plan, state)
+                execute_stage(plan, state)
+                completed_action = state.get('checkpoint') if state.get('status')=='waiting_for_human' else action
+                progress_event('phase','phase',PART_LABELS.get(completed_action,PART_LABELS[action]),state='completed',action=completed_action)
+                if state['status']=='complete':
+                    from .production_assets import capture_versions
+                    capture_versions(plan,state)
+            except Exception as exc:
+                failed_action=state.get('action',action)
+                progress_event('phase','phase',PART_LABELS[failed_action],state='failed',action=failed_action,detail=str(exc)[:600])
+                # interrupt() is confined to the separate human node, never caught here.
+                if errors is not None:errors.append(exc)
+                control._record_failure(plan, state, exc)
+            finally:
+                state['task_results'] = [t.to_dict() for t in plan.execution_tasks]
+                plan.production_context = None
         return {'control': state}
 
     def human(value):
@@ -438,8 +453,12 @@ def advance(plan, session_id, source_manifest):
         saved = graph.get_state(config)
         legacy_ai_return = any(not row.get('resolved') and row.get('authority')=='independent_review'
                                for row in state.get('feedback', []))
-        graph.invoke(None if saved.next and state['status'] == 'running' and not legacy_ai_return
-                     else {'control': state}, config, durability='sync')
+        from .execution_control import progress_scope
+        from uuid import uuid4
+        import os
+        with progress_scope(run_id=os.environ.get('MANIMIND_RUN_ID') or uuid4().hex):
+            graph.invoke(None if saved.next and state['status'] == 'running' and not legacy_ai_return
+                         else {'control': state}, config, durability='sync')
         result = graph.get_state(config).values['control']
     _export_projection(plan, result)
     if errors:raise errors[-1]

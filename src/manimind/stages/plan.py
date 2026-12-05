@@ -38,13 +38,12 @@ def has_current_script(plan: ProjectPlan) -> bool:
 def adopt_human_script(plan, submission):
     """Use an exact human submission without requesting a model verdict."""
     from ..production_control import _load_script_import, sync_script_segments
-    from ..production_quality import (PRODUCTION_VERSION, fingerprint, script_content,
-                                      source_fingerprint, require_preproduction)
+    from ..production_quality import (PRODUCTION_VERSION, fingerprint, script_content, require_preproduction)
     from ..artifact_store import write_project_output
     script=_load_script_import(plan,submission)['script']
     script['production_quality']={'version':PRODUCTION_VERSION,
         'script_sha256':fingerprint(script_content(script['script_outline'],script['narrative_contract'])),
-        'source_sha256':source_fingerprint(plan),
+        'source_sha256':fingerprint({'human_submission':submission,'source_bundle':plan.source_bundle.to_dict()}),
         'human_authority':{'decision':'use_exact_text','submission':dict(submission)}}
     require_preproduction(script,plan)
     sync_script_segments(plan,script['script_outline'])

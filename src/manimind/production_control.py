@@ -64,6 +64,11 @@ def load_control(plan) -> dict:
 
 def require_creative_brief(plan, state) -> None:
     if state.get('narrative_first_required') and not plan.source_bundle.creative_brief:
+        script=_read(plan,'narration.script')
+        if script.get('production_quality',{}).get('human_authority'):
+            from .production_quality import require_preproduction
+            require_preproduction(script,plan)
+            return
         raise ValueError('creative_brief_required_for_new_project:新项目请先填写核心问题 central_question '
                          '和传播目标 communication_goal；文字终端会引导填写。')
 
@@ -587,6 +592,37 @@ def resolve_agent_work_reference(plan, scope):
     return dict(reference)
 
 
+def manuscript_status(plan, *, require_current=False):
+    """Compare the saved working file with the imported text without changing either."""
+    script=_read(plan,'narration.script')
+    text=script.get('full_narration','')
+    if not text:
+        return {}
+    if script.get('editable_path'):
+        path=Path(script['editable_path'])
+    else:
+        from .production_quality import fingerprint,script_content
+        base=fingerprint(script_content(script['script_outline'],script['narrative_contract']))
+        path=Path(plan.runtime_layout.output_dir)/'manuscripts'/base/'讲稿.md'
+        if not path.is_file():
+            return {}
+    result={'path':str(path),'imported_characters':len(text),
+            'imported_sha256':hashlib.sha256(text.encode('utf-8')).hexdigest(),'matches':False}
+    try:
+        raw=path.read_bytes()
+        saved=raw.decode('utf-8-sig')
+        sha=hashlib.sha256(raw).hexdigest()
+        ending=' / '.join(line.strip() for line in saved.rstrip().splitlines()[-2:])[-120:]
+        result.update(matches=saved==text,characters=len(saved),sha256=sha,ending=ending)
+        result['message']=(f'讲稿：已同步 · {len(saved):,} 字符 · 版本 {sha[:12]}' if result['matches'] else
+            f'讲稿：文件已修改，尚未导入 · 已保存 {len(saved):,} / 已导入 {len(text):,} 字符')+'\n结尾：'+ending
+    except (OSError,UnicodeError) as exc:
+        result.update(message='讲稿文件无法读取，请先保存 UTF-8 文件并重新导入。',detail=str(exc))
+    if require_current and not result['matches']:
+        raise ValueError('manuscript_not_imported:讲稿文件已修改或无法读取，请先保存并导入最新讲稿，再确认配音。')
+    return result
+
+
 def status(plan) -> dict:
     from .production_graph import snapshot
     state = load_control(plan)
@@ -642,6 +678,10 @@ def status(plan) -> dict:
                 message='当前口播版本尚无有效音轨；历史录音保留，需在音频阶段建立匹配版本。')
         else:
             audio_status['status']='valid'
+    blocking_requests=[]
+    if not busy and next_action=='audio' and (state.get('redo_audio') or audio_status['status']!='valid'):
+        from .stages.audio import audio_request_blockers
+        blocking_requests=audio_request_blockers(pending)
     if (state['status']!='running' and script.get('full_narration') and script.get('narrative_contract')
             and (state.get('checkpoint')=='script' or state.get('action')=='script'
                  or any(a['checkpoint']=='script' for a in state.get('approvals',[])))):
@@ -671,14 +711,14 @@ def status(plan) -> dict:
             'task_results': [task.to_dict() for task in view.execution_tasks],
             'current_stage': derive_current_stage(view).value, 'rendered_tasks': rendered_tasks,
             'review_status': review_status, 'review_evidence': str(evidence) if evidence.is_file() else None,
-            'audio_status':audio_status,
+            'audio_status':audio_status, 'manuscript':manuscript_status(plan),
             'phase': {'facts':'research','batch':'render','samples':'storyboard',
                              'repair':'render'}.get(state.get('action'),state.get('action')),
             'checkpoint_id':checkpoint_id, 'target_version':version_token(state), 'available_actions':actions,
             'updated_at':saved.created_at if saved else None,
             'current_versions':state.get('versions',{}),
             'current_shots':state.get('media_versions',{}),
-            'pending_requests':pending,
+            'pending_requests':pending, 'blocking_requests':blocking_requests,
             'unsettled_requests':unsettled,
             'narrative_options': _read(plan, 'narrative.options')
                 if state.get('checkpoint') == 'narrative' and state['status'] == 'waiting_for_human' else None,
@@ -761,6 +801,11 @@ def require_delivery_approval(plan) -> None:
     required = set(CHECKPOINTS) - {'facts','batch'}
     if not (plan.source_bundle.creative_brief or state.get('narrative_first_required')):
         required.discard('narrative')
+    script=_read(plan,'narration.script')
+    if script.get('production_quality',{}).get('human_authority'):
+        from .production_quality import require_preproduction
+        require_preproduction(script,plan)
+        required.discard('narrative')
     if state.get('action')!='delivery' or not required.issubset({a['checkpoint'] for a in state['approvals']}):
         raise RuntimeError('production_checkpoints_required')
     covered = {sid for a in state['approvals'] if a['checkpoint'] in {'batch','storyboard'}
@@ -815,6 +860,8 @@ def wait_for_review(plan, state: dict, checkpoint: str, next_action: str, target
 
 def begin_stage(plan, state):
     """Apply command/approval constraints before a Graph stage can produce work."""
+    if state.get('action')=='audio':
+        manuscript_status(plan,require_current=True)
     require_creative_brief(plan, state)
     load_execution_task_snapshot(plan)
     sync_routes(plan)
@@ -998,6 +1045,7 @@ def validate_decision(plan,state,answer):
             if checks.get('whole_recording') is not True and not all(checks.get(k) is True for k in LISTENING_CHECKS):
                 raise ValueError('audio_listening_confirmation_required:whole_recording')
         if checkpoint=='script':
+            manuscript_status(plan,require_current=True)
             from .production_quality import require_preproduction
             require_preproduction(_read(plan,'narration.script'),plan)
         if checkpoint=='storyboard' and not state.get('samples_verified') and not answer.get('_automatic'):
@@ -1266,6 +1314,50 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
     available=current['available_actions']
     with project_lock(plan):
         state=_check_command(plan,checkpoint_id,target_version)
+        if action=='use_script':
+            from . import humanizer
+            from .bootstrap import sanitize_identifier
+            from .production_quality import fingerprint,script_content,validate_script
+            from .stages.plan import adopt_human_script
+            if state['status']=='running' or current.get('pending_requests'):
+                raise ValueError('human_manuscript_requires_stopped_project')
+            source=Path(payload['path']).resolve()
+            raw=source.read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=payload.get('sha256'):
+                raise ValueError('human_manuscript_source_changed:请保存后重新选择讲稿文件')
+            text=raw.decode('utf-8-sig')
+            narrative={'central_question':plan.source_bundle.creative_brief.get('central_question') or plan.title,
+                'throughline':'以用户讲稿原文的段落顺序为准','ending_answer':'以用户讲稿原文结尾为准'}
+            script={'project_id':plan.project_id,'task_id':'plan.storyboard',
+                'output_key':f'{plan.project_id}.narration.script','full_narration':text,
+                'narrative_contract':narrative,'script_outline':humanizer.text_outline(text,narrative),
+                'writing_version':3,'human_edited':True,'editable_path':str(source),'focus_coverage':[]}
+            if validate_script(script['script_outline'],narrative):
+                raise ValueError('human_manuscript_contract_invalid')
+            record={'writer':'human via use_script','consumer_roles':['production_control'],
+                'scope':'short_term','lifecycle':'exact human manuscript submission; retained as version provenance',
+                'invalidation':'new submission or changed manuscript base','source_path':str(source),
+                'source_sha256':payload['sha256'],
+                'base_sha256':fingerprint(script_content(script['script_outline'],narrative)),'script':script}
+            path=Path(plan.runtime_layout.session_context_root)/sanitize_identifier(session_id)/'script-imports'/f'{digest(record)}.json'
+            _write_json(path,record)
+            reference={'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
+            state=graph.migrate(plan)
+            adopt_human_script(plan,reference)
+            for task in plan.execution_tasks:
+                if task.stage in {PipelineStage.PLAN,PipelineStage.DISPATCH,PipelineStage.REVIEW,
+                                  PipelineStage.POST_PRODUCE,PipelineStage.PACKAGE} and task.id!='plan.research_brief':
+                    task.status=TaskStatus.PENDING
+            for key in ('script_import','script_draft','checkpoint','binding','error_ref','error_message','failure'):
+                state.pop(key,None)
+            state.update(session_id=session_id,source_manifest=source_manifest,action='script',
+                approvals=[],versions={},active_work=None,rewrite_script=False,reaudit_script=False,redo_audio=True,
+                completed_batches=[],media_versions={},current_shots={},preview={},delivery={},agent_work_refs={},
+                task_results=[task.to_dict() for task in plan.execution_tasks])
+            wait_for_review(plan,state,'script','audio')
+            graph.update(plan,state)
+            persist_plan_snapshot(plan=plan,session_id=session_id,source_manifest=source_manifest)
+            return status(plan)
         if action == 'continue':
             require_creative_brief(plan, state)
         if action=='return':
@@ -1467,7 +1559,7 @@ def script_for_editing(plan, state):
             # Reading status must stay possible so a damaged submission can
             # be replaced. The production node still rejects its strict SHA.
             return _read(plan,'narration.script')
-    if state.get('status')=='blocked' and state.get('action')=='script':
+    if state.get('action')=='script':
         draft,_=pending_script(plan,state)
         if draft.get('full_narration'):
             return {**_read(plan,'narration.script'),**draft}

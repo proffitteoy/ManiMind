@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -20,6 +20,7 @@ import time
 from typing import Any, Callable
 from functools import wraps
 from threading import RLock
+from uuid import uuid4
 
 
 PART_LABELS = {
@@ -42,16 +43,67 @@ PART_LABELS = {
     'run-to-review': '推进制作',
 }
 _progress_lock = RLock()
+_progress_context = ContextVar('production_progress', default={})
+
+
+@contextmanager
+def progress_scope(**values):
+    token = _progress_context.set({**_progress_context.get(), **values})
+    try:
+        yield
+    finally:
+        _progress_context.reset(token)
+
+
+@contextmanager
+def progress_operation(task, label, **values):
+    """Observe an actual local operation; exceptions always win over counters."""
+    parent = _progress_context.get().get('execution_id')
+    with progress_scope(execution_id=uuid4().hex, parent_id=parent, **values):
+        progress_event('operation', task, label, state='started')
+        try:
+            yield
+        except BaseException as exc:
+            progress_event('operation', task, label, state='failed', detail=str(exc)[:600])
+            raise
+        else:
+            progress_event('operation', task, label, state='completed')
 
 
 def progress_event(kind, task, label, *, state='progress', **data):
-    """Ephemeral display events only; checkpoints and the ledger own all state."""
-    if os.environ.get('MANIMIND_PROGRESS_LOG', '1').lower() in {'0', 'false', 'off', 'no'}:
-        return
-    row = {'kind': kind, 'task': task, 'label': label, 'state': state, **data}
+    """Versioned observations; checkpoints, receipts and the ledger own truth."""
+    try:
+        context = json.loads(os.environ.get('MANIMIND_PROGRESS_CONTEXT', '{}'))
+    except ValueError:
+        context = {}
+    context.update(_progress_context.get())
+    scope = current_task()
+    if scope:
+        context.setdefault('execution_id', scope['invocation_id'])
+        context.setdefault('object_id', scope['identity']['target'] or scope['identity']['task_id'])
+        context.setdefault('event_path', str(scope['root']/'progress-events.jsonl'))
+    if kind == 'phase' and state == 'started':
+        context.update(part=data.get('action') or data.get('part'), stage_run_id=uuid4().hex)
+        _progress_context.set(dict(context))
+    path = context.pop('event_path', None) or os.environ.get('MANIMIND_PROGRESS_PATH')
+    row = {'schema_version': 2, 'event_id': uuid4().hex, 'at': now(),
+           'run_id': os.environ.get('MANIMIND_RUN_ID', str(os.getpid())),
+           **context, 'kind': kind, 'task': task, 'label': label, 'state': state, **data}
+    if scope and kind == 'task' and row.get('execution_id') == scope['invocation_id']:
+        scope['_progress_label'], scope['_progress_state'] = label, state
+    raw = redact_log(json.dumps(row, ensure_ascii=False))
     with _progress_lock:
+        if path:
+            destination = Path(path)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with destination.open('a', encoding='utf-8') as handle:
+                handle.write(raw+'\n')
+        if data.get('display') is False or os.environ.get('MANIMIND_PROGRESS_LOG', '1').lower() in {'0', 'false', 'off', 'no'}:
+            return
+        if kind == 'heartbeat':
+            return
         if os.environ.get('MANIMIND_PROGRESS_EVENTS') == '1':
-            print('[manimind-progress] ' + json.dumps(row, ensure_ascii=False), flush=True)
+            print('[manimind-progress] ' + raw, flush=True)
         else:
             counts = (f" {data['completed']:g}/{data['total']:g}{data.get('unit', '项')}"
                       if data.get('total') else '')
@@ -99,7 +151,7 @@ def bounded_map(function, items, *, max_workers: int = 3, progress_label=None) -
         try:
             for _ in range(min(max_workers, len(items))):
                 index, item = next(remaining)
-                pending[pool.submit(function, item)] = index
+                pending[pool.submit(copy_context().run, function, item)] = index
             report(active=len(pending))
             while pending:
                 done, _ = wait(pending, return_when=FIRST_COMPLETED)
@@ -110,7 +162,7 @@ def bounded_map(function, items, *, max_workers: int = 3, progress_label=None) -
                     entry = next(remaining, None)
                     if entry is not None:
                         index, item = entry
-                        pending[pool.submit(function, item)] = index
+                        pending[pool.submit(copy_context().run, function, item)] = index
                 report(active=len(pending))
         except BaseException:
             for future in pending:
@@ -268,6 +320,10 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
         stop_path = current_task()['root']/'stop-requested'
     if stop_path is not None and Path(stop_path).exists():
         raise RequestBlocked('execution_stop_requested')
+    context = _progress_context.get()
+    if context:
+        env = dict(os.environ if env is None else env)
+        env['MANIMIND_PROGRESS_CONTEXT'] = json.dumps({k:v for k,v in context.items() if k != 'execution_id'})
     started, last = time.monotonic(), time.monotonic()
     messages, lines = queue.Queue(maxsize=2048), deque(maxlen=16000)
     flags = subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
@@ -416,6 +472,7 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
                 clock=f'{elapsed//3600:02d}:{elapsed//60%60:02d}:{elapsed%60:02d}'
                 if not on_output:
                     print(f'[manimind][{progress_label or "外部任务"}] 仍在处理，已用时 {clock}',flush=True)
+                progress_event('heartbeat', f'process.{child.pid}', '已观测本地执行进程', process_id=child.pid)
                 last=time.monotonic()
         result = subprocess.CompletedProcess(command,child.wait(),''.join(lines),'')
         process_finished_at = now()
@@ -436,6 +493,8 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
     except BaseException as exc:
         if stop_path:
             Path(stop_path).write_text('stop',encoding='utf-8')
+        if isinstance(exc, KeyboardInterrupt):
+            print('正在停止；等待本轮执行进程退出。', flush=True)
         terminate_tree()
         try:
             child.wait(timeout=5)
@@ -459,6 +518,37 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             child.stdout.close()
             if handle:
                 handle.close()
+
+
+def run_ffmpeg(command, *, task, label, duration=None, log_path=None, stop_path=None, timeout=7200):
+    """FFmpeg's end marker is a counter, not proof of a successful exit."""
+    with progress_scope(execution_id=uuid4().hex, object_id=task, object_label=label):
+        progress_event('operation', task, label, state='started')
+        def observe(line):
+            if not line:
+                return True
+            key, _, value = line.strip().partition('=')
+            if key in {'out_time_us', 'out_time_ms'}:
+                try:
+                    position = int(value)/1_000_000
+                except ValueError:
+                    return True
+                counts = {'completed': position, 'total': duration, 'unit': '秒'} if duration else {}
+                progress_event('operation', task, label, step=task, **counts,
+                               detail=f'当前操作处理至 {position:.2f} 秒')
+            elif key == 'progress' and value == 'end':
+                progress_event('operation', task, label, state='checking', detail='编码输出结束，等待退出与文件校验')
+            return True
+        try:
+            result = run_logged_process([command[0], '-progress', 'pipe:1', '-nostats', *command[1:]],
+                log_path=log_path, stop_path=stop_path, timeout=timeout, on_output=observe)
+        except BaseException as exc:
+            progress_event('operation', task, label, state='failed', detail=str(exc)[:600])
+            raise
+        progress_event('operation', task, label, state='failed' if result.returncode else 'completed',
+                       detail=f'进程退出码 {result.returncode}；产物有效性由后续校验确认')
+        result.stderr = result.stdout
+        return result
 
 
 class RequestBlocked(RuntimeError):
@@ -575,10 +665,21 @@ def controlled_role(function):
             if keys:
                 partition = {'context':digest({key:value for key,value in deps.items() if key!='operation_key'}),
                              'keys':keys}
-        with request_task(plan, session, task_id=kwargs.get('task_id', 'role-exec'), stage=stage,
-                          profile=profile, dependencies=deps,
-                          recipe=recipe.name + ':' + phase, partition=partition):
-            return function(*args, **kwargs)
+        documents = payload.get('documents', [])
+        chunk = documents[0] if len(documents) == 1 and isinstance(documents[0], dict) else {}
+        research = stage == 'summarize'
+        label = (Path(chunk['path']).name + f" · {chunk.get('start_char', 0)}–{chunk.get('end_char', '?')} 字符"
+                 if research and chunk.get('path') and payload.get('operation_key') else
+                 '研究归并 / 证据核对' if research else
+                 '完整讲稿' if recipe.name in {'continuous-script', 'script-preflight', 'script-repair', 'humanizer-editorial'} else
+                 PART_LABELS.get(recipe.name, recipe.name))
+        with progress_scope(object_id=payload.get('operation_key') or ('research.summary' if research else
+                            'narration.script' if 'script' in recipe.name or recipe.name == 'humanizer-editorial' else recipe.name),
+                            object_label=label, object_kind='source_chunk' if chunk and research else 'work'):
+            with request_task(plan, session, task_id=kwargs.get('task_id', 'role-exec'), stage=stage,
+                              profile=profile, dependencies=deps,
+                              recipe=recipe.name + ':' + phase, partition=partition):
+                return function(*args, **kwargs)
     return call
 
 
@@ -645,13 +746,26 @@ def request_task(plan, session_id: str, *, task_id: str, stage: str,
     version=digest({str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in prompt_paths if p.is_file()})
     identity = {'task_id': task_id, 'stage': stage, 'target': target, 'prompt_version':version,
                 'recipe': recipe, 'dependencies': digest(dependencies)}
-    token = _task.set({'root': root, 'session_id': session_id, 'identity': identity,
+    invocation = uuid4().hex
+    token = _task.set({'root': root, 'session_id': session_id, 'identity': identity, 'invocation_id': invocation,
                        'profile': resources, 'policy': policy, 'plan': plan,
                        'explicit_limits':policy.get('profiles',{}).get(profile,{}),
                        'work':work, 'allowance':matched, 'partition':partition})
+    failure = None
     try:
-        yield
+        parent = _progress_context.get().get('execution_id')
+        with progress_scope(execution_id=invocation, parent_id=parent):
+            yield
+    except BaseException as exc:
+        failure = exc
+        raise
     finally:
+        observed = current_task()
+        if (observed.get('_progress_label') and observed.get('_progress_state') not in
+                {'completed', 'failed', 'cancelled', 'unknown', 'rejected'}):
+            progress_event('task', task_id, observed['_progress_label'], execution_id=invocation,
+                parent_id=parent, state='failed' if failure else 'completed',
+                detail=str(failure)[:600] if failure else '本次执行结束；产物回执另行确认')
         _task.reset(token)
 
 
@@ -924,6 +1038,9 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             else:
                 db.commit()
                 result['_control'] = metadata
+                progress_event('request', scope['identity']['task_id'], '复用已确认响应', state='completed',
+                    execution_id=f"request:{cached['id']}:reuse:{scope['invocation_id']}",
+                    parent_id=scope['invocation_id'], attempt_id=cached['id'], request_result='returned', reused=True)
                 return result
         if scope.get('work'):
             work_id = scope['work']['work_id']
@@ -1030,9 +1147,10 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
         previous_writer = scope.get('record_response_headers')
         scope['record_response_headers'] = record_headers
         try:
-            progress_event('task',scope['identity']['task_id'],'模型请求',state='waiting_model',detail='等待 '+route+' 返回')
+            progress_event('request',scope['identity']['task_id'],'模型请求',state='waiting_model',
+                execution_id=f'request:{attempt_id}', parent_id=scope['invocation_id'],
+                attempt_id=attempt_id, detail='等待 '+route+' 返回')
             response = send()
-            progress_event('task',scope['identity']['task_id'],'模型请求',detail='模型已返回，校验响应与当前版本')
         except BaseException as exc:
             # Only a received, explicit rejection is known not to have produced
             # an answer. Other failures remain ambiguous across process death.
@@ -1047,6 +1165,9 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             db.execute('UPDATE attempts SET status=?,cost=?,metadata=?,updated_at=? WHERE id=?',
                        (status, None, json.dumps(meta), now(), attempt_id))
             _log_attempt(scope, {**meta,'error':str(exc)})
+            progress_event('request', scope['identity']['task_id'], '模型请求', state=status,
+                execution_id=f'request:{attempt_id}', parent_id=scope['invocation_id'], attempt_id=attempt_id,
+                detail='请求被明确拒绝' if rejected else '结果不明，请核对请求账本')
             raise
         finally:
             if previous_writer is None:
@@ -1078,6 +1199,9 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                    ('truncated' if truncated else 'succeeded', json.dumps(pointer, ensure_ascii=False), json.dumps(usage), cost,
                     json.dumps(meta), now(), attempt_id))
         _log_attempt(scope, meta)
+        progress_event('request', scope['identity']['task_id'], '模型请求', state='completed',
+            execution_id=f'request:{attempt_id}', parent_id=scope['invocation_id'], attempt_id=attempt_id,
+            request_result='returned', detail='响应已保存；业务校验另行记录')
         if scope.get('work'):
             for name,sha in scope['work'].get('bindings',{}).items():
                 if work_input_sha256(name)!=sha:

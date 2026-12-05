@@ -13,6 +13,7 @@ requires-python = ">=3.11"
 dependencies = [
   "psutil>=5.9,<8",
   "rich>=14.2,<16",
+  "textual==8.2.8",
   "langchain==1.5.2",
   "langchain-core==1.8.5",
   "langgraph==1.2.24",
@@ -26,7 +27,8 @@ Documentation = "https://github.com/proffitteoy/ManiMind/blob/main/docs/README.m
 Issues = "https://github.com/proffitteoy/ManiMind/issues"
 
 [project.optional-dependencies]
-console = ["textual>=0.89,<9"]
+# Kept for existing install commands; the workbench is now a standard dependency.
+console = []
 pdf = [
   "pypdf>=5.0.0",
 ]

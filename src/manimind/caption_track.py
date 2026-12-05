@@ -253,6 +253,7 @@ def current_caption_track(plan, *, required=False) -> dict | None:
 def render_caption_track(plan, session_id: str, *, prepare_review_frames: bool = False, scheduler=None) -> dict:
     """Render a silent alpha strip; the complete locked WAV is never rewritten."""
     data, identity = _inputs(plan)
+    from .execution_control import progress_event, progress_operation
     try:
         prior = current_caption_track(plan)
     except ValueError:
@@ -261,6 +262,8 @@ def render_caption_track(plan, session_id: str, *, prepare_review_frames: bool =
         path = Path(plan.runtime_layout.output_dir)/'subtitles/caption-track.json'
         if json.loads(path.read_text(encoding='utf-8')) != prior:
             _write_json(path, prior)
+        progress_event('artifact', 'captions.track', '复用有效字幕轨', part='captions',
+            object_id='caption.track', object_label='书面稿字幕轨', state='completed', ready=True, reused=True, version=identity)
         return _prepare_review_frames(plan, prior) if prepare_review_frames else prior
     from .worker_adapters import _find_tool
     manim = _find_tool('manim', 'MANIMIND_MANIM_PATH')
@@ -282,11 +285,16 @@ def render_caption_track(plan, session_id: str, *, prepare_review_frames: bool =
     from contextlib import nullcontext
     from .performance import render_environment, render_allocation
     slot = scheduler.slot('captions','captions.render') if scheduler else nullcontext(render_allocation(1)['threads_per_worker'])
-    with slot as threads:
-        env.update(render_environment(threads))
-        result = run_logged_process(command, log_path=log, env=env, timeout=7200,
-            progress_label='字幕渲染', progress_task='captions.render')
-        if scheduler:scheduler.observe(result,kind='captions',frames=round(data['fps']*data['duration_seconds']))
+    with progress_operation('captions.render', '渲染透明字幕轨', part='captions',
+                            object_id='caption.track', object_label='书面稿字幕轨'):
+        with slot as threads:
+            env.update(render_environment(threads))
+            result = run_logged_process(command, log_path=log, env=env, timeout=7200,
+                progress_label='字幕渲染', progress_task='captions.render',
+                stop_path=Path(plan.runtime_layout.project_context_dir)/'stop-requested')
+            if scheduler:scheduler.observe(result,kind='captions',frames=round(data['fps']*data['duration_seconds']))
+        if result.returncode:
+            raise RuntimeError('caption_render_failed:'+str(log))
     if result.returncode:
         raise RuntimeError('caption_render_failed:'+str(log))
     candidates = list((output/'media').rglob('captions.mov'))
@@ -303,6 +311,8 @@ def render_caption_track(plan, session_id: str, *, prepare_review_frames: bool =
                'files':{str(p.resolve()):hashlib.sha256(p.read_bytes()).hexdigest()
                         for p in (source, manifest, movie)}}
     _write_json(output.parent/'caption-track.json', receipt)
+    progress_event('artifact', 'captions.track', '字幕轨校验并提交', part='captions',
+        object_id='caption.track', object_label='书面稿字幕轨', state='completed', ready=True, version=identity)
     return _prepare_review_frames(plan, receipt) if prepare_review_frames else receipt
 
 
@@ -339,7 +349,9 @@ def overlay_captions(video: str, receipt: dict, output: Path) -> str:
                f"[0:v][1:v]overlay=0:H-h-{receipt['bottom_margin']}:eof_action=pass:format=auto[v]",
                '-map','[v]','-map','0:a?','-c:v','libx264','-crf','18','-preset','fast',
                '-pix_fmt','yuv420p','-c:a','copy','-movflags','+faststart',str(output)]
-    result = run_logged_process(command,log_path=output.with_suffix('.log'),timeout=7200)
+    from .execution_control import run_ffmpeg
+    result = run_ffmpeg(command, log_path=output.with_suffix('.log'), task='final.captions',
+                        label='叠加字幕', duration=receipt.get('duration_seconds'))
     if result.returncode or not output.is_file():
         raise RuntimeError('caption_overlay_failed:'+str(output))
     return str(output)

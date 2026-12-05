@@ -237,7 +237,7 @@ def test_independent_clips_quantize_absolute_sample_boundaries_without_cumulativ
         commands.append(command)
         Path(command[-1]).write_bytes(b'offline media')
         return SimpleNamespace(returncode=0,stderr='',stdout='')
-    monkeypatch.setattr(post_produce.subprocess,'run',run)
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',run)
     post_produce._build_final_video(plan=plan,session_id='test',output_dir=tmp_path/'review',approved_records=[],tts_output=None)
     filters=[row[row.index('-vf')+1] for row in commands if '-vf' in row]
     assert 'trim=end_frame=14' in filters[0]

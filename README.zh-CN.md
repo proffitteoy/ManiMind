@@ -77,17 +77,17 @@ python -m manimind.main work-plan configs/pipeline.example.json --all
 
 按[配置与制作指南](docs/getting-started.md)准备文字模型、文本审核模型、配音后端与独立 ASR，以及渲染工具。制作时，资料摘录和讲稿会发送到配置的模型服务，交付阶段不发送模型画面审核请求；使用外部配音服务时会发送口播文本。开始前核对服务商配置。
 
-配置完成后启动逐阶段终端：
+配置完成后启动按生产阶段组织的终端工作台：
 
 ```bash
 python -m manimind.main console configs/my-video.local.json --session-id my-video
 ```
 
-按提示选择路线；之后在审阅节点输入“继续”“退出”或具体修改意见，完整听完录音后再确认试听。重新运行同一配置即可续跑。Python CLI 读取环境变量，**不会自动加载 `.env`**。
+交互终端默认使用 Textual：选择阶段查看成果、对象详情和历史，在审阅停点确认当前版本或填写修改意见。完整听完录音后再确认试听。添加 `--plain` 使用纯文本交互；输出重定向、`NO_COLOR` 或 `TERM=dumb` 时自动使用纯文本。重新打开同一配置不会启动生产，明确继续后才续跑。Python CLI 读取环境变量，**不会自动加载 `.env`**。
 
 Windows 本地 VibeVoice 制作也可用 `./start.ps1`，必须显式传入 `-Manifest`；该启动器会读取 `.env`，建议先按指南运行 `-CheckOnly`。
 
-另有可选 Textual 终端面板。项目状态保存在 `runtime/projects/<project_id>/`，会话证据位于 `runtime/sessions/<session_id>/`，媒体输出位于 `outputs/<project_id>/`。
+Textual 随标准安装提供，旧 `--panel` 参数继续兼容。工作台操作与状态语义见[终端工作台](docs/console-workbench.md)。项目状态保存在 `runtime/projects/<project_id>/`，会话证据位于 `runtime/sessions/<session_id>/`，媒体输出位于 `outputs/<project_id>/`。
 
 ## 文档
 
