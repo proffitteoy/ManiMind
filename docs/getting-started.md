@@ -36,6 +36,51 @@ Manifest segments are initial planning hints. Their estimated duration is not
 an audio measurement or a production approval. Formal storyboarding happens
 after the full recording and measured timing are available.
 
+### Markdown and mathematical manuscripts
+
+`full_narration` and imported `讲稿.md` are the written Markdown manuscript.
+Use `$...$` for inline TeX and `$$...$$` for display TeX; `\(...\)` and
+`\[...\]` are also accepted. For example:
+
+```markdown
+## A point on the circle
+
+Let $x=\cos t$ and $y=\sin t$. Then
+
+$$
+\begin{aligned}
+x^2+y^2 &= \cos^2 t+\sin^2 t \\
+        &= 1.
+\end{aligned}
+$$
+```
+
+The raw manuscript, its TeX and Unicode character offsets remain unchanged.
+Paragraphs and shot text ranges cannot cut inside a formula, including a
+multiline block containing blank lines or Chinese labels. Formula extraction
+includes both inline and display math without a fixed formula-count limit;
+code literals and escaped delimiters are excluded. Imported manuscripts with
+unclosed math stop before submission with the original character offset.
+
+Speech is a separate derived view. The program removes heading/list markers,
+emphasis and link destinations while retaining the heading text, prose, link
+labels and code contents. Each complete formula receives one pronunciation
+replacement and an independent audit using `speech_policy.math_language`.
+Presentation syntax is never permission for a model to delete prose or skip a
+formula. Keep screen-only production directions outside the narration.
+
+The written manuscript can be reviewed in your Markdown editor.
+Subtitles retain the written notation with presentation markers removed;
+the Manim track typesets formulas, and SRT keeps a plain TeX representation.
+Chinese formula labels require XeLaTeX, xeCJK and the configured Chinese font.
+Long formulas remain whole; review their final size in the video.
+
+The storyboard formula directory combines research formulas and formulas from
+the approved manuscript, with stable IDs and exact manuscript ranges. This
+derived directory does not rewrite research evidence. Parser, manuscript or
+reading changes invalidate matching derived receipts; historical media remain
+on disk and do not automatically become an approval for the new version.
+
 For local Windows VibeVoice production, the root launcher delegates to the existing
 speech launcher and requires an explicit manifest. Running `./start.ps1` alone only
 prints usage; it never resumes the previous video. Start with an offline check:

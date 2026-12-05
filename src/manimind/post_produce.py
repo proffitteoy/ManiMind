@@ -489,9 +489,10 @@ def _write_subtitle_file(
     index = 1
     if timeline is not None:
         from .caption_track import caption_entries
+        from .manuscript import markdown_text
         measured, _, _ = caption_entries({'script_outline':outline}, timeline)
         for row in measured:
-            text = row['text'].replace('\r\n', ' ').replace('\n', ' ').replace('\r', ' ')
+            text = markdown_text(row['text']).replace('\r\n', ' ').replace('\n', ' ').replace('\r', ' ')
             entries.append(f"{index}\n{_format_srt_time(row['start_seconds'])} --> {_format_srt_time(row['end_seconds'])}\n{text}\n")
             index += 1
     for item in (outline if timeline is None else []):

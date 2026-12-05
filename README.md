@@ -28,7 +28,8 @@ example below uses a separate teaching note about the Pythagorean theorem.
 
 - **A narrative before a storyboard.** Start with a central question and a
   communication goal, research the sources, then choose or edit a proposed route.
-  Imported Markdown scripts remain authoritative.
+  Scripts use Markdown with `$...$` inline math and `$$...$$` display math.
+  Imported human scripts remain authoritative.
 - **Continuous narration and measured captions.** Record the approved spoken
   script as one take. Independent ASR supplies timing evidence; captions retain
   the written script. New projects read mathematics in Chinese while preserving

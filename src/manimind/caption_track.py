@@ -67,6 +67,8 @@ def caption_entries(script: dict, timeline: dict) -> tuple[list[dict], float, in
 def caption_plan(script: dict, timeline: dict, style: dict) -> dict:
     """Keep original spelling and real sentence boundaries, including silence."""
     entries, duration, rate = caption_entries(script, timeline)
+    from .manuscript import written_runs
+    entries = [{**entry, 'runs': written_runs(entry['text'])} for entry in entries]
     captions = style.get('captions', {})
     return {'entries':entries, 'duration_seconds':duration,
             'sample_rate':rate,
@@ -124,23 +126,31 @@ def caption_scene_source(data: dict) -> str:
 
 class NarrationCaptions(Scene):
     def construct(self):
-        def make_caption(text):
+        def make_caption(text, runs):
             # Pango shapes each text run once. Explicit LaTeX stays MathTex;
             # bare Unicode/Latin notation retains the approved written spelling.
-            runs = re.split(r'(\$\$.*?\$\$|\$[^$]+\$|\\\(.*?\\\)|\\\[.*?\\\])', text, flags=re.S)
             tokens, atoms = [], []
             for run in runs:
-                if not run:
+                value = run['text']
+                if not value:
                     continue
-                if run.startswith(('$', r'\(', r'\[')):
-                    formula = run[2:-2] if run.startswith(('$$', r'\(', r'\[')) else run[1:-1]
-                    mob = MathTex(formula, font_size=DATA['font_size'], color=DATA['ink'])
+                if 'formula' in run:
+                    formula = re.sub(r'\r?\n[ \t]*(?:\r?\n)+', '\n', run['formula']).strip()
+                    template = None
+                    if re.search(r'[\u3400-\u9fff]', formula):
+                        template = TexTemplate(tex_compiler='xelatex', output_format='.xdv')
+                        template.add_to_preamble(r'\usepackage{xeCJK}'+'\n'+r'\setCJKmainfont{'+DATA['font']+'}')
+                    mob = MathTex(formula, tex_template=template, font_size=DATA['font_size'], color=DATA['ink'])
+                    if mob.width > config.frame_width-1.25:
+                        mob.scale_to_fit_width(config.frame_width-1.25)
+                    if mob.height > config.frame_height-.9:
+                        mob.scale_to_fit_height(config.frame_height-.9)
                     tokens.append(mob)
-                    atoms.append(run)
+                    atoms.append(value)
                 else:
                     # Spaces remain as layout advances; empty glyphs are not
                     # animations. English ligatures are disabled for the reveal.
-                    run = re.sub(r'\s', ' ', run)
+                    run = re.sub(r'\s', ' ', value)
                     shaped = Text(run, font=DATA['font'], font_size=DATA['font_size'],
                                   color=DATA['ink'], disable_ligatures=True)
                     if len(shaped)!=len(run):
@@ -183,7 +193,7 @@ class NarrationCaptions(Scene):
             start, end = row['start_seconds'], row['end_seconds']
             if start>self.time:
                 self.wait(start-self.time, frozen_frame=True)
-            glyphs = make_caption(row['text'])
+            glyphs = make_caption(row['text'], row.get('runs', [{'text':row['text']}]))
             if not len(glyphs):
                 continue
             duration = min(DATA['reveal_seconds'], (end-start)*.25)
@@ -363,6 +373,7 @@ def caption_timeline(plan, script: dict) -> dict:
     import unicodedata
     from .audio_timeline import validate_timeline, measured_audio_words
     from .production_assets import spoken_record, require_audio_text_correspondence
+    from .manuscript import math_spans, markdown_replacements
 
     timeline = validate_timeline(plan, script, require_confirmed=False, allow_partial=True)
     complete = set(timeline['segments']) == {row['segment_id'] for row in script['script_outline']}
@@ -446,9 +457,20 @@ def caption_timeline(plan, script: dict) -> dict:
             ends[len(actual)] = word['end_sample']
         # Do not split an English word, decimal, Unicode symbol token or LaTeX.
         protected = set()
-        for pattern in (_WORD_PATTERN, r'\$\$.*?\$\$|\$[^$]+\$|\\\(.*?\\\)|\\\[.*?\\\]'):
-            for match in re.finditer(pattern, raw, re.S):
-                protected.update(range(match.start()+1, match.end()))
+        for match in re.finditer(_WORD_PATTERN, raw, re.S):
+            protected.update(range(match.start()+1, match.end()))
+        formulas = math_spans(raw, strict=True)
+        markup = markdown_replacements(raw)
+        for item in [*formulas,*markup]:
+            protected.update(range(item['start_char']+1,item['end_char']))
+        # Formula/markup source length is not caption prose length. A large
+        # aligned environment is one typeset atom and must retain one measured
+        # interval, even when its TeX source exceeds the prose cut target.
+        hidden = {i for item in formulas for i in range(item['start_char']+1,item['end_char'])}
+        hidden.update(i for item in markup for i in range(item['start_char'],item['end_char']))
+        visible = [0]
+        for i in range(len(raw)):
+            visible.append(visible[-1]+(i not in hidden))
         anchors = {0:(selected[0]['start_sample'], selected[0]['start_sample']),
                    len(raw):(selected[-1]['end_sample'], selected[-1]['end_sample'])}
         for pos, normalized in positions.items():
@@ -480,8 +502,10 @@ def caption_timeline(plan, script: dict) -> dict:
         for stop in cuts[1:]:
             start = boundaries[-1]
             # Readability chooses among measured cuts; it never assigns a time.
-            while stop-start > 50:
-                available = [pos for pos in anchors if start+10 <= pos <= min(start+45, stop-10)]
+            while visible[stop]-visible[start] > 50:
+                available = [pos for pos in anchors if start < pos < stop
+                             and 10 <= visible[pos]-visible[start] <= 45
+                             and visible[stop]-visible[pos] >= 10]
                 if not available:
                     unresolved(sid, raw[start:stop])
                 start = max(available)
