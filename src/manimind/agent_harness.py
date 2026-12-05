@@ -121,15 +121,19 @@ def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation
 
     def execute():
         token = _task.set(scope)
+        from .execution_control import progress_event, progress_scope
         try:
             render_event('worker_started' if (scope.get('work') or {}).get('work_id') else 'task_eligible',
                          backend=role_id.removesuffix('_worker'))
-            with tracing_context(enabled=False), _work_lock(folder):
+            with progress_scope(execution_id=scope['invocation_id'], parent_id=original['invocation_id']), tracing_context(enabled=False), _work_lock(folder):
                 _reclaim_checkpoints(folder)
                 try:
-                    return _run(folder, binding, work_id, scope, cfg, role_id, instructions,
-                                prompt, validate, validation, artifacts, repairable, source_check, limit, initial_source)
+                    result = _run(folder, binding, work_id, scope, cfg, role_id, instructions,
+                                  prompt, validate, validation, artifacts, repairable, source_check, limit, initial_source)
+                    progress_event('task', scope['identity']['task_id'], '镜头工具执行结束', state='completed')
+                    return result
                 except BaseException as exc:
+                    progress_event('task', scope['identity']['task_id'], '镜头工具执行失败', state='failed', detail=str(exc)[:600])
                     summary = work_request_summary(scope['root'], work_id)
                     exc.metadata = {**getattr(exc, 'metadata', {}), 'agent_work_dir': str(folder),
                         'agent_work_id': work_id, 'invocation_id': scope['invocation_id'],
@@ -209,9 +213,13 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         tools = {'read_source':'读取源码','write_source':'写入候选源码','patch_source':'定向修改源码',
                  'check_source':'源码检查','render_candidate':'渲染候选','inspect_candidate':'检查候选',
                  'read_evidence':'核对检查证据','submit_candidate':'提交候选'}
-        progress_event('task',scope['identity']['task_id'],tools.get(data.get('tool'),'镜头工具工作'),
-            state='retrying' if data.get('status')=='error' else 'progress',detail=label,
-            step=data.get('tool') or kind)
+        tool = data.get('tool')
+        progress_event('operation' if tool else 'task',scope['identity']['task_id'],tools.get(tool,'镜头工具工作'),
+            state=('failed' if data.get('status') == 'error' else 'completed' if kind == 'tool_completed'
+                   else 'started' if kind == 'tool_started' else 'progress'), detail=label,
+            execution_id=(invocation_id+':'+str(data.get('parent_message_id', ''))+':'+str(data.get('call_id') or tool)) if tool else invocation_id,
+            parent_id=invocation_id if tool else None, invocation_id=invocation_id,
+            step=tool or kind, tool=tool, tool_call_id=data.get('call_id'), outcome=data.get('status'))
         persist_agent_message(scope['plan'], scope['session_id'], EventType.WORKER_PROGRESS,
                               role_id, scope['identity']['stage'],
                               {'progress_label': label, 'agent_work_id': work_id, 'kind': kind,

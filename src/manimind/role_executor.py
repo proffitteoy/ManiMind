@@ -183,7 +183,11 @@ def _execute_role(
                              'response': output, 'request': meta.get('request', {})})
             route_label = str(meta.get('route') or 'unknown')
             progress_event('task',task_id,label,state='completed',job_done=True,step=recipe.name,
-                elapsed_seconds=time.perf_counter()-t0,trace_id=trace_id)
+                elapsed_seconds=time.perf_counter()-t0,trace_id=trace_id,
+                outcome=('需要修改' if output.get('status') in {'block', 'revise', 'needs_revision'} or
+                    any(c.get('status') in {'block','missing','fail','revise','issue'} for c in output.get('evidence_checks', [])) or
+                    output.get('return_recommendation_if_needed', {}).get('should_return') is True
+                    else '响应已校验；产物与批准另行确认'))
         else:
             trace_id = f'{role_id}-{int(time.time() * 1000)}'
             route_label = str(meta.get('route') or 'unknown')
