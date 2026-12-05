@@ -143,6 +143,8 @@ def test_all_writing_requests_filter_omitted_research_but_reviewer_keeps_it(narr
     assert marker in reviewer.user_prompt
 
 
+
+
 def test_human_can_edit_route_and_selection_without_rerunning_research(narrative_plan):
     from manimind.context_assembly import approved_narrative
     plan, calls, options = narrative_plan
@@ -235,6 +237,94 @@ def test_narrative_terminal_preserves_natural_language_feedback(narrative_plan, 
     assert state['checkpoint'] == 'narrative' and state['revisions']['narrative'] == 1
     assert json.loads(Path(state['feedback'][0]['path']).read_text(encoding='utf-8'))['reason'] == feedback
     assert calls.count('narrative-options') == 2
+
+
+@pytest.mark.parametrize('newline',['\n','\r\n'])
+def test_user_file_starts_at_script_confirmation_without_routes_or_models(narrative_plan,tmp_path,monkeypatch,newline):
+    import hashlib
+    from manimind import role_executor
+    from manimind.console_controller import editable_script
+    from manimind.production_quality import require_preproduction,fingerprint,script_content
+    plan,_,_=narrative_plan
+    source=tmp_path/'我的讲稿.md'
+    text=f'我的原稿，从这里开始。{newline}{newline}公式 $L=D-A$ 保持原样。'
+    source.write_bytes(text.encode('utf-8'))
+    with monkeypatch.context() as isolated:
+        isolated.setattr(role_executor,'call_json_role',lambda **_:pytest.fail('human entry must not call models'))
+        isolated.setattr(role_executor,'load_llm_runtime_config',lambda:pytest.fail('human entry needs no models'))
+        current=send(plan,'use_script',path=str(source),sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    assert current['status']=='waiting_for_human' and current['checkpoint']=='script'
+    assert not current['approvals'] and not control._read(plan,'narrative.options')
+    script=control._read(plan,'narration.script')
+    assert script['full_narration']==text and source.read_bytes().decode('utf-8')==text
+    assert editable_script(plan,current)[0]==source
+    assert all(t['status']=='pending' for t in current['task_results'] if t['stage']=='summarize')
+    require_preproduction(script,plan)
+    with pytest.raises(RuntimeError,match='production_checkpoints_required'):
+        control.require_delivery_approval(plan)
+    edited=text+'\n\n这一段由我修改。'
+    source.write_bytes(edited.encode('utf-8'))
+    base=fingerprint(script_content(script['script_outline'],script['narrative_contract']))
+    send(plan,'import_script',base_sha256=base,text=edited)
+    current=send(plan,'continue')
+    assert current['checkpoint']=='script' and not current['approvals']
+    assert control._read(plan,'narration.script')['full_narration']==edited
+    assert editable_script(plan,current)[0]==source
+    assert send(plan,'approve')['action']=='audio'
+
+
+@pytest.mark.parametrize('after_approval',[False,True])
+def test_changed_saved_manuscript_cannot_approve_or_start_old_audio(narrative_plan,tmp_path,after_approval):
+    import hashlib
+    plan,_,_=narrative_plan
+    source=tmp_path/'我的讲稿.md'
+    source.write_bytes('原先保存的讲稿。'.encode('utf-8'))
+    send(plan,'use_script',path=str(source),sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    if after_approval:
+        send(plan,'approve')
+    source.write_bytes('新版以古诗收束。\n天地从来无空地，新芽尽发旧坟茔。'.encode('utf-8'))
+    before=deepcopy(control.load_control(plan))
+    with pytest.raises(ValueError,match='manuscript_not_imported'):
+        if after_approval:
+            control.begin_stage(plan,control.load_control(plan))
+        else:
+            send(plan,'approve')
+    assert control.load_control(plan)==before
+
+
+def test_user_file_entry_keeps_listening_and_final_gates_through_delivery(narrative_plan,tmp_path,monkeypatch):
+    import hashlib
+    plan,_,_=narrative_plan
+    install_media_tools(monkeypatch)
+    monkeypatch.setattr('manimind.post_produce.export_batch_preview',lambda p,s,t:{'video':'fixture.mp4'})
+    monkeypatch.setattr('manimind.post_produce.export_review_video',lambda p,s:{'video':'fixture-final.mp4'})
+    source=tmp_path/'manual.md';source.write_bytes('用户完整讲稿。\n\n第二段继续解释。'.encode())
+    current=send(plan,'use_script',path=str(source),sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    seen=[]
+    for _ in range(10):
+        assert current['status']=='waiting_for_human'
+        checkpoint=current['checkpoint'];seen.append(checkpoint)
+        if checkpoint=='audio':confirm_sentences(plan)
+        if checkpoint=='storyboard':control.samples(plan,'offline-resume','fixture')
+        send(plan,'approve',listening_checks={'whole_recording':True} if checkpoint=='audio' else None)
+        current=send(plan,'continue')
+        if current['status']=='complete':break
+    control.require_delivery_approval(plan)
+    assert seen[:2]==['script','audio'] and seen[-1]=='final' and 'narrative' not in seen
+    assert control._read(plan,'narration.script')['full_narration']==source.read_bytes().decode()
+
+
+def test_user_file_entry_rejects_a_changed_file_before_altering_state(narrative_plan,tmp_path):
+    import hashlib
+    plan,_,_=narrative_plan
+    source=tmp_path/'draft.md';source.write_text('原稿。',encoding='utf-8')
+    sha=hashlib.sha256(source.read_bytes()).hexdigest()
+    before=deepcopy(control.load_control(plan))
+    source.write_text('刚刚又改了。',encoding='utf-8')
+    with pytest.raises(ValueError,match='human_manuscript_source_changed'):
+        send(plan,'use_script',path=str(source),sha256=sha)
+    assert control.load_control(plan)==before
+    assert not control._read(plan,'narration.script')
 
 
 def test_direct_script_adapter_cannot_bypass_narrative_approval(narrative_plan, monkeypatch):

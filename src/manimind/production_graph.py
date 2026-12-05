@@ -85,7 +85,8 @@ def execute_stage(plan, state):
             planning.run_script_stage(plan=plan,session_id=session_id,cfg=config(),prompt_cache=PromptSectionCache(),
                                       script_draft=state.get('script_draft'))
         state['rewrite_script'] = False
-        if next(t for t in plan.execution_tasks if t.id=='plan.research_brief').status != TaskStatus.COMPLETED:
+        if (not read_project_output(plan,'narration.script').get('production_quality',{}).get('human_authority')
+                and next(t for t in plan.execution_tasks if t.id=='plan.research_brief').status != TaskStatus.COMPLETED):
             complete_task(plan,session_id,'plan.research_brief','planner')
         return control.wait_for_review(plan,state,'script','audio')
     if action == 'audio':
@@ -105,6 +106,8 @@ def execute_stage(plan, state):
             script=script,previous=previous,call_role=role_executor.call_json_role)
         control.commit_storyboard(plan,session_id,master,previous,source_manifest)
         task = next(t for t in plan.execution_tasks if t.id=='plan.storyboard')
+        if script.get('production_quality',{}).get('human_authority'):
+            task.blocked_by=[]  # User text replaces the AI research/writing dependency.
         if task.status != TaskStatus.COMPLETED:
             complete_task(plan,session_id,'plan.storyboard','coordinator')
         return control.wait_for_review(plan,state,'storyboard','batch')

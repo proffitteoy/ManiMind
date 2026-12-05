@@ -49,7 +49,7 @@ def _configure_parser() -> argparse.ArgumentParser:
 
     command_parser=subparsers.add_parser('production-command',help='向当前制作 Graph 提交命令')
     command_parser.add_argument('manifest',type=Path)
-    command_parser.add_argument('action',choices=['continue','approve','return','realign','update_timing','cancel','reconcile_request'])
+    command_parser.add_argument('action',choices=['continue','approve','return','realign','update_timing','cancel','reconcile_request','use_script'])
     command_parser.add_argument('--checkpoint-id')
     command_parser.add_argument('--target-version')
     command_parser.add_argument('--payload',type=Path,help='命令参数JSON文件')

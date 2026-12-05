@@ -461,6 +461,12 @@ def analyze_complete_audio(plan, session_id, *, storyboard_outline=None, timing=
     return timing
 
 
+def audio_request_blockers(requests):
+    """Unsettled narration work must be resolved before starting another take."""
+    return [row for row in requests if row['identity'].get('stage')=='plan' and
+            (row['identity'].get('task_id','').startswith('audio.') or row['identity'].get('recipe')=='speech')]
+
+
 def run_audio_action(plan, state):
     """Produce/reuse audio in the Graph-owned transient state, preserving failures."""
     from ..artifact_store import read_project_output, write_json as _write_json
@@ -489,6 +495,9 @@ def run_audio_action(plan, state):
         if previous_review.get('status')!='unavailable' and previous_review.get('policy')!=COMPLETE_TAKE_POLICY:
             timing=analyze_complete_audio(plan,session_id,timing=timing)
     else:
+        from ..execution_control import pending_requests,RequestBlocked
+        if audio_request_blockers(pending_requests(plan)):
+            raise RequestBlocked('request_result_unknown_in_prior_scope')
         from ..visual_preparation import during_audio
         with during_audio(plan, session_id):
             timing=synthesize_and_build_timing(plan=plan,session_id=session_id,

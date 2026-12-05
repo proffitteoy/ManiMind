@@ -125,18 +125,18 @@ def require_output_payload(
 
 
 def load_summarize_context(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
-    summary_payload = require_output_payload(
-        plan, session_id, f"{plan.project_id}.research.summary"
-    )
-    glossary_payload = require_output_payload(
-        plan, session_id, f"{plan.project_id}.glossary"
-    )
-    formula_payload = require_output_payload(
-        plan, session_id, f"{plan.project_id}.formula.catalog"
-    )
-    style_payload = require_output_payload(
-        plan, session_id, f"{plan.project_id}.style.guide"
-    )
+    script=read_project_output(plan,'narration.script')
+    human=bool(script.get('production_quality',{}).get('human_authority'))
+    if human:
+        from .production_quality import require_preproduction
+        require_preproduction(script,plan)
+    # User-authored text can enter without an AI research stage. Missing
+    # optional context stays empty; it is never recorded as completed research.
+    load=lambda key: (read_output_payload(plan,session_id,key) or {}) if human else require_output_payload(plan,session_id,key)
+    summary_payload = load(f"{plan.project_id}.research.summary")
+    glossary_payload = load(f"{plan.project_id}.glossary")
+    formula_payload = load(f"{plan.project_id}.formula.catalog")
+    style_payload = load(f"{plan.project_id}.style.guide")
     explorer_payload = read_output_payload(
         plan, session_id, f"{plan.project_id}.session.explorer.findings"
     ) or {}
@@ -240,6 +240,10 @@ def review_input_bindings(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
     script_path = output_path_for_key(plan, session_id, f"{plan.project_id}.narration.script")
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     script = json.loads(script_path.read_text(encoding="utf-8"))
+    human=bool(script.get('production_quality',{}).get('human_authority'))
+    if human:
+        from .production_quality import require_preproduction
+        require_preproduction(script,plan)
     board_path=output_path_for_key(plan,session_id,f'{plan.project_id}.storyboard.master')
     board=json.loads(board_path.read_text(encoding='utf-8')) if board_path.is_file() else {}
     entries = evidence.get("render_evidence", [])
@@ -297,6 +301,8 @@ def review_input_bindings(plan: ProjectPlan, session_id: str) -> dict[str, Any]:
             files.update(Path(path) for path in entry["artifact_files"])
         for key in task.required_outputs:
             path = output_path_for_key(plan, session_id, key)
+            if human and task.stage in {PipelineStage.INGEST,PipelineStage.SUMMARIZE} and not path.exists():
+                continue  # A direct human manuscript has no required AI research artifacts.
             # 会话交接可跨轮失效，不把它提升为项目长期事实。
             if ".session." in key and not path.exists():
                 continue
