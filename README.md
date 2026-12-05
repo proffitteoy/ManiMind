@@ -131,8 +131,7 @@ variables; it **does not automatically load `.env`**.
 For local Windows VibeVoice production, `./start.ps1` requires an explicit
 `-Manifest` and reads `.env`; run `-CheckOnly` first as described in the guide.
 
-A [web console](frontend/manimind-console/README.md) and an optional Textual panel
-are also available. Project state lives in `runtime/projects/<project_id>/`,
+An optional Textual panel is available. Project state lives in `runtime/projects/<project_id>/`,
 session evidence in `runtime/sessions/<session_id>/`, and media in
 `outputs/<project_id>/`.
 

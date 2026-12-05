@@ -222,7 +222,7 @@ start generation. These commands help inspect or advance a project:
 | Command after `python -m manimind.main` | Effect |
 | --- | --- |
 | `work-plan <manifest> --all` | Inspect the proposed work without model calls |
-| `plan <manifest> --session-id <session>` | Write a local plan snapshot, useful before opening the web console; no generation |
+| `plan <manifest> --session-id <session>` | Write a local plan snapshot without generation |
 | `production-status <manifest>` | Inspect checkpoint, version and available actions |
 | `production-command <manifest> continue --session-id <session>` | Execute the currently authorized work until the next human stop |
 | `rework-plan <manifest> --checkpoint final --shot <shot_id>` | Preview the affected scope of a shot repair |
@@ -267,10 +267,10 @@ recording, captions and unaffected shots. Optional transitions use existing
 measured pauses without shifting audio or captions; see the
 [repair and transition workflow](../src/manimind/production_control.py).
 
-## 6. Optional interfaces
+## 6. Optional terminal panel and API
 
 For the Textual panel, install `.[console]` and add `--panel` to `console`.
-For the web console:
+The independent local API exposes saved project state and production commands:
 
 ```bash
 python -m pip install -e ".[api]"
@@ -278,18 +278,7 @@ python -m manimind.main plan configs/pipeline.example.json --session-id pythagor
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-In another terminal:
-
-```bash
-cd frontend/manimind-console
-npm ci
-npm run dev
-```
-
-Open `http://localhost:3000/live?project_id=pythagoras-demo&session_id=pythagoras-demo`.
-See the [frontend guide](../frontend/manimind-console/README.md) for API addressing
-and project selection. The local API has production controls; keep it bound to
-loopback for this setup.
+The local API has production controls; keep it bound to loopback for this setup.
 
 ## Common problems
 

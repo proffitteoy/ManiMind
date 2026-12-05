@@ -87,7 +87,7 @@ python -m manimind.main console configs/my-video.local.json --session-id my-vide
 
 Windows 本地 VibeVoice 制作也可用 `./start.ps1`，必须显式传入 `-Manifest`；该启动器会读取 `.env`，建议先按指南运行 `-CheckOnly`。
 
-另有 [Web 控制台](frontend/manimind-console/README.md)和可选 Textual 面板。项目状态保存在 `runtime/projects/<project_id>/`，会话证据位于 `runtime/sessions/<session_id>/`，媒体输出位于 `outputs/<project_id>/`。
+另有可选 Textual 终端面板。项目状态保存在 `runtime/projects/<project_id>/`，会话证据位于 `runtime/sessions/<session_id>/`，媒体输出位于 `outputs/<project_id>/`。
 
 ## 文档
 

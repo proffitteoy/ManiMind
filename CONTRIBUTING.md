@@ -29,34 +29,20 @@ Local optional checks may skip when an external tool is unavailable.
 CI uses Python 3.11 and Node.js 22:
 
 - PRs limited to root READMEs, contribution / agent notes, license notices or
-  `docs/` (except `docs/verification/`) skip Python tests and the frontend build.
+  `docs/` (except `docs/verification/`) skip Python tests.
   Skills under `resources/` or `pdf/` still run tests, including Markdown changes.
 - Code PRs run the full offline Python suite on Linux. Windows runs bootstrap,
   execution-control, Codex CLI and crash-recovery tests once, covering paths,
   subprocess ownership and recovery without repeating the whole suite.
-- The frontend build runs for PRs that change `frontend/manimind-console/` or
-  the CI workflow. Frontend changes also run Python tests for the Web API /
-  TypeScript contract.
-- Pushes to `main` and manual runs keep the full Windows / Linux suites and the
-  frontend build. Windows behavior outside the PR subset is checked there.
+- Pushes to `main` and manual runs keep the full Windows / Linux suites.
+  Windows behavior outside the PR subset is checked there.
 
 Path selection compares the PR merge commit with its target parent, including
 deleted and renamed paths. Other paths conservatively run Python tests; path
-detection failures fall back to running checks. Existing Python and frontend
-check names remain available; irrelevant Python setup / test steps or the
-frontend job are skipped.
+detection failures fall back to running checks. Both Python check names remain
+available; irrelevant Python setup / test steps are skipped.
 
-For frontend work, use Node.js 22+ and run inside
-`frontend/manimind-console/`:
-
-```bash
-npm ci
-npm run build
-```
-
-The frontend build includes TypeScript checks; do not also run a separate type
-check. Skip the local frontend build when no frontend code changed. Root
-`npm ci` installs the separate HTML rendering helpers when needed; it is not
+Root `npm ci` installs the HTML/SVG rendering helpers when needed; it is not
 required for the offline Python suite. Live rendering, TTS and model evaluations
 must be reported separately from fixture-based checks.
 

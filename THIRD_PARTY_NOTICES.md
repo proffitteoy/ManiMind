@@ -21,9 +21,9 @@ papers, fonts, dependencies, model weights or user-provided media.
 The pinned `style-compiler` dependency is installed from
 [Mathematician-Humanizer@82013b3](https://github.com/proffitteoy/Mathematician-Humanizer/tree/82013b34476389d39d92a16ab78fc4291207e152)
 under its [MIT license](https://github.com/proffitteoy/Mathematician-Humanizer/blob/82013b34476389d39d92a16ab78fc4291207e152/LICENSE),
-copyright 2026 proffitteoy. Python and frontend dependencies keep their own
-licenses; see [pyproject.toml](pyproject.toml) and the frontend
-[package manifest](frontend/manimind-console/package.json) and lockfile.
+copyright 2026 proffitteoy. Python and media-rendering dependencies keep their own
+licenses; see [pyproject.toml](pyproject.toml), the root
+[package manifest](package.json) and [lockfile](package-lock.json).
 
 Manim CE / ManimGL, FFmpeg, Chromium, speech and ASR engines are installed
 separately. Model weights and voice recordings are not shipped in this Git

@@ -10,10 +10,8 @@ venv/
 env/
 manimgl_env/
 
-# Node / frontend
+# Node media rendering
 node_modules/
-.next/
-*.tsbuildinfo
 dist/
 build/
 
