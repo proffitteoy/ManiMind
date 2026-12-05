@@ -157,7 +157,9 @@ def _configure_parser() -> argparse.ArgumentParser:
         control_parser.add_argument('manifest',type=Path)
         control_parser.add_argument('--session-id',default=DEFAULT_SESSION_ID)
         if name=='console':
-            control_parser.add_argument('--panel',action='store_true',help='使用高级Textual面板；默认逐部分停止、文字交互')
+            modes = control_parser.add_mutually_exclusive_group()
+            modes.add_argument('--panel', action='store_true', help='兼容参数：使用 Textual 工作台（交互终端默认）')
+            modes.add_argument('--plain', action='store_true', help='纯文本交互与事件摘要，不重绘终端')
         if name=='work-plan':
             control_parser.add_argument('--all',action='store_true')
             control_parser.add_argument('--output',type=Path)
@@ -317,18 +319,18 @@ def main() -> None:
         load_execution_task_snapshot(plan)
         sync_routes(plan)
         if args.command=='console':
-            if not args.panel:
+            if console_mode(plain=args.plain, panel=args.panel) == 'plain':
                 from .simple_console import run_console
                 run_console(args.manifest,args.session_id)
                 return
-            import importlib.util
             import sys
-            if importlib.util.find_spec('textual') is None:
-                from .bootstrap import repo_root
-                cached = repo_root()/'runtime/cache/console-deps'
-                if cached.is_dir():
-                    sys.path.insert(0,str(cached))
-            from .console import run_console
+            try:
+                from .console import run_console
+            except ModuleNotFoundError as exc:
+                if exc.name != 'textual':
+                    raise
+                print('Textual 未安装，使用纯文本模式。更新标准安装即可启用工作台。', file=sys.stderr)
+                from .simple_console import run_console
             run_console(args.manifest,args.session_id)
             return
         if args.command=='work-plan':

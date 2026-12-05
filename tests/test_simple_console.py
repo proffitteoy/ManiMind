@@ -725,6 +725,54 @@ def test_editable_manuscript_survives_reopen_without_overwriting_changes(plan,tm
     assert ui._editable_script(plan,current)==(path,base)
 
 
+def test_saved_draft_opens_during_interrupted_run_without_importing_or_approving(plan,tmp_path,monkeypatch,capsys):
+    from test_executor_review_flow import _install_executor_stubs
+    from manimind import production_control as control
+    from manimind.production_graph import update
+    _install_executor_stubs(monkeypatch)
+    manifest=mount(plan,tmp_path,monkeypatch)
+    current=advance(plan,'one',str(manifest))
+    draft={**control._read(plan,'narration.script'),'full_narration':'已保存的未审草稿。'}
+    monkeypatch.setattr(control,'pending_script',lambda *_:(draft,{}))
+    state=control.load_control(plan)
+    state.update(status='running',action='script',active_work=None)
+    with control.project_lock(plan):update(plan,state)
+    before=state_path(plan).read_bytes()
+    assert 'import_script' not in control.status(plan)['available_actions']
+    answers=iter(['编辑讲稿','退出'])
+    opened=[]
+    ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=opened.append,
+        run_part=lambda *_:pytest.fail('opening a draft must not resume production'))
+    assert len(opened)==1 and Path(opened[0]).read_text(encoding='utf-8')=='已保存的未审草稿。'
+    assert '已请求编辑器打开：' in capsys.readouterr().out
+    assert state_path(plan).read_bytes()==before
+    assert 'import_script' not in control.status(plan)['available_actions']
+
+
+def test_windows_edit_verb_falls_back_to_notepad_without_rewriting_manuscript(plan,tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    import subprocess
+    from test_executor_review_flow import _install_executor_stubs
+    _install_executor_stubs(monkeypatch)
+    manifest=mount(plan,tmp_path,monkeypatch)
+    current=advance(plan,'one',str(manifest))
+    path,_=ui._editable_script(plan,current)
+    before=path.read_bytes(),state_path(plan).read_bytes()
+    edits=[];launched=[]
+    def shell_open(path,operation='open'):
+        if operation=='edit':
+            edits.append(path)
+            raise OSError('No Markdown edit association')
+    monkeypatch.setattr(ui,'os',SimpleNamespace(name='nt',startfile=shell_open))
+    monkeypatch.setattr(subprocess,'Popen',lambda command:launched.append(command))
+    answers=iter(['编辑讲稿','退出'])
+    ui.run_console(manifest,'one',read=lambda _:next(answers),
+        run_part=lambda *_:pytest.fail('editing must not approve or run'))
+    assert edits==[str(path.resolve())]
+    assert launched==[['notepad.exe',str(path.resolve())]]
+    assert (path.read_bytes(),state_path(plan).read_bytes())==before
+
+
 @pytest.mark.parametrize('entry', ['导入讲稿', '继续'])
 @pytest.mark.parametrize('blocked', [False, True])
 def test_console_adopts_human_edit_without_any_model_review(plan,tmp_path,monkeypatch,entry,blocked):
