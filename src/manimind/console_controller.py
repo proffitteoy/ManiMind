@@ -1,0 +1,476 @@
+"""Shared command adapter and production-process ownership for both terminals."""
+from __future__ import annotations
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+from threading import Lock
+from uuid import uuid4
+
+from .bootstrap import sanitize_identifier
+from .production_control import (status, command, load_control, project_lock, _check_command,
+                                 _read, _media_valid, writer_active, automatic_checkpoint)
+from .progress_model import ProgressModel, STAGES, STATE_LABELS, TERMINAL, stage_key
+from .workflow import load_project_plan
+
+
+class ConsoleController:
+    def __init__(self, manifest, session_id, *, plan=None):
+        self.manifest = Path(manifest).resolve()
+        self.session_id = session_id
+        self.plan = plan if plan is not None else load_project_plan(self.manifest)
+        self.model = ProgressModel()
+        self.running = self.stopping = False
+        self.returncode = None
+        self.last_stopped = False
+        self.run_id = None
+        self._observed_run_id = None
+        self.expected_snapshot = None
+        self.guard = Lock()
+        self.stop_guard = Lock()
+        self.event_offset = 0
+        self.event_identity = None
+        self._ready_signature = None
+        self._ready_shots = []
+
+    @property
+    def root(self):
+        return Path(self.plan.runtime_layout.project_context_dir)
+
+    @property
+    def log_path(self):
+        return Path(self.plan.runtime_layout.session_context_root)/sanitize_identifier(self.session_id)/'console-execution.log'
+
+    def read_events(self):
+        """A partial final line stays unread until its writer finishes it."""
+        path = self.root/'progress-events.jsonl'
+        if not path.is_file():
+            return
+        observed = path.stat()
+        identity = (observed.st_dev, observed.st_ino)
+        if observed.st_size < self.event_offset or self.event_identity is not None and identity != self.event_identity:
+            self.event_offset = 0
+            self.model = ProgressModel()
+        self.event_identity = identity
+        with path.open('rb') as handle:
+            handle.seek(self.event_offset)
+            for raw in handle:
+                if not raw.endswith(b'\n'):
+                    break
+                self.event_offset = handle.tell()
+                try:
+                    self.model.apply(json.loads(raw.decode('utf-8')))
+                except (ValueError, UnicodeError):
+                    continue
+
+    def snapshot(self):
+        self.read_events()
+        current = status(self.plan)
+        ledger = self.root/'request-ledger.sqlite3'
+        if ledger.is_file():
+            with closing(sqlite3.connect(ledger.resolve().as_uri()+'?mode=ro', uri=True)) as db:
+                current['request_results'] = dict(db.execute('SELECT id,status FROM attempts'))
+        human_script = _read(self.plan, 'narration.script').get('production_quality', {}).get('human_authority')
+        current['has_narrative'] = bool(self.plan.source_bundle.creative_brief or current.get('narrative_first_required')) and not (
+            human_script and not current.get('current_versions', {}).get('narrative'))
+        human_path = bool(human_script or current.get('script_import'))
+        dependencies = {} if human_path else {'facts': []}
+        if current['has_narrative'] and not human_path:
+            dependencies['narrative'] = ['facts']
+        dependencies.update(script=[] if human_path else ['narrative' if current['has_narrative'] else 'facts'],
+                            audio=['script'], storyboard=['script', 'audio'], batch=['storyboard'],
+                            captions=['script', 'audio'], final=['batch', 'captions', 'audio'], delivery=['final'])
+        current['stage_dependencies'] = dependencies
+        current['human_script_path'] = human_path
+        # File stats are part of this cache key: changed media cannot remain ready.
+        from .production_assets import read_version
+        board_ref = current.get('current_versions', {}).get('storyboard')
+        try:
+            board_valid = bool(board_ref and read_version(board_ref).get('shots') == current.get('shots'))
+        except (OSError, ValueError, KeyError):
+            board_valid = False
+        if not board_valid:
+            current['uncommitted_shots'] = current.get('shots', [])
+            current['shots'] = []
+        stamps = []
+        for ref in current.get('current_shots', {}).values():
+            try:
+                for name in read_version(ref).get('files', {}):
+                    path = Path(name)
+                    stat = path.stat()
+                    stamps.append((name, stat.st_size, stat.st_mtime_ns))
+            except (OSError, ValueError, KeyError):
+                stamps.append(('invalid',))
+        signature = (current['target_version'], tuple(current.get('rendered_tasks', [])), tuple(stamps))
+        if signature != self._ready_signature:
+            self._ready_shots = [shot for shot in current.get('shots', []) if any(
+                task.startswith('render.'+shot['shot_id']+'.') and _media_valid(self.plan, task)
+                for task in current.get('rendered_tasks', []))]
+            self._ready_signature = signature
+        current['ready_shots'] = self._ready_shots
+        current['writer_active'] = self.running or writer_active(self.plan)
+        if self.running:
+            current['display_run_id'] = self.run_id
+        elif current['writer_active']:
+            current['display_run_id'] = self.model.run_id if self.model.runs.get(self.model.run_id, {}).get('state') not in TERMINAL else None
+        else:
+            current['display_run_id'] = self.run_id if self.run_id == self.model.run_id else None
+        self.model.reconcile(current, owner_active=current['writer_active'])
+        if self.model.run_id != self._observed_run_id:
+            self._observed_run_id = self.model.run_id
+            if self.model.run_id != self.run_id:
+                self.returncode = None
+                self.last_stopped = False
+        return current
+
+    def submit(self, action, shown, **payload):
+        """Every UI mutation carries the checkpoint and version the user saw."""
+        if self.running and action != 'cancel':
+            raise RuntimeError('当前任务执行中；可请求停止')
+        result = command(self.plan, action=action, checkpoint_id=shown['checkpoint_id'],
+                         target_version=shown['target_version'], session_id=self.session_id,
+                         source_manifest=str(self.manifest), **payload)
+        self.expected_snapshot = result
+        return result
+
+    def continue_command(self, shown, **payload):
+        self.expected_snapshot = shown
+        if shown.get('status') == 'waiting_for_human':
+            checkpoint = shown.get('checkpoint')
+            if not automatic_checkpoint(checkpoint):
+                if checkpoint == 'storyboard' and not shown.get('samples_verified'):
+                    return 'samples'
+                self.submit('approve', shown, **payload)
+        return 'finalize' if load_control(self.plan)['status'] == 'complete' else 'run-to-review'
+
+    def set_brief(self, shown, question, goal):
+        if not question.strip() or not goal.strip():
+            raise ValueError('请填写核心问题与传播目标')
+        with project_lock(self.plan):
+            _check_command(self.plan, shown['checkpoint_id'], shown['target_version'])
+            if self.plan.source_bundle.creative_brief or not shown.get('narrative_first_required'):
+                raise ValueError('创作目标已存在，请使用当前项目的制作流程')
+            data = json.loads(self.manifest.read_text(encoding='utf-8-sig'))
+            data['source_bundle']['creative_brief'] = {'central_question': question.strip(), 'communication_goal': goal.strip()}
+            from .artifact_store import write_json
+            write_json(self.manifest, data)
+            self.plan = load_project_plan(self.manifest)
+
+    def time_feedback(self, sid, feedback, shown):
+        if '时间：' not in feedback and '时间:' not in feedback:
+            return False
+        from .audio_timeline import timeline_path
+        span = json.loads(timeline_path(self.plan).read_text(encoding='utf-8'))['segments'][sid]
+        texts = re.findall(r'.+?(?:[。！？!?]+|$)', span['narration'], re.S)
+        raw = re.split(r'时间[：:]', feedback, maxsplit=1)[1]
+        ranges = re.findall(r'(\d+(?:\.\d+)?)\s*[-到–]\s*(\d+(?:\.\d+)?)', raw)
+        if len(texts) != len(ranges):
+            raise ValueError(f'本段有{len(texts)}句，需要相同数量的实测时间范围。')
+        marks = [{'text': text, 'start_seconds': float(a), 'end_seconds': float(b), 'source': 'human'}
+                 for text, (a, b) in zip(texts, ranges)]
+        self.submit('update_timing', shown, entries=[{'segment_id': sid, 'sentences': marks,
+                    'bookmarks': span.get('bookmarks', []), 'confirmed': False}])
+        return True
+
+    def request_stop(self, *, pending=False):
+        with self.stop_guard:
+            self.root.mkdir(parents=True, exist_ok=True)
+            (self.root/'stop-requested').write_text('Stop production; preserve unknown requests for reconciliation.', encoding='utf-8')
+            # The caller must wait for execute() to return before reporting stopped.
+            self.stopping = self.running or pending
+
+    def execute(self, child_command, *, on_output=None, shown=None):
+        """The owning thread waits for the complete process tree, including stop."""
+        if not self.guard.acquire(blocking=False):
+            raise RuntimeError('当前任务执行中；不能重复启动')
+        with self.stop_guard:
+            self.running = True
+        self.returncode = None
+        self.last_stopped = False
+        self.run_id = uuid4().hex
+        try:
+            current = shown or self.expected_snapshot or status(self.plan)
+            self.expected_snapshot = None
+            with project_lock(self.plan):
+                _check_command(self.plan, current['checkpoint_id'], current['target_version'])
+                with self.stop_guard:
+                    if not self.stopping:
+                        (self.root/'stop-requested').unlink(missing_ok=True)
+            environment = os.environ.copy()
+            environment.update(MANIMIND_PROGRESS_EVENTS='1', MANIMIND_RUN_ID=self.run_id,
+                               MANIMIND_PROGRESS_PATH=str((self.root/'progress-events.jsonl').resolve()),
+                               PYTHONUNBUFFERED='1', PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
+            from .execution_control import run_logged_process, progress_scope, progress_event
+            with progress_scope(event_path=str(self.root/'progress-events.jsonl'), run_id=self.run_id):
+                # Lifecycle events also survive reopening the console. They do not approve production.
+                progress_event('run', 'production.run', '生产命令', state='started', command=child_command, display=False)
+                try:
+                    result = run_logged_process([sys.executable, '-u', '-m', 'manimind.main', child_command,
+                        str(self.manifest), '--session-id', self.session_id], log_path=self.log_path,
+                        stop_path=self.root/'stop-requested', env=environment, on_output=on_output or (lambda _: True))
+                except BaseException:
+                    progress_event('run', 'production.run', '生产命令', state='cancelled' if self.stopping else 'failed', command=child_command, display=False)
+                    raise
+                else:
+                    progress_event('run', 'production.run', '生产命令',
+                        state='cancelled' if self.stopping else 'failed' if result.returncode else 'completed', command=child_command, display=False)
+            self.returncode = result.returncode
+            return result
+        finally:
+            with self.stop_guard:
+                self.last_stopped = self.stopping
+                self.running = False
+                self.stopping = False
+            self.guard.release()
+
+    def stage_text(self, part):
+        """Business-specific readable views; execution detail stays in the model."""
+        snap = self.model.snapshot
+        if part == 'facts':
+            payload = _read(self.plan, 'research.summary')
+            sources = self.plan.source_bundle.source_paths()
+            content = '\n'.join('资料：'+Path(p).name for p in sources)
+            if payload and snap.get('facts_binding'):
+                from .production_control import checkpoint_binding
+                if checkpoint_binding(self.plan, 'facts', control=snap) != snap['facts_binding']:
+                    payload = {}
+                    content += '\n现有研究结果与当前输入不匹配，已移出当前成果。'
+            elif payload:
+                content += '\n候选研究结果：尚未建立当前输入的完成绑定。'
+            content += '\n\n' + str(payload.get('research_summary') or payload.get('summary') or '读取片段后继续归并、核对证据与提交研究结果。')
+        elif part == 'narrative':
+            payload = _read(self.plan, 'narrative.options')
+            binding = snap.get('binding') if snap.get('checkpoint') == 'narrative' else next((
+                row['binding'] for row in reversed(snap.get('approvals', [])) if row['checkpoint'] == 'narrative'), None)
+            if payload and binding:
+                from .production_control import checkpoint_binding
+                if checkpoint_binding(self.plan, 'narrative', control=snap) != binding:
+                    return '路线候选与当前输入不匹配；请重新生成，历史候选不作为当前成果。'
+            content = '\n\n'.join(f"{r['id']} · {r['title']}\n{r.get('rationale', '')}\n{r.get('throughline', '')}"
+                                   for r in payload.get('routes', [])) or '尚未生成路线候选。'
+        elif part == 'script':
+            from .production_control import script_for_editing
+            payload = script_for_editing(self.plan, snap)
+            human = payload.get('production_quality', {}).get('human_authority') or snap.get('script_import')
+            content = ('人工讲稿：导入与本地校验\n' if human else '讲稿版本与复核、修订记录\n')
+            from .execution_control import digest
+            committed = _read(self.plan, 'narration.script')
+            content += '正在生成的候选稿，尚未提交与批准\n' if payload != committed else '已提交讲稿\n'
+            content += '内容版本：'+digest(payload)[:12]+'\n'
+            manuscript = snap.get('manuscript') or {}
+            if manuscript.get('message'):
+                content += manuscript['message']+'\n'
+            content += payload.get('full_narration') or '尚无完整讲稿。'
+        elif part == 'audio':
+            content = ('文字准备：数学读法、独立复核、断句\n音频处理：整稿合成、ASR 扫描、时间映射\n'
+                       '用户决定：完整试听并确认当前版本\n\n')
+            audio_valid = snap.get('audio_status', {}).get('status') == 'valid'
+            content += '录音：' + str(snap.get('audio_master') if audio_valid else '尚无匹配当前讲稿与读法的有效录音')
+            content += '\n版本校验：' + str(snap.get('audio_status', {}).get('status', 'missing'))
+            path = self.root/'audio-timeline.json'
+            if audio_valid and path.is_file():
+                timing = json.loads(path.read_text(encoding='utf-8'))
+                content += f"\n时间映射：{len(timing.get('segments', {}))} 段；缺口 {len(timing.get('gaps', []))} 段"
+        elif part in {'storyboard', 'batch'}:
+            shots = snap.get('shots', [])
+            counts = self.model.counts('batch')
+            content = (f"当前版本就绪 {counts['ready']}/{len(shots)} 镜；本轮完成 {counts['new']}，复用 {counts['reused']}；"
+                       f"活动 {counts['active']}，排队 {counts['queued']}，失败 {counts['failed']}\n\n")
+            if not shots:
+                content = '尚无独立镜头规划；历史段落制作任务在对象与历史中查看。\n\n'
+                if snap.get('uncommitted_shots'):
+                    content += f"候选或历史镜头 {len(snap['uncommitted_shots'])} 个：尚未形成当前版本绑定，不计入就绪总量。\n"
+            content += '\n'.join(f"{r['shot_id']} · {r.get('title', '')} · {r.get('renderer', '')}\n"
+                                  f"  原文 {r.get('text_spans', [])}；录音 {r.get('start_sample', '?')}–{r.get('end_sample', '?')} 采样"
+                                  for r in shots) or '尚无实测镜头规划。'
+        elif part == 'captions':
+            path = Path(self.plan.runtime_layout.output_dir)/'subtitles/caption-track.json'
+            content = '书面稿 → 实测时间绑定 → 透明字幕轨 → 成片叠加\n'
+            if path.is_file():
+                from .caption_track import current_caption_track
+                try:
+                    receipt = current_caption_track(self.plan)
+                    content += '当前字幕轨：' + str((receipt or {}).get('track_path') or '尚无有效回执')
+                except ValueError as exc:
+                    content += '需要重新制作：' + str(exc)
+            else:
+                content += '尚无字幕轨回执。'
+        elif part == 'final':
+            content = '规格统一 → 拼接与转场 → 音画封装 → 字幕叠加 → 输出检查 → 提交审阅\n\n'
+            content += self.artifact_text(part)
+        else:
+            delivered = any(t['id'] == 'package.delivery' and t['status'] == 'completed' for t in snap.get('task_results', []))
+            try:
+                valid = self.artifact_paths('delivery')
+            except (OSError, ValueError, KeyError):
+                valid = []
+            content = ('已交付，归档已通过当前校验\n' if delivered and valid else '复制 → 清单校验 → 归档提交\n')
+            content += '\n'.join(valid) or '尚无通过当前输入与文件校验的正式归档。'
+        inputs = snap.get('stage_dependencies', {}).get(part)
+        if inputs is not None:
+            content = '依赖：'+(' + '.join(STAGES[key] for key in inputs) if inputs else
+                        '用户导入讲稿' if part == 'script' and snap.get('human_script_path') else '项目输入')+'\n\n'+content
+        return content
+
+    def flow_text(self):
+        snap = self.model.snapshot
+        lines = ['实际产物依赖（执行排程与人工停点另列）']
+        for part, inputs in snap.get('stage_dependencies', {}).items():
+            source = ' + '.join(STAGES[key] for key in inputs) or ('用户讲稿' if snap.get('human_script_path') else '项目输入')
+            lines.append(source+' → '+STAGES[part])
+        versions = snap.get('current_versions', {})
+        if versions:
+            lines.append('\n当前产物版本：'+'；'.join(key+' '+str(ref.get('version', '未知'))[:12]
+                                                   for key, ref in versions.items()))
+        tasks = snap.get('task_results', [])
+        if snap.get('human_script_path'):
+            tasks = [row for row in tasks if row['id'] not in {
+                'ingest.sources', 'explore.references', 'summarize.research', 'plan.research_brief'}]
+        task_ids = {row['id'] for row in tasks}
+        if tasks:
+            lines.append('\n当前执行任务图（音频和字幕另由生产状态机调度）：')
+            for row in tasks:
+                inputs = [key for key in row.get('blocked_by', []) if key in task_ids]
+                lines.append((' + '.join(inputs) or '本路径输入')+' → '+row['id']+' · '+row['status'])
+        from .visual_preparation import enabled
+        if enabled() or _read(self.plan, 'visual.preparation'):
+            lines.append('获授权时：讲稿 → 画面预备；与配音并行，供镜头规划和制作参考（不是已渲染画面）')
+        lines.append('字幕消费书面稿与实测时间；当前执行器在画面批次之后制作字幕。')
+        lines.append('镜头引用原文区间和录音采样区间；样片与局部返工属于画面制作。')
+        lines.append('修改讲稿或录音后，下游结果必须重新核验；返工影响以提交前显示的范围为准。')
+        return '\n'.join(lines)
+
+    def script_blocks(self):
+        return _read(self.plan, 'narration.script').get('script_outline') or [
+            {'segment_id': row.id, 'title': row.title, 'narration': ''} for row in self.plan.segments]
+
+    def view_path(self, part, object_id=None):
+        paths = self.artifact_paths(part, object_id)
+        if paths:
+            order = {'.mp4':0, '.wav':1, '.html':2, '.svg':3}
+            return min(paths, key=lambda path: (order.get(Path(path).suffix.lower(), 4), path))
+        if part in {'audio', 'batch', 'captions', 'final', 'delivery'}:
+            raise ValueError('当前查看对象尚无匹配版本的有效文件，请先查看本页的执行与校验状态')
+        from .execution_control import digest
+        content = self.stage_text(part)
+        path = self.log_path.parent/'console-views'/(part+'-'+digest(content)[:16]+'.txt')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding='utf-8')
+        return str(path)
+
+    def artifact_paths(self, part, object_id=None):
+        """Resolve only artifacts belonging to the viewed stage and current bindings."""
+        from .production_assets import read_version
+        import hashlib
+        snap = self.model.snapshot
+        if part == 'audio':
+            return [snap['audio_master']] if snap.get('audio_status', {}).get('status') == 'valid' and snap.get('audio_master') else []
+        if part == 'captions':
+            from .caption_track import current_caption_track
+            receipt = current_caption_track(self.plan)
+            return [receipt['track_path']] if receipt else []
+        if part in {'storyboard', 'batch'} and object_id:
+            ref = snap.get('current_shots', {}).get(object_id)
+            refs = [ref] if ref and any(s['shot_id'] == object_id for s in snap.get('ready_shots', [])) else []
+        elif part in {'batch', 'final', 'delivery'}:
+            preview = snap.get('preview', {})
+            kind = preview.get('producer_action') or ('batch' if 'segments' in preview else
+                    'final' if preview.get('status') == 'review_video' else None)
+            if part == 'final' and kind != 'final' or part == 'batch' and kind not in {'samples', 'batch', 'repair'}:
+                return []
+            from .production_control import checkpoint_binding
+            checkpoint = 'final' if part in {'final', 'delivery'} else 'batch'
+            targets = preview.get('segments') if checkpoint == 'batch' else None
+            binding = preview.get('input_binding')
+            if binding:
+                if checkpoint_binding(self.plan, checkpoint, targets, control=snap) != binding:
+                    return []
+            elif part == 'final' and preview.get('input_bindings'):
+                from .artifact_store import review_input_bindings
+                if review_input_bindings(self.plan, snap.get('session_id', self.session_id)) != preview['input_bindings']:
+                    return []
+            elif not (snap.get('binding') and snap.get('checkpoint') in {checkpoint, 'storyboard' if checkpoint == 'batch' else checkpoint}
+                      and checkpoint_binding(self.plan, snap['checkpoint'], snap.get('targets') or None, control=snap) == snap['binding']):
+                return []
+            ref = snap.get('current_versions', {}).get('delivery' if part == 'delivery' else 'preview')
+            refs = [ref] if ref else []
+        else:
+            return []
+        result = []
+        for ref in refs:
+            data = read_version(ref)
+            for key, record in data.get('files', data).items():
+                if not isinstance(record, dict) or not record.get('path') or not record.get('sha256'):
+                    continue
+                path = Path(record['path'])
+                if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == record['sha256']:
+                    result.append(str(path))
+        if part == 'delivery' and result:
+            archive = (snap.get('delivery') or {}).get('archive', {})
+            if not archive.get('path') or not archive.get('manifest') or not archive.get('manifest_sha256'):
+                return []
+            root = Path(archive['path']).resolve()
+            manifest = Path(archive['manifest']).resolve()
+            if not manifest.is_relative_to(root) or not manifest.is_file() or hashlib.sha256(manifest.read_bytes()).hexdigest() != archive['manifest_sha256']:
+                return []
+            inventory = json.loads(manifest.read_text(encoding='utf-8'))
+            if inventory.get('archive_id') != archive.get('archive_id'):
+                return []
+            for item in inventory.get('files', []):
+                path = (root/item['path']).resolve()
+                if (not path.is_relative_to(root) or not path.is_file() or path.stat().st_size != item['bytes']
+                        or hashlib.sha256(path.read_bytes()).hexdigest() != item['sha256']):
+                    return []
+            return [str(root)]
+        return result
+
+    def artifact_text(self, part, object_id=None):
+        try:
+            paths = self.artifact_paths(part, object_id)
+        except (OSError, ValueError, KeyError) as exc:
+            return '当前成果校验未通过：'+str(exc)
+        if paths:
+            return '\n'.join(paths)
+        if part in {'facts', 'narrative', 'script', 'storyboard'}:
+            return '文本成果及版本见“成果”页；“打开”查看本页内容。配音与画面文件在对应页面。'
+        return '当前查看对象尚无匹配版本的有效文件；历史文件不作为当前成果。'
+
+    def plain_summary(self):
+        snap = self.model.snapshot
+        part = self.model.active_stage
+        costs = snap.get('costs', {})
+        known = '、'.join(f'{value:g} {currency}' for currency, value in costs.get('known_cost', {}).items()) or '尚无已知金额'
+        state = ('已停止' if self.last_stopped else '已中断 / 待恢复' if snap.get('status') == 'running' and not snap.get('writer_active')
+                 else {'ready':'待开始', 'running':'执行中', 'waiting_for_human':'等待审阅', 'blocked':'需要处理',
+                       'cancelled':'已停止', 'complete':'已完成'}.get(snap.get('status'), snap.get('status')))
+        return (f"{self.plan.title} · {state} · 当前 {STAGES.get(part, part)}\n"
+                f"活动模型请求 {sum(self.model.counts(p)['requests'] for p in STAGES)}；活动工具调用 {sum(self.model.counts(p)['tools'] for p in STAGES)}；结果待核对 {len(snap.get('pending_requests', []))}；"
+                f"费用未知 {costs.get('unknown_cost_attempts', 0)}；已知 {known}\n"
+                '已知金额按账本最终依据计入；计算金额和供应商结算不重复相加。'
+                )
+
+
+def editable_script(plan, current):
+    from .production_quality import fingerprint, script_content
+    from .production_control import script_for_editing
+    script = script_for_editing(plan, current)
+    if not script.get('full_narration') or not script.get('narrative_contract'):
+        raise ValueError('当前尚无已保存的完整讲稿草稿。')
+    base = fingerprint(script_content(script['script_outline'], script['narrative_contract']))
+    if script.get('editable_path'):
+        path = Path(script['editable_path'])
+        if not path.is_file():
+            raise ValueError('原讲稿文件已缺失，请重新选择讲稿文件。')
+        return path, base
+    path = Path(plan.runtime_layout.output_dir)/'manuscripts'/base/'讲稿.md'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with path.open('xb') as handle:
+            handle.write(script['full_narration'].encode('utf-8'))
+    except FileExistsError:
+        pass
+    return path, base

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
+import sys
 
 from .bootstrap import check_tools, ensure_workspace, sanitize_identifier
 from .artifact_store import has_output_key
@@ -34,6 +36,18 @@ from .task_board import update_execution_task_status
 from .workflow import load_project_plan as _build_plan_model_from_manifest
 
 DEFAULT_SESSION_ID = "manual-session"
+
+
+def console_mode(*, plain=False, panel=False, stdin=None, stdout=None, environ=None):
+    """No terminal control sequences in pipes, dumb terminals or NO_COLOR mode."""
+    stdin = sys.stdin if stdin is None else stdin
+    stdout = sys.stdout if stdout is None else stdout
+    environ = os.environ if environ is None else environ
+    if (plain or 'NO_COLOR' in environ or environ.get('TERM') == 'dumb'
+            or not getattr(stdin, 'isatty', lambda:False)()
+            or not getattr(stdout, 'isatty', lambda:False)()):
+        return 'plain'
+    return 'panel'
 
 
 def build_plan_from_manifest(manifest_path: Path) -> dict:
