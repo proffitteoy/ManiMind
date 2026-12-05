@@ -13,7 +13,7 @@ from ..models import PipelineStage
 def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> dict:
     from ..prompt_system import PromptRecipe, swiss_shot_plan_recipe, visual_reference_context
     from ..audio_timeline import validate_timeline, measured_audio_words
-    from ..production_assets import shot_view, require_audio_text_correspondence
+    from ..production_assets import shot_view, require_audio_text_correspondence, script_formula_catalog
     from ..swiss_production import validate_shot_plan
     from ..visual_preparation import reference
     from ..streaming_audio import require_candidate, ready_candidates
@@ -28,15 +28,15 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
     words=measured_audio_words(plan)
     timeline = validate_timeline(plan,script,require_confirmed=False,allow_partial=bool(words))
     text=script.get('full_narration') or ''.join(r['narration'] for r in script['script_outline'])
-    catalog=read_project_output(plan,'formula.catalog').get('items',[])
-    formulas=[{**f,'id':f.get('id','formula-'+digest(f)[:16])} for f in catalog]
+    formulas=script_formula_catalog(plan,script)
     from ..audio_timeline import measured_markers, measured_audio_words
     markers=sorted(measured_markers(plan,script,stream_records=records))
     require_audio_text_correspondence(plan,script,[{'shot_id':'complete_narration','start_sample':0,
         'end_sample':markers[-1],'text_spans':[{'start_char':0,'end_char':len(text)}]}],
         timeline=timeline,words=words,stream_records=records)
     recipe=PromptRecipe('audio-visual-plan','为已批准正文和完整录音规划独立镜头','镜头与媒介理由',
-        '正文与录音只读。一个段落可多镜，一个镜头可跨相邻段落。公式从来源目录引用，不添加到段落。'
+        'Markdown正文与录音只读。一个段落可多镜，一个镜头可跨相邻段落；不得在公式内部截断text_spans。'
+        '公式从提供的目录引用，其中含来源公式与主稿公式；保留主稿LaTeX、标签和展示意图，不添加到段落。'
         '镜头采样范围必须使用提供的实测标记；镜头按顺序完整且不重不漏覆盖正文和录音。'
         '缺段落切片但有可信ASR词边界时可用词边界定位镜头，保留字幕缺口，不估时或重录。'
         '正文必须与实际语音对应；不能把无定位证据的剩余正文塞入尾部。'

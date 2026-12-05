@@ -31,6 +31,8 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
     payload={**spoken_reading_input(plan,outline),'pronunciation_feedback':reading_feedback}
     source,source_sha=payload['full_narration'],payload['source_sha256']
     boundaries,source_spans=payload['paragraph_boundaries'],payload['source_spans']
+    markup = payload['markup_replacements']
+    math_keys = {(s['start_char'],s['end_char'],s['written']) for s in payload['math_spans']}
     chinese=payload['speech_policy']['math_language']=='zh-CN'
     span_keys={(s['start_char'],s['end_char'],s['written']) for s in source_spans}
     policy_sha = digest([5,instruction,review_instruction,payload])
@@ -49,12 +51,15 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
     def validate_reading(value):
         if not isinstance(value,dict) or value.get('source_sha256')!=source_sha:
             raise ValueError('spoken_reading_source_mismatch')
-        error = _validate_schema(value,audio_output_contract('spoken-reading'),'spoken-reading')
+        received = value.get('replacements')
+        if not isinstance(received,list) or any(not isinstance(item,dict) for item in received):
+            raise ValueError('spoken_reading_replacements_required')
+        if any(item not in markup for item in received if item.get('kind')=='markdown'):
+            raise ValueError('spoken_reading_invalid_markup')
+        replacements = [item for item in received if item.get('kind')!='markdown']
+        error = _validate_schema({**value,'replacements':replacements},audio_output_contract('spoken-reading'),'spoken-reading')
         if error:
             raise ValueError('spoken_reading_invalid_source_span:'+error)
-        replacements=value.get('replacements')
-        if not isinstance(replacements,list):
-            raise ValueError('spoken_reading_replacements_required')
         cursor,parts,terms=0,[],{}
         for replacement_index,item in enumerate(replacements):
             if not isinstance(item,dict):raise ValueError('spoken_reading_invalid_source_span')
@@ -62,7 +67,7 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
             if (type(start) is not int or type(end) is not int or start<cursor or end<=start or end>len(source)
                     or item.get('written')!=source[start:end] or item.get('kind') not in {'mathematics','english','number'}
                     or (start,end,item.get('written')) not in span_keys
-                    or re.search(r'[\u3400-\u9fff]',source[start:end])
+                    or (re.search(r'[\u3400-\u9fff]',source[start:end]) and (start,end,item.get('written')) not in math_keys)
                     or any(start<boundary<end for boundary in boundaries)
                     or not isinstance(item.get('spoken'),str) or not item['spoken'].strip()):
                 raise ValueError('spoken_reading_invalid_source_span:'+json.dumps({
@@ -83,6 +88,15 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
             elif (re.search(r'[\u3400-\u9fff]',item['spoken'])
                     or not re.search(r'[A-Za-z]',unicodedata.normalize('NFKC',item['spoken']))):
                 raise ValueError('spoken_reading_english_required:'+item['written'])
+            cursor=end
+        if not math_keys.issubset({(r['start_char'],r['end_char'],r['written']) for r in replacements if r['kind']=='mathematics'}):
+            raise ValueError('spoken_reading_unconverted_notation:complete_formula_required')
+        replacements=sorted([*replacements,*markup],key=lambda item:item['start_char'])
+        cursor=0
+        for item in replacements:
+            start,end=item['start_char'],item['end_char']
+            if start<cursor:
+                raise ValueError('spoken_reading_overlapping_markup')
             parts.extend([source[cursor:start],item['spoken']]);cursor=end
         parts.append(source[cursor:])
         spoken=''.join(parts)
@@ -104,7 +118,7 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
                 'remaining_characters':sorted({c for c in spoken if c in '\\$^_%*/⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉'
                     or '\u0370'<=c<='\u03ff' or '\U0001d400'<=c<='\U0001d7ff'
                     or unicodedata.category(c)=='Sm'})},ensure_ascii=False))
-        return value
+        return {**value,'replacements':replacements}
     schema=audio_output_contract('spoken-reading')
     audit=cached['audit'] if candidate is not None else None
     def validate_audit(value):
@@ -155,6 +169,7 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
             record={'source_sha256':source_sha,'policy_sha256':policy_sha,
                 'instruction_sha256':digest([instruction,review_instruction]),
                 'speech_policy':payload['speech_policy'],'reading_policy_version':payload['reading_policy_version'],
+                'manuscript_parser_sha256':payload['manuscript_parser_sha256'],
                 'context_sha256':digest(payload['math_context']),
                 'candidate':candidate,'candidate_sha256':candidate_sha,
                 'audit':audit,'status':audit['status'],'requests':previous_requests,
@@ -210,7 +225,8 @@ def prepare_narration_prosody(plan, session_id, outline, cfg=None):
     protected, delta = [], 0
     for row in reading.get('replacements', []):
         start = row['start_char'] + delta
-        protected.append({'start_char': start, 'end_char': start + len(row['spoken']), 'text': row['spoken']})
+        if row.get('kind') != 'markdown':
+            protected.append({'start_char': start, 'end_char': start + len(row['spoken']), 'text': row['spoken']})
         delta += len(row['spoken']) - (row['end_char'] - row['start_char'])
     boundaries, offset = [], 0
     for row in outline[:-1]:

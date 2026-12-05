@@ -18,7 +18,6 @@ env:
   LANGSMITH_TRACING: "false"
   MANIMIND_RUN_RENDER_SMOKE: "0"
   MANIMIND_RUN_LIVE_SKILL_SMOKE: "0"
-  NEXT_TELEMETRY_DISABLED: "1"
 
 jobs:
   agent-text:
@@ -52,7 +51,6 @@ jobs:
     timeout-minutes: 2
     outputs:
       python: ${{ steps.paths.outputs.python }}
-      frontend: ${{ steps.paths.outputs.frontend }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: github.event_name == 'pull_request'
@@ -67,7 +65,7 @@ jobs:
           import os
           import subprocess
 
-          python = frontend = True
+          python = True
           if os.environ['GITHUB_EVENT_NAME'] == 'pull_request':
               changed = subprocess.check_output([
                   'git', 'diff', '--name-only', '--no-renames', '-z', 'HEAD^1', 'HEAD',
@@ -81,13 +79,8 @@ jobs:
                   )
                   for path in paths
               )
-              frontend = any(
-                  path.startswith('frontend/manimind-console/')
-                  or path == '.github/workflows/ci.yml'
-                  for path in paths
-              )
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-              output.write(f'python={str(python).lower()}\nfrontend={str(frontend).lower()}\n')
+              output.write(f'python={str(python).lower()}\n')
 
   python:
     name: Python tests (${{ matrix.os }})
@@ -114,11 +107,6 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: pyproject.toml
-      # The offline Web API contract test runs TypeScript through Node.js.
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        if: env.RUN_CHECKS == 'true'
-        with:
-          node-version: "22"
       - name: Install test dependencies
         if: env.RUN_CHECKS == 'true'
         run: python -m pip install -e ".[dev,api,console,pdf,quality]"
@@ -131,26 +119,3 @@ jobs:
           python -m pytest -q -ra
           tests/test_bootstrap.py tests/test_execution_control.py
           tests/test_codex_cli.py tests/test_agent_harness_crash.py
-
-  frontend:
-    name: Frontend build
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: frontend/manimind-console
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/manimind-console/package-lock.json
-      - name: Install frontend dependencies
-        run: npm ci
-      - name: Build and check TypeScript
-        run: npm run build

@@ -201,6 +201,24 @@ def test_asr_captions_keep_written_math_and_english_tokens_whole(tmp_path):
     assert all('squared' not in chunk for chunk in chunks)
 
 
+def test_dense_multiline_formula_uses_its_measured_reading_without_a_source_length_cut(tmp_path):
+    from manimind.manuscript import markdown_replacements
+    formula = '$$\n'+r'\begin{aligned}'+'\n'+r'x &= \frac{a+b+c+d+e+f}{g+h+i+j+k+l}\\'+'\n\n'+r'y &= 2\quad\text{米}\end{aligned}'+'\n$$'
+    text = '**观察** '+formula+'，然后比较结果。'
+    first = text.index(formula)
+    edits = [*markdown_replacements(text),{'start_char':first,'end_char':first+len(formula),
+             'written':formula,'spoken':'点 x 等于这个分数，点 y 等于二米','kind':'mathematics'}]
+    plan,script = measured_inputs(tmp_path,text,replacements=sorted(edits,key=lambda r:r['start_char']))
+    timeline = captions.caption_timeline(plan,script)
+    assert ''.join(s['text'] for s in timeline['segments']['s1']['sentences']) == text
+    style = json.loads((captions.ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
+    data = captions.caption_plan(script,timeline,style)
+    runs = [run for entry in data['entries'] for run in entry['runs']]
+    assert [run['text'] for run in runs if 'formula' in run] == [formula]
+    assert '**' not in ''.join(run['text'] for run in runs)
+    assert all(row['end_seconds'] > row['start_seconds'] for row in data['entries'])
+
+
 def test_asr_caption_cuts_cannot_split_a_recognized_word(tmp_path):
     text = '先观察点云的形状，再比较不同尺度的连边，最后保留原始讲稿。'
     tokens = list('先观察点云的形')+['状再']+list('比较不同尺度的连边最后保留原始讲稿')

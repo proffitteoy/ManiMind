@@ -43,6 +43,14 @@ def test_root_budget_counts_utf8_bytes_and_local_links_ignore_url_query(tmp_path
     assert any('missing local link' in error for error in policy.check(tmp_path))
 
 
+def test_readding_retired_web_console_fails_policy(tmp_path, monkeypatch):
+    (tmp_path/'AGENTS.md').write_text('中文。',encoding='utf-8')
+    monkeypatch.setattr(policy,'text_paths',lambda root:[])
+    assert policy.check(tmp_path) == []
+    (tmp_path/'frontend/manimind-console').mkdir(parents=True)
+    assert any('retired Web console' in error for error in policy.check(tmp_path))
+
+
 def test_readding_a_retired_instruction_file_fails_policy(tmp_path, monkeypatch):
     notes = tmp_path/'AGENTS.md'
     notes.write_text('中文。',encoding='utf-8')

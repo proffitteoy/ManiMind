@@ -79,7 +79,7 @@ FAMILIES = [
      'production_control.work_list; tests/test_execution_control.py'),
     (r'编排.*src/manimind|不反向导入|反向.*import|模块.*边界',
      'scripts/audit-agent-text.py:check_boundaries'),
-    (r'npm run build|TypeScript|CI|pytest|git diff --check',
+    (r'CI|pytest|git diff --check',
      '.github/workflows/ci.yml; tests/test_agent_text_policy.py'),
     (r'runtime/projects|runtime/sessions|outputs/<|bootstrap-report|doctor-report',
      'bootstrap.build_runtime_layout; tests/test_bootstrap.py'),
@@ -147,6 +147,8 @@ def check_boundaries(root: Path) -> list[str]:
 
 def check(root: Path) -> list[str]:
     errors = check_boundaries(root)
+    if (root/'frontend/manimind-console').exists():
+        errors.append('frontend/manimind-console: retired Web console; remove the obsolete entry point')
     root_notes = root / 'AGENTS.md'
     if root_notes.stat().st_size > 1200:
         errors.append('AGENTS.md exceeds the 1200 UTF-8 byte budget')
