@@ -1,6 +1,7 @@
 # ManiMind 文档
 
 - [配置与制作指南](getting-started.md)：面向使用者的安装、制作、听审和续跑说明。
+- [终端工作台](console-workbench.md)：阶段视图、命令兼容、事件身份和恢复规则。
 - [贡献指南](../CONTRIBUTING.md)、[资源与许可](第三方整合.md)。
 - [指令审计与盲化消融](verification/agent-text-audit/report.md)：原始逐条清单、冻结规则、得分和适用边界。
 

@@ -69,3 +69,6 @@ logs/*
 *.swo
 *.tmp
 *.bak
+
+# Local terminal-workbench verification artifacts.
+runtime/console-*/
