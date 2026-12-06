@@ -340,9 +340,17 @@ def test_open_and_rework_follow_the_highlighted_shot(plan, tmp_path, monkeypatch
             feedback.focus()
             feedback.load_text('写给 S010 的修改意见。')
             await pilot.pause()
-            app.query_one('#objects',DataTable).move_cursor(row=1)
+            table = app.query_one('#objects', DataTable)
+            assert app.selected_object == app.query_one('#shot', Input).value == 'S010'
+            table.move_cursor(row=1)
+            # Selection must be set before queued Textual messages are delivered.
+            assert app.selected_object == app.query_one('#shot', Input).value == 'S020'
+            # Rebuilding at a new width must keep S020 by key, not revert to row zero.
+            app.apply_width(100)
+            app.render_stage()
             await pilot.pause()
-            assert app.selected_object == app.query_one('#shot',Input).value == 'S020'
+            assert table.cursor_row == 1
+            assert app.selected_object == app.query_one('#shot', Input).value == 'S020'
             app.query_one('#return',Button).press()
             await pilot.pause()
             assert not submitted
