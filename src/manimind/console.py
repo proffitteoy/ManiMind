@@ -21,6 +21,17 @@ from .progress_model import STAGES, STATE_LABELS, seconds_since
 from .workflow import load_project_plan
 
 
+class ObjectTable(DataTable):
+    def __init__(self, on_cursor_move, **kwargs):
+        self._on_cursor_move = on_cursor_move
+        super().__init__(**kwargs)
+
+    def watch_cursor_coordinate(self, old_coordinate, new_coordinate):
+        super().watch_cursor_coordinate(old_coordinate, new_coordinate)
+        if self.is_mounted and old_coordinate.row != new_coordinate.row:
+            self._on_cursor_move(self)
+
+
 class ProductionConsole(App):
     TITLE = 'ManiMind 制作工作台'
     BINDINGS = [('ctrl+c', 'stop_or_exit', '停止 / 退出'), ('ctrl+q', 'stop_or_exit', '退出'),
@@ -78,7 +89,7 @@ class ProductionConsole(App):
             yield OptionList(id='stage-nav')
             with Vertical(id='workspace'):
                 yield Static(id='view-title', markup=False)
-                yield DataTable(id='objects', cursor_type='row', zebra_stripes=True)
+                yield ObjectTable(self.on_object_cursor_moved, id='objects', cursor_type='row', zebra_stripes=True)
                 with TabbedContent(id='view-tabs'):
                     with TabPane('成果', id='results-tab'):
                         yield Static(id='manuscript-status', markup=False)
@@ -154,13 +165,13 @@ class ProductionConsole(App):
             self._narrow = narrow
             self._column_width = width
             table = self.query_one('#objects', DataTable)
+            self._table_signature = None
             table.clear(columns=True)
             available = max(20, width-(25 if width >= 120 else 0)-(4 if narrow else 10))
             columns = (('对象', .34), ('工作 / 状态', .66)) if narrow else (
                 ('对象', .25), ('当前工作', .25), ('状态', .14), ('测量', .24), ('用时', .12))
             for label, ratio in columns:
                 table.add_column(label, width=max(4, int(available*ratio)))
-            self._table_signature = None
 
     def on_resize(self, event):
         if self.is_mounted:
@@ -361,25 +372,52 @@ class ProductionConsole(App):
                       (label, row['activity'], state, counts, wait))
             cells.append((row['id'], values))
         if self._table_signature != cells:
-            self._table_signature = cells
-            selected = self.selected_object
-            if [key.value for key in table.rows] == [key for key, _ in cells]:
+            keys = [key for key, _ in cells]
+            if [key.value for key in table.rows] == keys:
                 for key, values in cells:
                     for column, value in zip(table.columns, values):
                         if table.get_cell(key, column) != value:
                             table.update_cell(key, column, value)
             else:
+                selected = self.selected_object
+                self._table_signature = None
                 table.clear()
                 for key, values in cells:
-                    table.add_row(*values, key=key, height=2 if getattr(self, '_narrow', False) else 1)
-                if selected in [key for key, _ in cells]:
-                    table.move_cursor(row=[key for key, _ in cells].index(selected))
-                elif cells:
-                    self.selected_object = cells[0][0]
+                    table.add_row(*values, key=key, height=2 if narrow else 1)
+                if keys:
+                    table.move_cursor(row=keys.index(selected) if selected in keys else 0)
+            self._table_signature = cells
+        self.sync_object_selection(table)
+        self.render_object_details()
+
+    def sync_object_selection(self, table):
+        # A queued RowHighlighted can arrive after a rebuild or a later move.
+        # The current table row, not the event's old row key, owns the selection.
+        rows = table.ordered_rows
+        selected = rows[table.cursor_row].key.value if 0 <= table.cursor_row < len(rows) else None
+        previous = self.selected_object
+        if selected == previous:
+            return False
+        self.selected_object = selected
+        if self.view_stage == 'batch':
+            shot = self.query_one('#shot', Input)
+            if any(row['shot_id'] == selected for row in self.shown_state.get('shots', [])):
+                shot.value = selected
+            elif shot.value == previous:
+                shot.value = ''
+        return True
+
+    def render_object_details(self):
         self.set_text('history', self.controller.model.details(self.view_stage, None if self.history_all else self.selected_object))
         self.set_text('artifacts', self.controller.artifact_text(self.view_stage, self.selected_object))
-        label = STAGES[self.view_stage] if not self.selected_object else self.selected_object
+        label = self.selected_object or STAGES[self.view_stage]
         self.query_one('#open', Button).label = '打开'+label
+
+    def on_object_cursor_moved(self, table):
+        # Ignore transient cursor positions as rows are cleared and rebuilt.
+        if self._table_signature is not None and self.sync_object_selection(table):
+            self.render_object_details()
+            self.refresh_impact()
 
     def on_option_list_option_selected(self, event):
         if event.option_list.id == 'stage-nav':
@@ -396,17 +434,6 @@ class ProductionConsole(App):
         self._table_signature = None
         self.render_stage()
         self.refresh_state()
-
-    def on_data_table_row_highlighted(self, event):
-        if self.query('#view-title') and event.data_table.id == 'objects':
-            self.selected_object = event.row_key.value
-            if not self.history_all:
-                self.set_text('history', self.controller.model.details(self.view_stage, self.selected_object))
-            self.set_text('artifacts', self.controller.artifact_text(self.view_stage, self.selected_object))
-            self.query_one('#open', Button).label = '打开'+str(self.selected_object)
-            if self.view_stage == 'batch' and any(row['shot_id'] == self.selected_object for row in self.shown_state.get('shots', [])):
-                self.query_one('#shot', Input).value = self.selected_object
-            self.refresh_impact()
 
     def on_select_changed(self, event):
         if not self.is_mounted or not self.query('#view-title') or event.value != event.select.value:
