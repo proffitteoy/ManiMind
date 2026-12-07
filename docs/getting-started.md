@@ -152,6 +152,12 @@ approval control. Its requests use the same durable ledger and unknown-result
 protection as API requests. Explicit per-response output-token caps block CLI
 before sending because `exec` cannot enforce them. Details and evidence paths
 are in the [architecture](../src/manimind/llm_client.py).
+
+All projects and processes now share an application-owned request pool, with
+three active outer operations by default. CLI operations and HTTP transports
+share this total; CLI slots do not claim to measure provider HTTP concurrency.
+See [shared request admission](production-architecture.md#应用级共享请求准入)
+for account/group mapping, rate settings, unknown reservations and explicit recovery.
 An explicit CLI `turn.failed` capacity rejection with no generated output is
 recorded as rejected and uses the existing bounded retry. Partial answers,
 disconnects and unconfirmed failures retain the unknown-result protection.
@@ -179,9 +185,82 @@ each shot is committed before the next starts, without adding a human checkpoint
 The CLI schema permits one state-changing tool call per turn; independent reads
 can still be batched. Component diagnostics list every missing class in the
 affected markup field, and CSS diagnostics locate each unscoped selector.
+HTML component classes are read as parsed attributes, so whitespace around `=`
+is accepted. CSS rules use `tinycss2`: descendant whitespace may include newlines,
+and commas inside `:is(...)` or attribute strings do not split selector lists.
+Every selector must still target a descendant of `#shot-content`; sibling escapes,
+chassis IDs, imports and external URLs remain rejected. Composition components
+must occur within the chart instead of elsewhere in the page.
+
+New HTML receipts use compilation contract version 2. Each physical shot saves
+`compilation-contract.json` with the template, component CSS, export bridge,
+style settings and font hashes used for that export. Receipt and artifact hashes
+bind this snapshot. Later installed assets do not change validation of that saved
+shot. New generation and render-cache identities include the current compiler
+and asset versions. Version 1 receipts keep their original slot validation and
+byte-exact recomposition, including the existing full-style serialization variant;
+their original live assets must remain available because those receipts predate
+compilation snapshots. An unknown compilation version is rejected explicitly.
 HTML frame sampling excludes the timeline endpoint even when floating-point
 rounding puts the nominal frame count just above an integer; a genuine partial
 last frame is retained. Explicit preflight fractions must still stay below `1`.
+
+### Candidate evaluation and task context
+
+Newly frozen shot work uses candidate protocol 1. Existing frozen work without
+this field retains the low-level tools described above. To explicitly select
+the old tools for a new work cycle, set `"candidate_protocol":"legacy"` in the
+project's `execution-policy.json`; an active frozen work list is not changed.
+
+The new model-facing tools are `evaluate_candidate(base_revision, input_ref,
+spec_or_patch)`, `inspect_detail(evidence_id, selector)` and
+`finish_candidate(candidate_revision, observation_refs)`. Evaluation saves an
+immutable draft, compiles it, runs source checks, preflight, rendering and QA,
+and delivers the current candidate's image evidence in one action. A static
+failure retains the previous active candidate; the returned `draft:<hash>` can
+be the explicit input to a subsequent patch. A wrong base revision is rejected
+before changing files or rendering. A complete source remains available for
+Manim/SVG and complex legacy HTML slots, with the same source and media checks.
+
+For example, HTML content can use
+`{"html":{"markup":"<svg viewBox='0 0 100 100'><circle cx='50' cy='50' r='10'/></svg>","css":"","cue_code":""}}`.
+The host supplies `head`, `chart`, the selected card/container, timeline and
+export bridge. Only local content, styles and cues are supplied by the model.
+Alternatively, `math.objects` accepts literal Unicode formula/label text,
+points, edges and string-cell tables. `math.actions` accepts timed display,
+move, highlight and edge-path reveal. Unknown object/action fields fail
+explicitly. TeX and more complex animation use the local-code/source extension;
+the compiler does not silently convert or remove unsupported mathematics.
+
+`inspect_detail` reads current or draft source, decoded HTML fields, registered
+text evidence or a current `frame:N`. Source/field selectors accept
+`:offset:length` and return `next_selector`, so a long candidate remains fully
+readable. Finishing checks the candidate revision, media/report hashes and
+references to images actually included in that model request. These receipts
+record technical inspection; they never approve visual content or delivery.
+
+A persisted validation or completed submission can be resumed in a new shot
+generation when the coordinator explicitly authorizes the old artifact hashes.
+The validation is checked against the current candidate before files needed by
+the adapter are copied from the authorized prior generation directories. QA and
+frame reads retain their original paths and hashes; restored validation can be
+delivered to the next model decision without repeating its render. A completed
+submission needs no new model decision. Missing authorization, changed old files
+or conflicting new files block recovery and preserve the receipts. An unknown
+render without persisted validation remains blocked.
+
+After an evaluation's tool receipt has been durably settled, the worker may
+start a fresh provider conversation from its current `ShotState`. The full
+preceding provider transcript, including reasoning and tool results, is saved
+under the worker's `provider-cycles/` directory. Pending tool chains are never
+compacted. The new cycle retains the shot task, mathematical conditions,
+current candidate, unresolved diagnostics, accumulated usage and current images;
+it does not resend obsolete candidates, screenshots or fixed template sources.
+
+An offline fixed-candidate test with identical source, render and frame checks
+uses five model requests with the old tools and two with candidate protocol 1.
+This is a deterministic call-count comparison, not a measured live-model
+throughput, quality or billing improvement.
 
 Set these explicitly: the current code's compatibility defaults target a
 third-party endpoint and particular model IDs. A copied `.env` with blank keys
@@ -195,6 +274,64 @@ separate from your final viewing decision. External speech services receive
 narration text. Use material you are comfortable sharing with those services.
 The request ledger reuses successful responses and stops on unknown outcomes;
 see [制作质量流程](../src/manimind/production_control.py) for reconciliation and optional budget limits.
+
+### Cumulative shot allowances
+
+Existing projects have no new default shot cap. To set one, add `shot_budget`
+to the project's `runtime/projects/<project_id>/execution-policy.json`:
+
+```json
+{
+  "shot_budget": {
+    "default": {
+      "soft_outer_calls": 12,
+      "max_outer_calls": 24,
+      "max_no_progress_decisions": 8
+    },
+    "targets": {
+      "s03": {"max_outer_calls": 16},
+      "s12": {"max_outer_calls": 32, "max_candidate_evaluations": 8}
+    }
+  }
+}
+```
+
+These numbers are configuration examples, not measured optimal limits. Target
+entries override the default fields. A shot's `work_lineage_id` is derived from
+its project and shot ID. The request ledger retains its allowance across model,
+session, candidate, code, production epoch and process changes. Reviewer calls
+must set `request_task(..., lineage_target=shot_id)` or inherit the shot's active
+scope; they then spend the same allowance. Audio and unrelated planning tasks
+do not acquire a shot allowance merely by having a nonempty target.
+
+The counters have separate units: `model_decisions`, `outer_calls`, `exec_calls`,
+`transport_attempts`, and `candidate_evaluations`. The corresponding optional
+limits use a `max_` prefix. `outer_calls` conservatively counts admitted attempts,
+including rejected or unconfirmed attempts. A logical decision can have multiple
+transport retries. `model_decisions` reserves a distinct logical decision before
+execution; a blocked decision is not evidence of a provider response. The harness
+keys it by the persisted conversation input, so recovery replay does not spend it
+twice. `exec_calls` counts outer CLI executions, whose internal HTTP
+requests may be unobservable. A transport cap requires explicit transport
+observation; absent observations are reported separately and never filled with
+an assumed true network count. Exact cached response reuse spends no new send.
+
+The optional `budget` field inside a shot's default or target limit uses
+`{"amount": 1.0, "currency": "CNY"}`. It requires configured prices and a finite
+resource reservation, just like the project budget. Known costs and unresolved
+reservations count together. Unknown historical costs block monetary admission;
+they are not zero. Older ledger attempts are imported into the cumulative outer
+count. Missing legacy decision/evaluation observations block a cap in those units.
+
+`max_no_progress_decisions` stops a loop only when explicitly configured.
+Verified source, render, inspection and submission stages, or a strict reduction
+in the best known diagnostic constraints, count as progress. Changing a source
+hash, rotating errors, successful reads or reopening the process do not reset
+the streak. Progress and stop reasons persist in the same ledger. A coordinator
+can use `failure_scope(error)` to separate a shot's exhausted allowance or
+contract failure from route authentication/overload and project-wide input or
+stop failures. Changing a limit requires a new production configuration cycle;
+it does not rewrite any approval or spent count.
 
 ## 3. Install rendering tools
 

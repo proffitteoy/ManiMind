@@ -1,0 +1,23 @@
+ts	phase	decision	why	evidence	result
+2026-12-07T16:48:05+08:00	frame	以用户方案指定的恢复提交建立隔离分支	避免修改主目录已有制作修复和界面工作	f6ac5c934ced3aa2d94b1a428b3c7a4f00a6e0d6	工作区已建立
+2026-12-07T16:48:05+08:00	design	保留现有 Graph 与账本并扩展确定性调度和回执	状态保持唯一所有者且不引入第二套编排框架	docs/production-architecture.md	已记录完成判据与阶段清单
+2026-12-07T16:48:05+08:00	verification	作废未显式绑定 worktree 源码的混合基线	子进程经 editable 安装导入主目录造成指纹变化	build/architecture-verification/baseline.log	NOT VERIFIED
+2026-12-07T16:48:05+08:00	telemetry	分开 exec turn transport 并保留缺失的首 token 与网络发送时刻	外层进程与收到空白字节不能证明供应商已开始输出	tests/test_production_metrics.py	相关既有测试235通过；新增测试5通过
+2026-12-07T16:48:05+08:00	baseline	只读冻结上次真实制作的逻辑账本与事件哈希	避免用 JSONL 行数或累计 trace 重复统计请求和用量	build/architecture-verification/production-baseline.json	1039请求135执行1055工具与已核对报告一致
+2026-12-07T16:48:05+08:00	verification	完整基线暂记不通过且定位固定 Humanizer 依赖路径	console-deps 内另一个版本与基线固定哈希不匹配	build/architecture-verification/baseline-isolated.log	NOT VERIFIED
+2026-12-07T18:03:46+08:00	verification	固定依赖基线通过	隔离解释器优先绑定固定Humanizer与当前源码	build/architecture-verification/baseline-pinned-env.log	1597 passed; 15 skipped
+2026-12-07T18:03:46+08:00	budget-html	完成累计lineage预算与HTML版本契约	保持旧合同解释并避免恢复重置计数	b6d2ac0; edbc8d8	已集成
+2026-12-07T18:03:46+08:00	rolling	真实dispatcher按完成提交并立即补位	单写者journal补齐Graph恢复边界	bb63670; tests/test_shot_queue.py	218消费者通过; 真实故障探针通过
+2026-12-07T18:03:46+08:00	admission	整合应用总池3与保守unknown占额	exec与transport共用池并保留未知token上界	2f1e40f; tests/test_request_admission.py	切片全量1623 passed; 15 skipped
+2026-12-07T18:03:46+08:00	candidate	整合三动作候选协议与宿主外壳	同候选实际adapter离线对照减少机械往返	abfef96; f0d0f8e; c26b9c3	离线模型请求5到2; 非真实模型收益
+2026-12-07T18:03:46+08:00	recovery	修复取消占额与崩溃补结算及连续代次恢复	真实子进程暴露遗漏路线阻断与token上界检查	ac4a559; b225ce4	边界242 passed; 候选队列重放56 passed
+2026-12-07T18:03:46+08:00	experiments	冻结8镜开发集和32镜保留集	任务ID与CSV哈希先固定;缺失与失败保留分母	build/architecture-verification/shot-split.json	A/B/B2/C离线重放; 5镜部分耗时未知
+2026-12-07T18:03:46+08:00	conditional	保持持续会话与额外角色关闭	本机schema可核对协议字段;无真实净收益证据	build/architecture-verification/conditional-experiments.json	NOT ADOPTED; 0模型请求
+2026-12-07T18:19:42+08:00	full-regression	首轮全量记录四项失败并逐项处理	两项旧全批停损断言与新范围冲突;两项控制台事件等待不稳定	build/architecture-verification/full-final.log	1740 passed; 15 skipped; 4 failed
+2026-12-07T18:19:42+08:00	ui-contract	保留审批与选中镜头断言并等待实际UI事件	不以一次pause假定焦点和选中消息已送达	ae296cc; build/architecture-verification/ui-dispatch-final.log	86 passed
+2026-12-07T18:19:42+08:00	real-media	执行固定夹具的真实Chrome/FFmpeg/OCR检查	验证渲染与图片证据和关键帧之间短暂重叠定位	build/architecture-verification/real-media.log	2 passed; 0付费模型请求
+2026-12-07T18:19:42+08:00	recovery	验证完成但未submission的跨代恢复	精确验证授权后复制;旧QA与实际帧只读保留原绑定	71adfd9; tests/test_candidate_protocol.py	独立切片451 passed; 14 skipped; 集成专项运行中
+2026-12-07T18:32:35+08:00	verified-recovery	完成实际queue授权与验证后连续恢复集成	持久validation精确绑定即可恢复;unknown仍阻断	7c52a1e; build/architecture-verification/validated-generation-final.log	166 passed
+2026-12-07T18:32:35+08:00	accepted	最终完整离线回归通过	最后恢复补丁与控制台事件等待均在固定源码验收	build/architecture-verification/full-accepted.log	1757 passed; 15 skipped; 2 third-party warnings; 597.28s
+2026-12-07T18:32:35+08:00	real-media-final	最后版真实本地媒体复验通过	新目录冷输出;固定离线模型夹具;不修改真实视频	build/architecture-verification/real-media-final.log	2 passed; 49.04s
+2026-12-07T18:32:35+08:00	closure	核对150个源码/脚本/测试文件哈希保持冻结	避免测试中修改被测实现而污染恢复结论	build/architecture-verification/final-source-bindings.json	0 changed; 主目录与真实媒体未写入

@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -225,12 +226,17 @@ def run_dispatch_stage(
         runnable_entries.append({"task": task, "worker_role": worker_role, "segment": segment})
 
     if runnable_entries:
+        from .. import shot_queue
         from ..performance import RenderScheduler
         scheduler = performance or RenderScheduler(len(runnable_entries),
             log_path=Path(plan.runtime_layout.session_context_root)/session_id/'performance.jsonl',
             stop_path=Path(plan.runtime_layout.project_context_dir)/'stop-requested')
         shared_context['render_scheduler'] = scheduler
-        dispatch_workers = min(len(runnable_entries), scheduler.agent_workers)
+        rolling = (os.environ.get('MANIMIND_DISPATCH_MODE','rolling')=='rolling'
+                   and bool((plan.production_context or {}).get('active_work')))
+        dispatch_workers = min(len(runnable_entries), scheduler.agent_workers,
+                               worker_limit('MANIMIND_ACTIVE_SHOTS',6))
+        epoch = shot_queue.freeze(plan,[row['task'] for row in runnable_entries]) if rolling else None
         error_by_task_id = {}
         action = (plan.production_context or {}).get('action','batch')
         formal = read_output_payload(plan, session_id, f'{plan.project_id}.storyboard.master') or {}
@@ -255,9 +261,24 @@ def run_dispatch_stage(
         from threading import Event
         stop_dispatch = Event()
         blocking_error = None
+        def prepare_entry(index,entry):
+            if not rolling or stop_dispatch.is_set():
+                return
+            try:
+                entry['completion'] = shot_queue.pending_receipt(plan,epoch,entry['task'].id)
+                if entry['completion'] is None:
+                    entry['lease'] = shot_queue.claim(plan,epoch,entry['task'].id)
+            except Exception as exc:
+                from ..failure import failure_scope
+                if failure_scope(exc)!='shot':
+                    raise
+                failure_by_task_id[entry['task'].id] = str(exc)
+                error_by_task_id[entry['task'].id] = exc
         def run_entry(entry):
             nonlocal blocking_error
             task, worker_role = entry['task'], entry['worker_role']
+            if task.id in failure_by_task_id:
+                return
             if stop_dispatch.is_set():
                 failure_by_task_id[task.id] = 'dispatch_stopped_after_blocked_request'
                 progress_event('task',task.id,'暂停派发',state='paused',
@@ -265,14 +286,20 @@ def run_dispatch_stage(
                 return
             progress_event('task', task.id, '镜头生成与工具检查', state='started',**entry['progress_context'])
             try:
+                if entry.get('completion') is not None:
+                    from ..worker_adapters import WorkerRunResult
+                    success_by_task_id[task.id] = WorkerRunResult(**entry['completion']['result'])
+                    return
                 success_by_task_id[task.id] = render_with_worker(
-                    plan=plan,
+                    plan=shot_queue.worker_plan(plan,entry['lease']) if rolling else plan,
                     segment=entry["segment"],
                     task=entry["task"],
                     session_id=session_id,
                     shared_context=shared_context,
                     prompt_cache=PromptSectionCache(),
                 )
+                if rolling:
+                    entry['completion'] = shot_queue.save_result(entry['lease'],success_by_task_id[task.id])
             except Exception as exc:
                 from ..execution_control import RequestBlocked
                 from ..agent_harness import CandidateRejected
@@ -286,7 +313,9 @@ def run_dispatch_stage(
                     if isinstance(cause, (RequestBlocked, CandidateRejected, LLMRequestError)):
                         break
                     cause = cause.__cause__ or cause.__context__
-                if cause is not None and isinstance(cause, (RequestBlocked, CandidateRejected, LLMRequestError)):
+                from ..failure import failure_scope
+                if (cause is not None and isinstance(cause, (RequestBlocked, CandidateRejected, LLMRequestError))
+                        and failure_scope(exc)!='shot'):
                     progress_event('task',task.id,'镜头制作',state='failed',detail=str(exc))
                     blocking_error = blocking_error or exc
                     stop_dispatch.set()
@@ -299,12 +328,15 @@ def run_dispatch_stage(
         # Long independent render paths start early; returned evidence remains
         # in the original storyboard order, including partial repair targets.
         ordered = sorted(runnable_entries, key=lambda row: row['segment'].estimated_seconds, reverse=True)
-        bounded_map(run_entry, ordered, max_workers=dispatch_workers, progress_label='镜头制作队列')
-        for entry in runnable_entries:
+        def consume_entry(entry):
             task = entry["task"]
             worker_role = entry["worker_role"]
             segment = entry["segment"]
             if task.id in failure_by_task_id:
+                if rolling and entry.get('lease'):
+                    reason = failure_by_task_id[task.id]
+                    shot_queue.commit(plan,{'lease':entry['lease'],'failure':reason,'artifacts':{},
+                        'outcome':'cancelled' if 'execution_stop_requested' in reason else 'blocked'})
                 persist_agent_message(plan=plan,session_id=session_id,event_type=EventType.WORKER_BLOCKER,
                     role_id=worker_role,stage=PipelineStage.DISPATCH,task_id=task.id,
                     payload={'blocked_reason':failure_by_task_id[task.id]})
@@ -322,8 +354,10 @@ def run_dispatch_stage(
                         },
                     }
                 )
-                continue
+                return
             render_result = success_by_task_id[task.id]
+            if rolling:
+                shot_queue.commit(plan,entry['completion'])
             output_paths: list[str] = []
             for output_key in task.required_outputs:
                 ensure_role_can_write_key(plan, worker_role, output_key)
@@ -362,6 +396,13 @@ def run_dispatch_stage(
                     "metadata": render_result.metadata,
                 }
             )
+            if rolling:
+                shot_queue.publish(plan,plan.production_context,entry['completion'])
+                shot_queue.restore(plan,plan.production_context,persist=True)
+        bounded_map(run_entry, ordered, max_workers=dispatch_workers, progress_label='镜头制作队列',
+                    before_submit=prepare_entry, on_completed=lambda index,result:consume_entry(ordered[index]))
+        rank = {entry['task'].id:index for index,entry in enumerate(runnable_entries)}
+        render_evidence.sort(key=lambda row:rank.get(row['task_id'],-1))
     if segment_id or segment_ids is not None:
         previous = read_output_payload(plan, session_id, f"{plan.project_id}.review.evidence") or {}
         replaced = {task.id for task in render_tasks}

@@ -917,7 +917,7 @@ def test_dispatch_failure_keeps_successful_evidence(prepared_review, monkeypatch
 
 
 @pytest.mark.parametrize('wrapped',[False,True])
-def test_exhausted_worker_stops_new_dispatch_instead_of_spending_on_the_whole_batch(prepared_review, monkeypatch, wrapped):
+def test_exhausted_shot_preserves_independent_dispatch_and_original_failure(prepared_review, monkeypatch, wrapped):
     from types import SimpleNamespace
     from manimind.agent_harness import CandidateRejected
     from manimind import agent_harness, worker_adapters
@@ -935,13 +935,17 @@ def test_exhausted_worker_stops_new_dispatch_instead_of_spending_on_the_whole_ba
                 checked={},artifacts=lambda:[],source_check=None)
         raise failure
     monkeypatch.setattr(dispatch_stage,'render_with_worker',fail)
-    monkeypatch.setattr(dispatch_stage,'bounded_map',lambda fn,items,**kwargs:[fn(item) for item in items])
-    with pytest.raises((CandidateRejected,worker_adapters.WorkerExecutionError)) as caught:
+    monkeypatch.setenv('MANIMIND_ACTIVE_SHOTS','1')
+    with pytest.raises(RuntimeError,match='render_failed') as caught:
         dispatch_stage.run_dispatch_stage(plan=prepared_review,session_id='session-1',call_role=role_executor.call_json_role)
-    assert (caught.value.__cause__ is failure if wrapped else caught.value is failure) and len(seen)==1
+    original = caught.value.__cause__
+    assert (original.__cause__ is failure if wrapped else original is failure)
     path=output_path_for_key(prepared_review,'session-1',f'{prepared_review.project_id}.review.evidence')
     rows=json.loads(path.read_text(encoding='utf-8'))['render_evidence']
-    assert any(row['metadata'].get('blocked_reason')=='dispatch_stopped_after_blocked_request' for row in rows)
+    failed = [row for row in rows if row['metadata'].get('dispatch_decision')=='failed']
+    assert len(seen)==len(failed)==3 and len(set(seen))==3
+    assert all('agent_content_repair_limit' in row['metadata']['blocked_reason'] for row in failed)
+    assert not any(row['metadata'].get('blocked_reason')=='dispatch_stopped_after_blocked_request' for row in rows)
 
 
 def test_dispatch_uses_the_supplied_role_engine_for_legacy_shot_planning(prepared_review, monkeypatch):

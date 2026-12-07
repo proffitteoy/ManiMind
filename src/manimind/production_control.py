@@ -140,7 +140,10 @@ def project_lock(plan):
 def _work_bindings(plan,action: str) -> dict:
     root=Path(__file__).resolve().parents[2]
     paths=[root/'src/manimind/prompt_system.py',root/'src/manimind/context_assembly.py',
-           root/'src/manimind/contract_store.py']
+           root/'src/manimind/contract_store.py',root/'src/manimind/shot_budget.py']
+    if action in {'batch','samples','repair'}:
+        paths.append(root/'src/manimind/shot_queue.py')
+        paths.append(root/'src/manimind/candidate_protocol.py')
     paths+=list((root/'src/manimind/contracts').glob('*.json'))
     if action in {'facts','narrative','script'}:
         paths.append(root/'src/manimind/ingest.py')
@@ -195,7 +198,7 @@ def _work_bindings(plan,action: str) -> dict:
                   output_path_for_key(plan,'unused',f'{plan.project_id}.visual.transitions')]
     if action in {'batch','samples','repair'}:
         paths += [root/'src/manimind'/name for name in (
-            'agent_harness.py', 'llm_client.py', 'execution_control.py',
+            'agent_harness.py', 'llm_client.py', 'execution_control.py', 'request_admission.py',
             'worker_adapters.py', 'visual_quality.py')]
         paths += [root/'src/manimind/stages/dispatch.py',root/'src/manimind/artifact_store.py',
                   root/'src/manimind/task_board.py']
@@ -494,6 +497,7 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
             'local_heavy_work': 'TTS completes before ASR; rendering follows measured audio and listening',
             'authority': 'reference only; no changes to the manuscript or production approvals'}
     if action in {'batch','samples','repair'}:
+        result['candidate_protocol'] = 0 if policy.get('candidate_protocol')=='legacy' else 1
         result['visual_checkpoint'] = {'enabled':True, 'require_frame_reads':True,
                                       'scope':'inspect current rendered evidence; image routes read current frames before inspection',
                                       'authority':'no AI content approval or user approval'}
@@ -932,7 +936,7 @@ def prepare_dispatch(plan, state):
     """Freeze the current batch before any worker or caption thread starts."""
     action = state['action']
     state['batch_size'] = worker_limit('MANIMIND_BATCH_SIZE')
-    targets = state.get('targets') or _pending_segments(plan)[:state['batch_size']]
+    targets = state.get('targets') or next_dispatch_targets(plan,state)
     # Keep the original exact targets frozen before starting either producer.
     state['active_work'] = work_list(plan,action,targets)
     plan.production_context.update(state)
@@ -943,6 +947,17 @@ def prepare_dispatch(plan, state):
     pending=[sid for sid in targets if any(t.id.startswith('render.'+sid+'.') and t.status!=TaskStatus.COMPLETED
                                          for t in plan.execution_tasks)]
     return targets, pending
+
+
+def next_dispatch_targets(plan, state):
+    """Freeze all authorized ready shots; explicit batch/review limits still apply."""
+    pending = _pending_segments(plan)
+    mode = os.environ.get('MANIMIND_DISPATCH_MODE','rolling')
+    if mode not in {'rolling','batch'}:
+        raise ValueError('invalid_dispatch_mode:'+mode)
+    if mode=='batch' or review_mode()=='stepwise' or 'MANIMIND_BATCH_SIZE' in os.environ:
+        return pending[:state.get('batch_size',worker_limit('MANIMIND_BATCH_SIZE'))]
+    return pending
 
 
 def batch_preview_targets(plan, action, targets):
@@ -1191,7 +1206,7 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
             sync_routes(plan)
             state['batch_size'] = worker_limit('MANIMIND_BATCH_SIZE')
             pending = _pending_segments(plan)
-            targets = pending[:state['batch_size']]
+            targets = next_dispatch_targets(plan,state)
             state['targets'] = targets
             state['action'] = 'batch' if targets else 'captions'
         if checkpoint == 'final':
@@ -1449,6 +1464,9 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
             validate_decision(plan,state,answer)
         state=graph.migrate(plan)
         if action=='continue':
+            if state.get('status') in {'blocked','cancelled'} and state.get('action') in {'batch','samples','repair'}:
+                state['shot_retry_authorization'] = digest(['explicit_continue',now(),session_id])
+                graph.update(plan,state)
             if payload.get('script_draft'):
                 state['script_draft']=payload['script_draft']
                 graph.update(plan,state)

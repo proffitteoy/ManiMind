@@ -16,6 +16,15 @@ from manimind.console import ProductionConsole
 from test_narrative_first import narrative_plan
 
 
+async def settle_until(pilot, predicate):
+    """Wait for the UI message, rather than assuming a single pause delivered it."""
+    for _ in range(20):
+        await pilot.pause()
+        if predicate():
+            return
+    raise AssertionError('Textual interaction did not settle')
+
+
 def test_panel_requires_a_route_and_approves_the_selected_one(narrative_plan, tmp_path, monkeypatch):
     from textual.widgets import Button, Select
     from manimind.production_control import advance, load_control
@@ -168,7 +177,7 @@ def test_reading_history_cannot_approve_the_active_checkpoint(narrative_plan, tm
         async with app.run_test(size=(80, 32)) as pilot:
             await pilot.pause()
             app.query_one('#stage', Select).value = 'facts'
-            await pilot.pause()
+            await settle_until(pilot,lambda:app.view_stage=='facts')
             assert app.query_one('#continue', Button).disabled
             await pilot.press('f2')
             await pilot.pause()
@@ -338,8 +347,9 @@ def test_open_and_rework_follow_the_highlighted_shot(plan, tmp_path, monkeypatch
             app.query_one('#advanced',Collapsible).collapsed=False
             feedback=app.query_one('#feedback',TextArea)
             feedback.focus()
+            await settle_until(pilot,lambda:feedback.has_focus)
             feedback.load_text('写给 S010 的修改意见。')
-            await pilot.pause()
+            await settle_until(pilot,lambda:app._feedback_context is not None)
             table = app.query_one('#objects', DataTable)
             assert app.selected_object == app.query_one('#shot', Input).value == 'S010'
             table.move_cursor(row=1)

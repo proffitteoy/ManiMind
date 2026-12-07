@@ -25,6 +25,14 @@ copyright 2026 proffitteoy. Python and media-rendering dependencies keep their o
 licenses; see [pyproject.toml](pyproject.toml), the root
 [package manifest](package.json) and [lockfile](package-lock.json).
 
+The CSS slot validator uses [tinycss2](https://github.com/Kozea/tinycss2/)
+(`>=1.4,<2`, verified with [1.5.1](https://pypi.org/project/tinycss2/1.5.1/)),
+copyright 2013–2020 Simon Sapin and contributors, under the BSD 3-Clause license.
+It parses CSS rules and tokens so function or attribute commas do not split
+selector lists. Its dependency [webencodings 0.6.1](https://pypi.org/project/webencodings/0.6.1/),
+copyright 2012 Simon Sapin, also uses BSD 3-Clause. These are installed Python
+dependencies; ManiMind does not vendor or modify their source.
+
 Manim CE / ManimGL, FFmpeg, Chromium, speech and ASR engines are installed
 separately. Model weights and voice recordings are not shipped in this Git
 repository. Check the selected software, weights, service and input-media terms
