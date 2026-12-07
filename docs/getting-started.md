@@ -212,6 +212,64 @@ narration text. Use material you are comfortable sharing with those services.
 The request ledger reuses successful responses and stops on unknown outcomes;
 see [制作质量流程](../src/manimind/production_control.py) for reconciliation and optional budget limits.
 
+### Cumulative shot allowances
+
+Existing projects have no new default shot cap. To set one, add `shot_budget`
+to the project's `runtime/projects/<project_id>/execution-policy.json`:
+
+```json
+{
+  "shot_budget": {
+    "default": {
+      "soft_outer_calls": 12,
+      "max_outer_calls": 24,
+      "max_no_progress_decisions": 8
+    },
+    "targets": {
+      "s03": {"max_outer_calls": 16},
+      "s12": {"max_outer_calls": 32, "max_candidate_evaluations": 8}
+    }
+  }
+}
+```
+
+These numbers are configuration examples, not measured optimal limits. Target
+entries override the default fields. A shot's `work_lineage_id` is derived from
+its project and shot ID. The request ledger retains its allowance across model,
+session, candidate, code, production epoch and process changes. Reviewer calls
+must set `request_task(..., lineage_target=shot_id)` or inherit the shot's active
+scope; they then spend the same allowance. Audio and unrelated planning tasks
+do not acquire a shot allowance merely by having a nonempty target.
+
+The counters have separate units: `model_decisions`, `outer_calls`, `exec_calls`,
+`transport_attempts`, and `candidate_evaluations`. The corresponding optional
+limits use a `max_` prefix. `outer_calls` conservatively counts admitted attempts,
+including rejected or unconfirmed attempts. A logical decision can have multiple
+transport retries. `model_decisions` reserves a distinct logical decision before
+execution; a blocked decision is not evidence of a provider response. The harness
+keys it by the persisted conversation input, so recovery replay does not spend it
+twice. `exec_calls` counts outer CLI executions, whose internal HTTP
+requests may be unobservable. A transport cap requires explicit transport
+observation; absent observations are reported separately and never filled with
+an assumed true network count. Exact cached response reuse spends no new send.
+
+The optional `budget` field inside a shot's default or target limit uses
+`{"amount": 1.0, "currency": "CNY"}`. It requires configured prices and a finite
+resource reservation, just like the project budget. Known costs and unresolved
+reservations count together. Unknown historical costs block monetary admission;
+they are not zero. Older ledger attempts are imported into the cumulative outer
+count. Missing legacy decision/evaluation observations block a cap in those units.
+
+`max_no_progress_decisions` stops a loop only when explicitly configured.
+Verified source, render, inspection and submission stages, or a strict reduction
+in the best known diagnostic constraints, count as progress. Changing a source
+hash, rotating errors, successful reads or reopening the process do not reset
+the streak. Progress and stop reasons persist in the same ledger. A coordinator
+can use `failure_scope(error)` to separate a shot's exhausted allowance or
+contract failure from route authentication/overload and project-wide input or
+stop failures. Changing a limit requires a new production configuration cycle;
+it does not rewrite any approval or spent count.
+
 ## 3. Install rendering tools
 
 | Component | Used for | Setup |

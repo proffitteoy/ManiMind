@@ -28,6 +28,7 @@ from .failure import failure_feedback, worker_failure_category
 from .llm_client import ControlledChatModel, LLMRequestError
 from .models import EventType
 from .runtime_store import _append_jsonl, _write_json, persist_agent_message
+from .shot_budget import record as record_shot_progress
 
 
 class CandidateRejected(ValueError):
@@ -306,6 +307,12 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                 state['failures'] += 1
             state['last_failure'] = feedback
             _write_json(state_path, state)
+            phase = 'source' if category in {'source_repair', 'source_conflict'} else 'render'
+            issues = [str(row.get('code') or row.get('issue') or row.get('type'))
+                      for diagnostic in feedback.get('quality_diagnostics', [])
+                      for row in diagnostic.get('issues', []) if isinstance(row, dict)]
+            record_shot_progress(scope, 'issue:'+key, 'progress', issues=(phase,
+                issues or [feedback.get('message', '').split(':', 1)[0]]))
         if state.get('source_conflicts',0)-initial_source_conflicts > limit:
             raise CandidateRejected('agent_source_conflict_limit:'+feedback['message'],
                                     metadata={'agent_work_dir':str(folder)})
@@ -476,6 +483,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                         ('\n'.join(lines[max(0,line-2):line+1])[:1000] if line else '')}
                 raise error from exc
             static_results[sha] = {'status': 'pass', 'source_sha256': sha}
+            record_shot_progress(scope, 'source:'+sha, 'progress', stage=1, issues=('source', []))
         return static_results[sha]
 
     def source(expected):
@@ -755,6 +763,8 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                 if saved['source_sha256'] == source_sha256:
                     remember_validated_frames(saved)
                     return render_receipt(saved, True, deliver=True)
+        evaluation = current_task().get('render_measurement', {}).get('render_job_id') or uuid.uuid4().hex
+        record_shot_progress(scope, 'evaluation:'+evaluation+':'+source_sha256, 'candidate_evaluations')
         try:
             validate(text)
         except repairable as exc:
@@ -791,6 +801,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                   'bindings': {str(path): _sha(path) for path in paths}}
         _write_json(validation_path, result)
         remember_validated_frames(result)
+        record_shot_progress(scope, 'render:'+source_sha256, 'progress', stage=2, issues=('render', []))
         return render_receipt(result, False, deliver=True)
 
     @tool
@@ -806,6 +817,8 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
             return {'status': 'not_rendered', 'source_sha256': source_sha256}
         saved = verified(validation_path)
         receipt = render_receipt(saved, True)
+        if receipt['can_submit']:
+            record_shot_progress(scope, 'inspection:'+source_sha256, 'progress', stage=3)
         report_sha = _sha(Path(saved['checked']['quality']['report_path']))
         reads = []
         for path in (folder/'tools').glob('*.json'):
@@ -943,6 +956,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         render_event('candidate_committed', render_job_id=saved.get('render_job_id'), phase='commit',
                      source_sha256=source_sha256, render_key=saved['checked'].get('render_key'))
         emit('candidate_submitted', source_sha256=source_sha256)
+        record_shot_progress(scope, 'submit:'+source_sha256, 'progress', stage=4)
         return {'status': 'candidate_submitted', 'source_sha256': source_sha256}
 
     @wrap_tool_call
@@ -1009,6 +1023,16 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                                         source_sha256=call.get('args', {}).get('source_sha256'),
                                         backend=role_id.removesuffix('_worker')):
                     result = handler(request)
+            except RequestBlocked as exc:
+                if getattr(exc, 'metadata', {}).get('failure_scope') != 'shot':
+                    raise
+                result = ToolMessage(content=json.dumps(exc.metadata, ensure_ascii=False),
+                                     tool_call_id=call['id'], name=call['name'], status='error')
+                _write_json(receipt, {'status': 'failed', 'call': call, **correlation,
+                                     'message': result.model_dump(mode='json')})
+                emit('tool_completed', tool=call['name'], status='error', **correlation,
+                     elapsed_seconds=time.perf_counter()-started)
+                raise
             except CandidateRejected as exc:
                 feedback = tool_feedback(exc, call['name'])
                 result = ToolMessage(content=json.dumps(feedback, ensure_ascii=False),
@@ -1056,6 +1080,10 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         if submitted_path.is_file():
             verified(submitted_path)
             return {'jump_to': 'end'}
+        decision = digest([work_id, [(type(m).__name__, m.id, m.content,
+                           getattr(m, 'tool_calls', None)) for m in agent_state['messages']]])
+        scope['_lineage_decision_key'] = decision
+        record_shot_progress(scope, 'decision:'+decision, 'model_decisions')
         return None
 
     @after_model(can_jump_to=['model'])

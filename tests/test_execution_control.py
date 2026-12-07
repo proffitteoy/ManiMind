@@ -33,6 +33,16 @@ def test_failure_scope_keeps_local_contracts_apart_from_shared_stops(error, expe
     assert failure_scope(error) == expected
 
 
+def test_unconfirmed_attempt_scope_preserves_other_independent_shots():
+    from manimind.failure import failure_scope
+    error = RuntimeError('timeout_error')
+    error.metadata = {'status': 'unknown', 'attempt_id': 12}
+    assert failure_scope(error) == 'shot'
+    wrapped = RuntimeError('worker failed')
+    wrapped.__cause__ = error
+    assert failure_scope(wrapped) == 'shot'
+
+
 def test_logged_process_keeps_exit_status_and_redacted_output(tmp_path, monkeypatch):
     import sys
     from manimind.execution_control import run_logged_process

@@ -39,6 +39,9 @@ def failure_scope(error: BaseException) -> str:
     if any(code in text for code in ('http_401', 'http_403', 'http_429', 'codex_cli_model_at_capacity',
                                     'budget_requires_price_and_resource_bound', 'budget_currency_mismatch')):
         return 'route'
+    if any(getattr(item, 'metadata', {}).get('status') in {'sent', 'unknown'}
+           and getattr(item, 'metadata', {}).get('attempt_id') is not None for item in chain):
+        return 'shot'
     if any(type(item).__name__ == 'CandidateRejected' for item in chain) or any(code in text for code in (
             'shot_budget_', 'shot_no_progress_limit', 'operation_send_limit', 'request_resource_limit',
             'request_result_unknown', 'tool_result_unknown', 'schema_validation_failed',

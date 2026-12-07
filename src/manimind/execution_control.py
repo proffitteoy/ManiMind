@@ -683,7 +683,8 @@ def controlled_role(function):
                             object_label=label, object_kind='source_chunk' if chunk and research else 'work'):
             with request_task(plan, session, task_id=kwargs.get('task_id', 'role-exec'), stage=stage,
                               profile=profile, dependencies=deps,
-                              recipe=recipe.name + ':' + phase, partition=partition):
+                              recipe=recipe.name + ':' + phase, partition=partition,
+                              lineage_target=payload.get('lineage_target') or payload.get('shot_id')):
                 return function(*args, **kwargs)
     return call
 
@@ -699,7 +700,7 @@ def profile_for(role: str, stage: str = '', recipe: str = '') -> str:
 @contextmanager
 def request_task(plan, session_id: str, *, task_id: str, stage: str,
                  profile: str, dependencies: Any, target: str = '', recipe: str = '',
-                 partition: dict | None = None):
+                 partition: dict | None = None, lineage_target: str | None = None):
     root = Path(plan.runtime_layout.project_context_dir)
     if (getattr(plan,'production_context',None) or {}).get('stream_candidate'):
         from .streaming_audio import require_candidate
@@ -752,8 +753,18 @@ def request_task(plan, session_id: str, *, task_id: str, stage: str,
     identity = {'task_id': task_id, 'stage': stage, 'target': target, 'prompt_version':version,
                 'recipe': recipe, 'dependencies': digest(dependencies)}
     invocation = uuid4().hex
+    if stage == 'dispatch' and target and lineage_target not in {None, target}:
+        raise RequestBlocked('shot_lineage_target_mismatch')
+    parent_scope = current_task()
+    if stage == 'dispatch' and target:
+        lineage_target = target
+    elif not lineage_target and parent_scope and parent_scope['root'] == root:
+        lineage_target = parent_scope.get('lineage_target')
+        if not lineage_target and parent_scope['identity']['stage'] == 'dispatch':
+            lineage_target = parent_scope['identity'].get('target')
     token = _task.set({'root': root, 'session_id': session_id, 'identity': identity, 'invocation_id': invocation,
                        'profile': resources, 'policy': policy, 'plan': plan,
+                       'lineage_target': lineage_target or (target if stage == 'dispatch' else None),
                        'explicit_limits':policy.get('profiles',{}).get(profile,{}),
                        'work':work, 'allowance':matched, 'partition':partition})
     failure = None
@@ -794,6 +805,14 @@ def _connect(root: Path) -> sqlite3.Connection:
       CREATE TABLE IF NOT EXISTS request_reconciliations (
         attempt_id INTEGER NOT NULL, decision_id TEXT PRIMARY KEY, kind TEXT NOT NULL, record TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS reconciliation_attempt ON request_reconciliations(attempt_id,kind);
+      CREATE TABLE IF NOT EXISTS shot_lineages (
+        id TEXT PRIMARY KEY, shot_id TEXT NOT NULL, state TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS shot_events (
+        lineage_id TEXT NOT NULL, event_key TEXT NOT NULL, metric TEXT NOT NULL, value INTEGER NOT NULL,
+        PRIMARY KEY(lineage_id,event_key,metric));
+      CREATE TABLE IF NOT EXISTS shot_attempts (
+        attempt_id INTEGER PRIMARY KEY, lineage_id TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS shot_attempt_lineage ON shot_attempts(lineage_id);
     ''')
     return db
 
@@ -859,6 +878,8 @@ def request_reservation(limits: dict, text_bytes: int, image_count: int, price: 
 
 
 def _valid_policy(policy: dict) -> None:
+    from .shot_budget import validate_policy
+    validate_policy(policy.get('shot_budget'))
     repair_rounds = policy.get('max_repair_rounds', 3)
     if type(repair_rounds) is not int or repair_rounds < 0:
         raise RequestBlocked('invalid_repair_limit')
@@ -935,6 +956,10 @@ def legacy_trace_index(root: Path, *, project_id: str | None = None, session_roo
 def execute_request(*, payload: dict, route: str, endpoint: str,
                     send: Callable[[], dict], response_usage: Callable[[dict], dict] | None = None,
                     observation_level: str | None = None) -> dict:
+    from .shot_budget import persist_stop, record
+    scope = current_task()
+    if scope and not scope.get('_lineage_decision_key'):
+        record(scope, 'decision:'+digest([scope['identity'], route, endpoint, payload]), 'model_decisions')
     # Transport retries belong here, so every entry point uses the same durable
     # allowance. Ambiguous failures must never purchase a second result.
     if observation_level not in {None, 'transport', 'turn', 'exec'}:
@@ -946,6 +971,8 @@ def execute_request(*, payload: dict, route: str, endpoint: str,
                                          send=send,response_usage=response_usage,
                                          observation_level=observation_level,request_call_id=request_call_id)
         except Exception as exc:
+            if scope:
+                persist_stop(scope, exc)
             if attempt or not getattr(exc,'rejected',False) or not getattr(exc,'retryable',False):
                 raise
             time.sleep(1)
@@ -1097,6 +1124,9 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
         send_limit=policy.get('max_sends_per_operation')
         if send_limit is not None and count>=send_limit:
             raise RequestBlocked('operation_send_limit:'+str(send_limit))
+        from .shot_budget import admit_request, bind_attempt
+        lineage_info = admit_request(db, scope,
+            observation_level=observation_level, reservation=reserve, currency=(price or {}).get('currency'))
         if budget:
             historical=legacy_trace_index(scope['root'],project_id=getattr(scope['plan'],'project_id',None),
                                           session_root=Path(scope['plan'].runtime_layout.session_context_root))
@@ -1124,7 +1154,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             _write_json(prepared_request, {'operation_id': operation, 'request_hash': request_hash,
                         'route': route, 'endpoint': redact_log(endpoint),
                         'payload': json.loads(redact_log(encoded))})
-        attempt_info = {'request_hash': request_hash, 'route': route, 'endpoint': redact_log(endpoint),
+        attempt_info = {**lineage_info, 'request_hash': request_hash, 'route': route, 'endpoint': redact_log(endpoint),
                         'observation_schema_version': 1, 'observation_level': observation_level,
                         'request_call_id': request_call_id,
                         'network_send_started_at': None, 'first_byte_received_at': None,
@@ -1154,6 +1184,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
           reserved_input,reserved_output,currency,metadata,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
           (operation, request_hash, scope['session_id'], 'sent', reserve, input_bound, limits['output_tokens'] or 0,
            (price or {}).get('currency'), json.dumps(attempt_info), stamp, stamp)).lastrowid
+        bind_attempt(db, scope, attempt_id, observation_level=observation_level)
         db.execute('UPDATE operations SET sends=sends+1 WHERE id=?', (operation,))
         db.execute('UPDATE attempts SET metadata=? WHERE id=?', (json.dumps(correlation), attempt_id))
         db.commit()

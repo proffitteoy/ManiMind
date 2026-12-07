@@ -140,7 +140,7 @@ def project_lock(plan):
 def _work_bindings(plan,action: str) -> dict:
     root=Path(__file__).resolve().parents[2]
     paths=[root/'src/manimind/prompt_system.py',root/'src/manimind/context_assembly.py',
-           root/'src/manimind/contract_store.py']
+           root/'src/manimind/contract_store.py',root/'src/manimind/shot_budget.py']
     paths+=list((root/'src/manimind/contracts').glob('*.json'))
     if action in {'facts','narrative','script'}:
         paths.append(root/'src/manimind/ingest.py')
