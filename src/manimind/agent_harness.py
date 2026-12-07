@@ -343,9 +343,17 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
 
     initial_evidence_errors = state.get('error_counts', {}).get('evidence_access', 0)
 
+    def authorized_artifact(item, expected=None):
+        lease = (scope['plan'].production_context or {}).get('shot_execution') or {}
+        frozen = lease.get('read_only_artifacts',{}).get(str(item.resolve()))
+        return (isinstance(frozen,str) and (expected is None or frozen==expected)
+                and item.is_file() and _sha(item)==frozen)
+
     def allowed_evidence(item):
-        roots = [folder.resolve(), *[Path(p).resolve().parent for p in artifacts()]]
-        return any(item.is_relative_to(root) for root in roots)
+        output = Path(scope['plan'].runtime_layout.output_dir).resolve()
+        roots = [folder.resolve(), *[Path(p).resolve().parent for p in artifacts()
+                                    if Path(p).resolve().is_relative_to(output)]]
+        return any(item.is_relative_to(root) for root in roots) or authorized_artifact(item)
 
     def register_evidence(path, kind, alias=None):
         item = Path(path).resolve()
@@ -514,8 +522,9 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         try:
             report = Path(diagnostic['report_path']).resolve()
             video = Path(diagnostic['video_path']).resolve()
-            if any(not item.is_relative_to(root) or not any(item.is_relative_to(p) for p in allowed)
-                   for item in (report, video)):
+            if any((not item.is_relative_to(root) or not any(item.is_relative_to(p) for p in allowed))
+                   and not authorized_artifact(item,expected)
+                   for item,expected in ((report,diagnostic['report_sha256']),(video,diagnostic['video_sha256']))):
                 return
             if _sha(report) != diagnostic['report_sha256'] or _sha(video) != diagnostic['video_sha256']:
                 return
@@ -543,7 +552,8 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         allowed = [Path(p).resolve().parent for p in artifacts()]
         for key in ('report', 'video'):
             item = Path(evidence[key + '_path']).resolve()
-            if not item.is_relative_to(root) or not any(item.is_relative_to(p) for p in allowed):
+            if ((not item.is_relative_to(root) or not any(item.is_relative_to(p) for p in allowed))
+                    and not authorized_artifact(item,evidence[key+'_sha256'])):
                 raise CandidateRejected('candidate_frame_evidence_path_not_allowed')
             if _sha(item) != evidence[key + '_sha256']:
                 raise CandidateRejected('candidate_frame_evidence_changed:' + key)
@@ -603,6 +613,25 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         if (not quality.get('samples') or not quality.get('video_sha256')
                 or quality.get('technical_status') not in (None, 'pass')):
             raise CandidateRejected('candidate_render_evidence_missing')
+        previous = lease.get('previous_output_dir')
+        if previous:
+            previous_roots = [Path(p).resolve() for p in lease.get('previous_output_dirs',[previous])]
+            for name, expected in value['bindings'].items():
+                old = Path(name).resolve()
+                previous = next((p for p in previous_roots if old.is_relative_to(p)),None)
+                if previous is None:
+                    continue
+                target = (root/old.relative_to(previous)).resolve()
+                if not target.is_relative_to(root):
+                    raise RequestBlocked('candidate_restore_outside_generation')
+                if target.is_file() and _sha(target)!=expected:
+                    raise RequestBlocked('candidate_restore_conflict:'+str(target))
+                if not target.exists():
+                    target.parent.mkdir(parents=True,exist_ok=True)
+                    with target.open('xb') as handle:
+                        handle.write(old.read_bytes())
+                if _sha(target)!=expected:
+                    raise RequestBlocked('candidate_restore_changed:'+str(target))
         return value
 
     def remember_validated_frames(value):
@@ -623,27 +652,6 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
             # Current validation will be requested again; prior approvals are untouched.
             submitted_path.unlink()
         else:
-            lease = (scope['plan'].production_context or {}).get('shot_execution') or {}
-            previous = lease.get('previous_output_dir')
-            if previous:
-                previous_roots = [Path(p).resolve() for p in lease.get('previous_output_dirs',[previous])]
-                root = Path(scope['plan'].runtime_layout.output_dir).resolve()
-                for name, expected in saved['bindings'].items():
-                    old = Path(name).resolve()
-                    previous = next((p for p in previous_roots if old.is_relative_to(p)),None)
-                    if previous is None:
-                        continue
-                    target = (root/old.relative_to(previous)).resolve()
-                    if not target.is_relative_to(root):
-                        raise RequestBlocked('candidate_restore_outside_generation')
-                    if target.is_file() and _sha(target)!=expected:
-                        raise RequestBlocked('candidate_restore_conflict:'+str(target))
-                    if not target.exists():
-                        target.parent.mkdir(parents=True,exist_ok=True)
-                        with target.open('xb') as handle:
-                            handle.write(old.read_bytes())
-                    if _sha(target)!=expected:
-                        raise RequestBlocked('candidate_restore_changed:'+str(target))
             meta = saved['meta']
             meta['request'] = {**work_request_summary(scope['root'], work_id), 'cache_hit': True, 'new_sends': 0}
             meta['invocation_id'] = invocation_id
@@ -908,7 +916,8 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         item = Path(path).resolve()
         root = Path(scope['plan'].runtime_layout.output_dir).resolve()
         allowed = [Path(p).resolve().parent for p in artifacts()]
-        if not item.is_relative_to(root) or not any(item.is_relative_to(p) for p in allowed):
+        if ((not item.is_relative_to(root) or not any(item.is_relative_to(p) for p in allowed))
+                and not authorized_artifact(item,expected_sha256)):
             raise CandidateRejected('frame_path_not_allowed')
         registered = next((frame for frame in evidence['frames']
                            if Path(frame['path']).resolve() == item and frame['frame_sha256'] == expected_sha256), None)

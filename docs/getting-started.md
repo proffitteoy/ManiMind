@@ -239,12 +239,15 @@ readable. Finishing checks the candidate revision, media/report hashes and
 references to images actually included in that model request. These receipts
 record technical inspection; they never approve visual content or delivery.
 
-A completed submission can be resumed in a new shot generation without another
-model decision or render when the coordinator explicitly authorizes the old
-artifact hashes. Files needed by the adapter are copied from the previous output
-directory into the new generation, while QA keeps its original evidence paths.
-Missing authorization, changed old files or conflicting new files block recovery
-and preserve the submission receipt.
+A persisted validation or completed submission can be resumed in a new shot
+generation when the coordinator explicitly authorizes the old artifact hashes.
+The validation is checked against the current candidate before files needed by
+the adapter are copied from the authorized prior generation directories. QA and
+frame reads retain their original paths and hashes; restored validation can be
+delivered to the next model decision without repeating its render. A completed
+submission needs no new model decision. Missing authorization, changed old files
+or conflicting new files block recovery and preserve the receipts. An unknown
+render without persisted validation remains blocked.
 
 After an evaluation's tool receipt has been durably settled, the worker may
 start a fresh provider conversation from its current `ShotState`. The full

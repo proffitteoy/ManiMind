@@ -374,6 +374,113 @@ def test_candidate_evaluation_crash_windows_do_not_repeat_known_or_unknown_rende
         assert result=={'status':'submitted','source':'good','model_calls':1}
 
 
+def _candidate_generation_child(root, case, phase, wire):
+    import os
+    from test_execution_control import plan as plan_fixture
+    from test_agent_work_references import work_state
+    from manimind import production_control as control
+    from manimind.runtime_store import _write_json
+    patch=pytest.MonkeyPatch()
+    project=plan_fixture.__wrapped__(root,patch)
+    output=Path(project.runtime_layout.output_dir)
+    generation=1 if phase=='crash' else 2 if phase=='crash_again' or case!='repeat' else 3
+    project.runtime_layout=replace(project.runtime_layout,output_dir=str(output/f'generation-{generation}'))
+    folder=Path(project.runtime_layout.output_dir)/'manim/s2'
+    folder.mkdir(parents=True,exist_ok=True)
+    worker={'plan':project,'checked':{},'renders':[]}
+    for key,name in zip(('source','media','report','frame'),('scene.py','scene.mp4','qa.json','frame.png')):
+        worker[key]=folder/name
+    worker['artifacts']=lambda:[str(worker[key]) for key in ('source','media','report','frame')]
+    state=work_state(project,'candidate-test')
+    state['active_work'].update(candidate_protocol=1,visual_checkpoint={'enabled':True,'require_frame_reads':True})
+    route=replace(config().worker,wire_api=wire,supports_images=True)
+    state['active_work']['allowed'][0]['route']={'name':route.route_name,'model':route.model,'endpoint':route.endpoint}
+    lease={'output_dir':project.runtime_layout.output_dir,'generation':generation}
+    if generation>1:
+        validation_path=next(Path(project.runtime_layout.session_context_root).glob('candidate-test/agent-work/*/*/validation.json'),None)
+        saved=json.loads(validation_path.read_text(encoding='utf-8')) if validation_path else {}
+        readonly=dict(saved.get('bindings',{}))
+        if case=='unauthorized':
+            readonly.pop(str((output/'generation-1/manim/s2/scene.mp4').resolve()))
+        if case=='tampered':
+            (output/'generation-1/manim/s2/scene.mp4').write_bytes(b'tampered prior media')
+        if case=='source_changed':
+            (validation_path.parent/'candidate.txt').write_text('another source',encoding='utf-8')
+        lease.update(previous_output_dir=str(output/f'generation-{generation-1}'),
+                     previous_output_dirs=[str(output/f'generation-{n}') for n in range(generation-1,0,-1)],
+                     read_only_artifacts=readonly)
+    state['shot_execution']=lease
+    control.prepare_agent_work_refs(project,state)
+    project.production_context=state
+    effect=root/'generation-effects.json'
+    original_renderer=renderer
+    def counting_renderer(worker):
+        render=original_renderer(worker)
+        def perform(text):
+            _write_json(effect,{'count':json.loads(effect.read_text())['count']+1 if effect.is_file() else 1})
+            render(text)
+            if phase=='crash' and case=='unknown':
+                os._exit(71)
+        return perform
+    globals()['renderer']=counting_renderer
+    def write_then_exit(path,value):
+        _write_json(path,value)
+        if phase=='crash' and Path(path).name=='validation.json':
+            os._exit(73)
+        if (phase=='crash_again' and Path(path).parent.name=='tools' and value.get('status')=='completed'
+                and value.get('call',{}).get('name')=='evaluate_candidate'):
+            os._exit(72)
+    harness._write_json=write_then_exit
+    calls=[evaluate()] if phase=='crash' else [
+        ('finish_candidate',{'candidate_revision':sha('good'),'observation_refs':['frame:'+PNG_SHA]})]
+    captured=install_wire(patch,wire,calls)
+    try:
+        text,meta=run(worker,images=True,wire=wire)
+    except (RequestBlocked,harness.CandidateRejected) as exc:
+        result={'status':'blocked','reason':str(exc),'model_calls':len(captured)}
+    else:
+        quality=meta['worker_validation']['quality']
+        result={'status':'submitted','source':text,'model_calls':len(captured),
+                'image_count':len(images_in(captured[-1],wire)),'report_path':quality['report_path'],
+                'report_sha256':hashlib.sha256(Path(quality['report_path']).read_bytes()).hexdigest(),
+                'restored':{key:worker[key].is_file() for key in ('source','media','report','frame')}}
+    _write_json(root/'generation-restart.json',result)
+
+
+@pytest.mark.parametrize('wire',['chat_completions','responses'])
+@pytest.mark.parametrize('case',['valid','repeat','unknown','unauthorized','tampered','source_changed'])
+def test_verified_candidate_survives_generation_crashes_with_exact_original_images_and_no_repeated_render(tmp_path,wire,case):
+    import os
+    import subprocess
+    import sys
+    env={**os.environ,'PYTHONPATH':os.pathsep.join([str(Path(__file__).resolve().parent),
+                                                   str(Path(__file__).resolve().parents[1]/'src')])}
+    def process(phase):
+        return subprocess.run([sys.executable,str(Path(__file__).resolve()),str(tmp_path),'generation',case,phase,wire],
+                              env=env,capture_output=True,text=True,encoding='utf-8',timeout=90)
+    first=process('crash')
+    assert first.returncode==(71 if case=='unknown' else 73),first.stdout+first.stderr
+    if case=='repeat':
+        second=process('crash_again')
+        assert second.returncode==72,second.stdout+second.stderr
+    resumed=process('restart')
+    assert resumed.returncode==0,resumed.stdout+resumed.stderr
+    result=json.loads((tmp_path/'generation-restart.json').read_text(encoding='utf-8'))
+    assert json.loads((tmp_path/'generation-effects.json').read_text())['count']==1
+    if case in {'valid','repeat'}:
+        assert result['status']=='submitted' and result['source']=='good'
+        assert result['model_calls']==1 and result['image_count']==1 and all(result['restored'].values())
+        assert 'generation-1' in result['report_path']
+        assert result['report_sha256']==hashlib.sha256((tmp_path/'outputs/control-test/generation-1/manim/s2/qa.json').read_bytes()).hexdigest()
+    else:
+        expected={'unknown':'tool_result_unknown:evaluate_candidate','unauthorized':'not_authorized_for_generation',
+                  'tampered':'candidate_media_or_quality_changed','source_changed':'candidate_source_changed_or_missing'}[case]
+        assert result['status']=='blocked' and expected in result['reason'] and result['model_calls']==0,result
+
+
 if __name__=='__main__':
     import sys
-    _candidate_child(Path(sys.argv[1]),sys.argv[2],sys.argv[3])
+    if sys.argv[2]=='generation':
+        _candidate_generation_child(Path(sys.argv[1]),sys.argv[3],sys.argv[4],sys.argv[5])
+    else:
+        _candidate_child(Path(sys.argv[1]),sys.argv[2],sys.argv[3])
