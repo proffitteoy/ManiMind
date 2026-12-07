@@ -590,9 +590,14 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         value = json.loads(path.read_text(encoding='utf-8'))
         source(value['source_sha256'])
         root = Path(scope['plan'].runtime_layout.output_dir).resolve()
+        lease = (scope['plan'].production_context or {}).get('shot_execution') or {}
         for name, expected in value['bindings'].items():
             item = Path(name).resolve()
-            if not item.is_relative_to(root) or not item.is_file() or _sha(item) != expected:
+            if not item.is_relative_to(root) and lease.get('read_only_artifacts',{}).get(str(item))!=expected:
+                if lease:
+                    raise RequestBlocked('candidate_artifact_not_authorized_for_generation:'+name)
+                raise CandidateRejected('candidate_media_or_quality_changed:' + name)
+            if not item.is_file() or _sha(item) != expected:
                 raise CandidateRejected('candidate_media_or_quality_changed:' + name)
         quality = value['checked']['quality']
         if (not quality.get('samples') or not quality.get('video_sha256')
@@ -612,10 +617,31 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
     if submitted_path.is_file():
         try:
             saved = verified(submitted_path)
-        except CandidateRejected:
+        except CandidateRejected as exc:
+            if (scope['plan'].production_context or {}).get('shot_execution'):
+                raise RequestBlocked('submitted_candidate_evidence_changed') from exc
             # Current validation will be requested again; prior approvals are untouched.
             submitted_path.unlink()
         else:
+            lease = (scope['plan'].production_context or {}).get('shot_execution') or {}
+            previous = lease.get('previous_output_dir')
+            if previous:
+                previous, root = Path(previous).resolve(), Path(scope['plan'].runtime_layout.output_dir).resolve()
+                for name, expected in saved['bindings'].items():
+                    old = Path(name).resolve()
+                    if not old.is_relative_to(previous):
+                        continue
+                    target = (root/old.relative_to(previous)).resolve()
+                    if not target.is_relative_to(root):
+                        raise RequestBlocked('candidate_restore_outside_generation')
+                    if target.is_file() and _sha(target)!=expected:
+                        raise RequestBlocked('candidate_restore_conflict:'+str(target))
+                    if not target.exists():
+                        target.parent.mkdir(parents=True,exist_ok=True)
+                        with target.open('xb') as handle:
+                            handle.write(old.read_bytes())
+                    if _sha(target)!=expected:
+                        raise RequestBlocked('candidate_restore_changed:'+str(target))
             meta = saved['meta']
             meta['request'] = {**work_request_summary(scope['root'], work_id), 'cache_hit': True, 'new_sends': 0}
             meta['invocation_id'] = invocation_id

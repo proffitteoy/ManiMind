@@ -258,6 +258,50 @@ def test_new_frozen_work_selects_real_html_worker_protocol_and_preserves_explici
     assert result.metadata['swiss_production']['shots'][0]['compilation']['version']==2
 
 
+@pytest.mark.parametrize('condition',['valid','unauthorized','tampered','conflict'])
+def test_submitted_generation_restores_only_exact_authorized_artifacts_without_model_or_render(worker,monkeypatch,condition):
+    from test_agent_work_references import work_state
+    from manimind import production_control as control
+    project=worker['plan']
+    state=work_state(project,'candidate-test')
+    state['active_work'].update(candidate_protocol=1,visual_checkpoint={'enabled':True,'require_frame_reads':True})
+    previous=Path(project.runtime_layout.output_dir).resolve()
+    state['shot_execution']={'output_dir':str(previous),'generation':1}
+    control.prepare_agent_work_refs(project,state)
+    project.production_context=state
+    install(monkeypatch,[call(*evaluate()),call('finish_candidate',{'candidate_revision':sha('good'),'observation_refs':[]})])
+    _,meta=run(worker)
+    submitted=Path(meta['agent_work_dir'])/'submission.json'
+    saved=json.loads(submitted.read_text(encoding='utf-8'))
+    next_output=previous.parent/'next-generation'
+    project.runtime_layout=replace(project.runtime_layout,output_dir=str(next_output))
+    readonly=dict(saved['bindings'])
+    if condition=='unauthorized':
+        readonly.pop(str(worker['media'].resolve()))
+    elif condition=='tampered':
+        worker['media'].write_bytes(b'changed old artifact')
+    for key in ('source','media','report','frame'):
+        worker[key]=next_output/worker[key].relative_to(previous)
+    worker['artifacts']=lambda:[str(worker[key]) for key in ('source','media','report','frame')]
+    if condition=='conflict':
+        worker['media'].parent.mkdir(parents=True,exist_ok=True)
+        worker['media'].write_bytes(b'another candidate')
+    state['shot_execution']={'output_dir':str(next_output),'generation':2,
+        'previous_output_dir':str(previous),'read_only_artifacts':readonly}
+    model=install(monkeypatch,[])
+    if condition=='valid':
+        text,reused=run(worker)
+        assert text=='good' and reused['request']['cache_hit'] and reused['request']['new_sends']==0
+        assert worker['media'].read_bytes()==b'video:good'
+        assert reused['worker_validation']['quality']['report_path'].startswith(str(previous))
+    else:
+        reason={'unauthorized':'not_authorized_for_generation','tampered':'submitted_candidate_evidence_changed',
+                'conflict':'candidate_restore_conflict'}[condition]
+        with pytest.raises(RequestBlocked,match=reason):
+            run(worker)
+    assert submitted.is_file() and model.cursor==0 and worker['renders']==['good']
+
+
 def _candidate_child(root, window, phase):
     import os
     from test_execution_control import plan as plan_fixture
