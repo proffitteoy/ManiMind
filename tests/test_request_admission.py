@@ -166,6 +166,15 @@ def test_wait_holds_no_project_transaction_and_stop_cancels_without_slot(plan,tm
     shared = policy(monkeypatch,tmp_path,max_total_in_flight=1,max_in_flight=1,max_wait_seconds=3)
     first = acquire(project(tmp_path,'first'))
     admission.mark_started(first)
+    waiting = threading.Event()
+    original_acquire = admission.acquire
+    def observe_queue(*args, **kwargs):
+        original_queued = kwargs['on_queued']
+        def queued(reference):
+            original_queued(reference)
+            waiting.set()
+        return original_acquire(*args, **{**kwargs, 'on_queued':queued})
+    monkeypatch.setattr(admission, 'acquire', observe_queue)
     calls = []
     def second():
         with scope(plan):
@@ -174,13 +183,7 @@ def test_wait_holds_no_project_transaction_and_stop_cancels_without_slot(plan,tm
     root = Path(plan.runtime_layout.project_context_dir)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(second)
-        deadline = time.monotonic()+3
-        while time.monotonic()<deadline:
-            if (root/'request-ledger.sqlite3').exists():
-                with sqlite3.connect(root/'request-ledger.sqlite3',timeout=.1) as db:
-                    if db.execute('SELECT COUNT(*) FROM attempts').fetchone()[0]:
-                        break
-            time.sleep(.01)
+        assert waiting.wait(3), 'request did not reach the shared admission queue'
         with sqlite3.connect(root/'request-ledger.sqlite3',timeout=.1) as db:
             db.execute('BEGIN IMMEDIATE')
             db.rollback()
