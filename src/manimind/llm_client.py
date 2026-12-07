@@ -43,6 +43,46 @@ def _open_model_http(req, *, timeout):
     return request.build_opener(_NoModelRedirects()).open(req, timeout=timeout)
 
 
+def _http_failure(status, headers, content):
+    """A 429 can be a hard billing failure; classify before allowing retry."""
+    try:
+        parsed = json.loads(content)
+    except ValueError:
+        parsed = {}
+    detail = parsed.get('error',{}) if isinstance(parsed,dict) else {}
+    if not isinstance(detail,dict):
+        detail = {}
+    code = str(detail.get('code') or detail.get('type') or '').lower()
+    message = str(detail.get('message') or content).lower()
+    if status==402 or code in {'insufficient_quota','billing_hard_limit_reached','insufficient_balance',
+            'quota_exceeded','billing_not_active','account_balance_insufficient'} or any(
+            word in message for word in ('insufficient quota','insufficient balance','余额不足')):
+        kind = 'quota'
+    elif status in {401,403}:
+        kind = 'authentication'
+    elif status==429:
+        kind = 'rate_limit'
+    elif code in {'server_overloaded','model_overloaded','capacity_exceeded','model_at_capacity','engine_overloaded'}:
+        kind = 'overload'
+    else:
+        kind = 'server_error' if status>=500 else 'protocol'
+    retry_after = None
+    raw = headers.get('Retry-After') or headers.get('retry-after')
+    if raw is not None:
+        try:
+            seconds = float(raw)
+        except (TypeError,ValueError):
+            from email.utils import parsedate_to_datetime
+            try:
+                seconds = parsedate_to_datetime(raw).timestamp()-time.time()
+            except (TypeError,ValueError,OverflowError):
+                seconds = None
+        if seconds is not None and math.isfinite(seconds):
+            retry_after = max(0.0,seconds)
+    return {'provider_error_kind':kind,'provider_error_code':code[:100],
+            'retry_after_seconds':retry_after}
+
+
 @dataclass(slots=True)
 class LLMRouteConfig:
     route_name: str
@@ -484,9 +524,12 @@ def _post_json(
                 request_id=exc.headers.get('x-request-id') or exc.headers.get('request-id'))
             content = exc.read().decode("utf-8", errors="replace")
             content = content.replace(api_key,'<redacted>') if api_key else content
+            transport.update(_http_failure(exc.code,exc.headers,content))
             raise LLMRequestError(f"http_{exc.code}:{content[:600]}",
-                                  rejected=exc.code in {400, 401, 403, 404, 413, 422, 429},
-                                  retryable=exc.code == 429, metadata=transport) from exc
+                                  rejected=exc.code in {400, 401, 402, 403, 404, 413, 422, 429}
+                                           or transport['provider_error_kind']=='overload',
+                                  retryable=transport['provider_error_kind'] in {'rate_limit','overload'},
+                                  metadata=transport) from exc
         except error.URLError as exc:
             raise LLMRequestError(f"url_error:{exc.reason}", metadata=transport) from exc
         except (TimeoutError, socket.timeout) as exc:

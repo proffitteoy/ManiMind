@@ -987,7 +987,8 @@ def execute_request(*, payload: dict, route: str, endpoint: str,
                 persist_stop(scope, exc)
             if attempt or not getattr(exc,'rejected',False) or not getattr(exc,'retryable',False):
                 raise
-            time.sleep(1)
+            if not getattr(exc,'metadata',{}).get('shared_admission'):
+                time.sleep(1)
     raise AssertionError('unreachable')
 
 
@@ -1206,7 +1207,34 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                 (json.dumps({**correlation, **transport}), now(), attempt_id))
         previous_writer = scope.get('record_response_headers')
         scope['record_response_headers'] = record_headers
+        from . import request_admission
+        shared_lease, send_entered = None, False
+        admission_started = time.perf_counter()
         try:
+            correlation['shared_admission_state'] = 'queued'
+            db.execute('UPDATE attempts SET metadata=? WHERE id=?',(json.dumps(correlation),attempt_id))
+            token_bound = (input_bound+limits['output_tokens'] if limits['output_tokens'] is not None
+                           and (not image_count or (price or {}).get('image_token_upper_bound')) else None)
+            def queued(reference):
+                correlation['shared_admission_candidate'] = reference
+                correlation['admission_queued_at'] = now()
+                db.execute('UPDATE attempts SET metadata=? WHERE id=?',(json.dumps(correlation),attempt_id))
+                progress_event('request',scope['identity']['task_id'],'模型请求准入',state='queued',
+                    execution_id=f'request:{attempt_id}',parent_id=scope['invocation_id'],
+                    attempt_id=attempt_id,detail='等待共享请求位置')
+            shared_lease = request_admission.acquire(scope,attempt_id,endpoint=endpoint,route=route,
+                model=model,observation_level=observation_level,token_bound=token_bound,on_queued=queued)
+            if shared_lease:
+                correlation.update(shared_admission=shared_lease,
+                    admission_wait_seconds=shared_lease['wait_seconds'],admission_granted_at=now(),
+                    shared_admission_state='admitted')
+                db.execute('UPDATE attempts SET metadata=? WHERE id=?',(json.dumps(correlation),attempt_id))
+            else:
+                correlation['shared_admission_state'] = 'disabled'
+            if (scope['root']/'stop-requested').exists():
+                raise RequestBlocked('execution_stop_requested')
+            request_admission.mark_started(shared_lease)
+            send_entered = True
             progress_event('request',scope['identity']['task_id'],'模型请求',state='waiting_model',
                 execution_id=f'request:{attempt_id}', parent_id=scope['invocation_id'],
                 attempt_id=attempt_id, detail='等待 '+route+' 返回')
@@ -1215,19 +1243,24 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             # Only a received, explicit rejection is known not to have produced
             # an answer. Other failures remain ambiguous across process death.
             rejected = getattr(exc, 'rejected', False)
-            status = 'rejected' if rejected else 'unknown'
+            status = 'not_executed' if not send_entered else 'rejected' if rejected else 'unknown'
             meta = {**correlation, **getattr(exc, 'metadata', {}),
                     'attempt_id': attempt_id, 'operation_id': operation, 'error_type':type(exc).__name__,
                     'error_sha256':digest(str(exc)),
-                    'status': status, 'cache_hit': False, 'sends': count + 1, 'new_sends': 1,
+                    'status': status, 'cache_hit': False, 'sends': count + 1, 'new_sends':int(send_entered),
+                    'sent':send_entered, 'reservation_released':not send_entered,
                     'send_finished_at': now(), 'elapsed_seconds': time.perf_counter() - send_started}
             exc.metadata = meta
-            db.execute('UPDATE attempts SET status=?,cost=?,metadata=?,updated_at=? WHERE id=?',
-                       (status, None, json.dumps(meta), now(), attempt_id))
+            if not send_entered and correlation.get('shared_admission_candidate'):
+                meta['admission_wait_seconds'] = time.perf_counter()-admission_started
+            db.execute('UPDATE attempts SET status=?,cost=?,reservation=CASE WHEN ? THEN reservation ELSE 0 END,metadata=?,updated_at=? WHERE id=?',
+                       (status, None, send_entered, json.dumps(meta), now(), attempt_id))
+            request_admission.finish(shared_lease,status=status,error=exc,sent=send_entered)
             _log_attempt(scope, {**meta,'error':str(exc)})
-            progress_event('request', scope['identity']['task_id'], '模型请求', state=status,
+            progress_event('request', scope['identity']['task_id'], '模型请求', state='cancelled' if not send_entered else status,
                 execution_id=f'request:{attempt_id}', parent_id=scope['invocation_id'], attempt_id=attempt_id,
-                detail='请求被明确拒绝' if rejected else '结果不明，请核对请求账本')
+                request_result=status,
+                detail='请求尚未执行' if not send_entered else '请求被明确拒绝' if rejected else '结果不明，请核对请求账本')
             raise
         finally:
             if previous_writer is None:
@@ -1258,6 +1291,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
         db.execute('UPDATE attempts SET status=?,response=?,usage=?,cost=?,metadata=?,updated_at=? WHERE id=?',
                    ('truncated' if truncated else 'succeeded', json.dumps(pointer, ensure_ascii=False), json.dumps(usage), cost,
                     json.dumps(meta), now(), attempt_id))
+        request_admission.finish(shared_lease,status='succeeded',usage=usage)
         _log_attempt(scope, meta)
         progress_event('request', scope['identity']['task_id'], '模型请求', state='completed',
             execution_id=f'request:{attempt_id}', parent_id=scope['invocation_id'], attempt_id=attempt_id,
@@ -1425,7 +1459,8 @@ def pending_requests(plan, *, costs=False) -> list[dict]:
 
 
 def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_hash,
-                      resolution, evidence, response=None, accept_duplicate_cost=False, settlement=None):
+                      resolution, evidence, response=None, accept_duplicate_cost=False, settlement=None,
+                      release_shared_capacity=False):
     """Apply one explicit operator decision. Caller must hold the project lock.
 
     No request is sent, no approval is granted, and old sends/costs are retained.
@@ -1433,19 +1468,24 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
     """
     if type(attempt_id) is not int or attempt_id < 1:
         raise ValueError('reconciliation_attempt_required')
-    if not isinstance(resolution, str) or resolution not in {'response_received', 'not_executed', 'retry_authorized', 'settle_cost'}:
+    if not isinstance(resolution, str) or resolution not in {'response_received', 'not_executed', 'retry_authorized', 'settle_cost', 'release_capacity'}:
         raise ValueError('reconciliation_resolution_invalid')
     if any(not isinstance(value, str) or len(value) != 64 or any(c not in '0123456789abcdef' for c in value)
            for value in (operation_id, request_hash)):
         raise ValueError('reconciliation_attempt_binding_mismatch')
     if not isinstance(evidence, str) or not evidence.strip():
         raise ValueError('reconciliation_evidence_required')
-    if resolution == 'retry_authorized' and accept_duplicate_cost is not True:
+    if resolution in {'retry_authorized','release_capacity'} and accept_duplicate_cost is not True:
         raise ValueError('reconciliation_duplicate_cost_confirmation_required')
+    if (type(release_shared_capacity) is not bool or release_shared_capacity and
+            resolution not in {'response_received','not_executed','retry_authorized','release_capacity'}):
+        raise ValueError('reconciliation_shared_capacity_release_invalid')
     if resolution != 'response_received' and response is not None:
         raise ValueError('reconciliation_unexpected_response')
     if resolution == 'settle_cost' and settlement is None:
         raise ValueError('reconciliation_settlement_required')
+    if resolution=='release_capacity' and settlement is not None:
+        raise ValueError('reconciliation_unexpected_settlement')
     if resolution == 'response_received':
         from .llm_client import _agent_tool_calls, _extract_text_from_responses, LLMRequestError
         if not isinstance(response, dict) or response.get('error'):
@@ -1492,6 +1532,9 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
                 'resolution': resolution, 'evidence': redact_log(evidence.strip()),
                 'response_sha256': digest(response) if response is not None else None,
                 'accept_duplicate_cost': accept_duplicate_cost is True, 'settlement': settlement}
+    release_shared_capacity = release_shared_capacity or resolution=='release_capacity'
+    if release_shared_capacity:
+        decision['release_shared_capacity'] = True
     decision_id = digest(decision)
     root = Path(plan.runtime_layout.project_context_dir)
     # A typo or invalid receipt must not silently create a new project ledger.
@@ -1511,13 +1554,19 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
             if (not path.is_relative_to(Path(plan.runtime_layout.session_context_root).resolve())
                     or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != reference['sha256']):
                 raise ValueError('reconciliation_evidence_changed')
+            db.commit()
+            from .request_admission import reconcile_capacity
+            reconcile_capacity(json.loads(row['metadata'] or '{}'),resolution,
+                               release=release_shared_capacity,usage=json.loads(row['usage'] or '{}'))
             return saved
-        if resolution != 'settle_cost':
+        if resolution not in {'settle_cost','release_capacity'}:
             if db.execute("SELECT 1 FROM request_reconciliations WHERE attempt_id=? AND kind='execution'", (attempt_id,)).fetchone():
                 raise ValueError('reconciliation_decision_already_recorded')
             if row['status'] not in {'sent', 'unknown'}:
                 raise ValueError('reconciliation_attempt_not_pending')
         meta = json.loads(row['metadata'] or '{}')
+        if resolution=='release_capacity' and not (meta.get('shared_admission') or meta.get('shared_admission_candidate')):
+            raise ValueError('reconciliation_shared_capacity_missing')
         cost, currency, usage, pointer = row['cost'], row['currency'], row['usage'], row['response']
         if settlement is not None and currency is not None and currency != settlement['currency']:
             raise ValueError('reconciliation_currency_mismatch')
@@ -1553,7 +1602,7 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
             meta.update(usage=normalized, request_id=response.get('_request_id') or response.get('id'),
                         truncated=response_truncated(response))
         else:
-            result_status = row['status'] if resolution == 'settle_cost' else resolution
+            result_status = row['status'] if resolution in {'settle_cost','release_capacity'} else resolution
         if settlement is not None:
             cost, currency = settlement['cost'], settlement['currency']
             meta['cost_basis'] = 'provider_settlement'
@@ -1573,17 +1622,22 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
         else:
             _write_json(path, record)
         reference = {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
-        meta['cost_reconciliation' if resolution == 'settle_cost' else 'reconciliation'] = reference
+        meta['cost_reconciliation' if resolution == 'settle_cost' else
+             'capacity_reconciliation' if resolution=='release_capacity' else 'reconciliation'] = reference
         meta.update(result_unknown=meta.get('result_unknown', row['status'] in {'sent', 'unknown'})
-                    if resolution == 'settle_cost' else resolution == 'retry_authorized', status=result_status,
+                    if resolution in {'settle_cost','release_capacity'} else resolution == 'retry_authorized', status=result_status,
                     attempt_id=attempt_id, operation_id=operation_id, cache_hit=False,
                     new_sends=0, cost=cost, currency=currency)
+        if release_shared_capacity:
+            meta['shared_capacity_released'] = True
         db.execute('UPDATE attempts SET status=?,response=?,usage=?,cost=?,currency=?,metadata=?,updated_at=? WHERE id=?',
                    (result_status, pointer, usage, cost, currency, json.dumps(meta), now(), attempt_id))
         db.execute('INSERT INTO request_reconciliations VALUES (?,?,?,?)',
-                   (attempt_id, decision_id, 'cost' if resolution == 'settle_cost' else 'execution',
+                   (attempt_id, decision_id, 'cost' if resolution == 'settle_cost' else 'capacity' if resolution=='release_capacity' else 'execution',
                     json.dumps({**record, 'reference': reference}, ensure_ascii=False)))
         db.commit()
+        from .request_admission import reconcile_capacity
+        reconcile_capacity(meta,resolution,release=release_shared_capacity,usage=json.loads(usage or '{}'))
         return {**record, 'reference': reference}
     finally:
         db.close()

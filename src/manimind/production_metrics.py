@@ -41,7 +41,7 @@ def request_measurements(rows):
                 if type(usage.get(key)) is int:
                     tokens[key] += usage[key]
         components.update({k:v for k,v in meta.get('context_bytes',{}).items() if type(v) is int})
-        for key in ('elapsed_seconds', 'process_startup_seconds', 'process_seconds',
+        for key in ('elapsed_seconds', 'admission_wait_seconds', 'process_startup_seconds', 'process_seconds',
                     'headers_wait_seconds', 'first_byte_wait_seconds', 'first_effective_output_wait_seconds',
                     'response_parse_seconds', 'response_bytes_received', 'input_bytes', 'wire_bytes',
                     'image_count', 'transport_attempt_count', 'observed_turn_count'):

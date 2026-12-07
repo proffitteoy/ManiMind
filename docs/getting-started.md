@@ -152,6 +152,12 @@ approval control. Its requests use the same durable ledger and unknown-result
 protection as API requests. Explicit per-response output-token caps block CLI
 before sending because `exec` cannot enforce them. Details and evidence paths
 are in the [architecture](../src/manimind/llm_client.py).
+
+All projects and processes now share an application-owned request pool, with
+three active outer operations by default. CLI operations and HTTP transports
+share this total; CLI slots do not claim to measure provider HTTP concurrency.
+See [shared request admission](production-architecture.md#应用级共享请求准入)
+for account/group mapping, rate settings, unknown reservations and explicit recovery.
 An explicit CLI `turn.failed` capacity rejection with no generated output is
 recorded as rejected and uses the existing bounded retry. Partial answers,
 disconnects and unconfirmed failures retain the unknown-result protection.

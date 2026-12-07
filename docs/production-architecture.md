@@ -79,3 +79,93 @@ HTTP 记录响应头、首字节、完整 JSON 解析。空白保活不是有效
 耗时另行保留，不通过不确定关联把它补入新口径。
 Windows worktree 测试须将当前 worktree/src 显式放入 PYTHONPATH，再追加现有依赖目录，
 否则子进程可能通过 editable 安装导入另一个工作区。
+
+## 应用级共享请求准入
+
+所有 `execute_request` 调用默认共用应用级总池，包含生成、审核及 CLI 外层操作。
+Windows 默认数据库为 `%LOCALAPPDATA%/ManiMind/request-admission.sqlite3`，
+其他平台使用 `$LOCALAPPDATA` 或 `~/.local/share/ManiMind`。
+`MANIMIND_REQUEST_ADMISSION_PATH` 可显式指定多个进程共用的文件。
+不得为每个项目另设该路径，否则无法约束同一应用的总容量。
+
+默认在途总量是 3，`exec`、`turn` 和 `transport` 不各自分配 3 个位置。
+每个 lease 保存自身可观测单位；CLI 位置仍是外层操作，不是供应商 HTTP 并发。
+没有账户配置时全部请求保守共用总池，路线健康按端点和模型区分。
+不同 key 是否属于同一账户不能推断；账户、网关和共享模型组需使用非秘密别名显式配置。
+别名只用于内存中生成 scope 摘要，容量库不保存 API key 或完整路线配置。
+
+数据库旁同名 `.json` 为应用级政策，也可用 `MANIMIND_REQUEST_ADMISSION_POLICY` 指定。
+例如先保持总池 3，再统一调整具体路线的子限额：
+
+```json
+{
+  "enabled": true,
+  "max_total_in_flight": 3,
+  "max_in_flight": 3,
+  "requests_per_minute": null,
+  "tokens_per_minute": null,
+  "max_wait_seconds": 600,
+  "retry_backoff_seconds": 1,
+  "routes": {
+    "https://provider.example/v1/chat/completions|worker|model-a": "account-a",
+    "https://provider.example/v1/chat/completions|review|model-a": "account-a"
+  },
+  "groups": {
+    "account-a": {
+      "account_scope": "main-api-account",
+      "gateway_scope": "provider-gateway",
+      "model_group": "shared-model-limit",
+      "unit": "transport",
+      "max_in_flight": 2,
+      "requests_per_minute": 30
+    }
+  }
+}
+```
+
+`routes` 键严格对应账本中的 `endpoint|route|model`，审核和生成可映射同一 scope。
+分组子限额始终受应用总池约束。请求速率按可观测外层准入次数作 60 秒滚动窗口限制；
+token 速率使用本应用已配置的请求上界保留，完成后再以实际 usage 结算。
+未完成或结果未知的上界继续保留。没有输出上界或图片 token 上界时，
+不能启用 token 速率约束后仍声称已满足上界；当前 CLI 不支持输出 cap，
+因此此类配置会明确阻塞。它不等价于观测到了 CLI 内部 HTTP token 速率。
+
+等待共享位置时不持有项目账本或共享库事务。停止信号会取消等待；
+等待超时或尚未进入发送函数即取消时，attempt 标为 `not_executed`，
+`new_sends=0` 并解除该次费用保留，原费用字段不虚构为零。
+普通等待最多持续配置中的秒数。结果未知占额填满池时立即报告
+`shared_capacity_unresolved`，附 store 和 lease 引用，要求核对相应项目请求。
+进程死亡只会把位置标为未知，租约时间经过也不会自动释放。
+
+Worker 先在项目中预登记候选 lease 引用，再申请位置，正式获得后绑定实际 lease。
+因此申请成功到项目绑定之间崩溃也能对账。反向边界中，项目结果已落账但共享释放
+尚未完成时，下次准入依据持久结果补做释放。明确成功、截断、失效响应或拒绝
+均释放在途位置；未知结果继续保留。异常退出不构成请求未执行的证据。
+
+HTTP `Retry-After` 支持秒数和有效 HTTP 日期，在相同 scope 上统一保留退避窗口。
+临时限流和明确的模型过载只使用现有的有限重试；余额/硬额度及认证问题阻塞路线，
+协议错误不进入普通网络重试。相同 429 会根据实际错误代码区分余额与临时限流。
+
+查看及明确恢复路线：
+
+```bash
+python -m manimind.main request-admission-status
+python -m manimind.main request-admission-reset SCOPE_ID --evidence "已核实账户或路线配置恢复"
+```
+
+这些命令也支持 `--store PATH`。状态读取不创建数据库；重置记录依据，
+只解除路线阻塞和退避，不释放未知执行的位置，不发送请求。
+原请求的 `response_received` 或 `not_executed` 对账会释放对应位置。
+`retry_authorized` 默认保留原位置；如用户还明确接受解除保守容量，
+可在该决策加 `release_shared_capacity=true`，或以后单独提交
+`resolution=release_capacity`、`accept_duplicate_cost=true` 和依据。
+独立容量决策不把原结果认定为已知，不改写费用，也不修改已有执行对账。
+位置使用 `released_unknown` 标记，token 上界仍继续保留；解除并发保留不等于
+证明供应商结束。容量对账另存引用，不覆盖原执行或费用依据。
+
+显式 `enabled=false` 可用于旧部署选择；重新启用仍会看见以前的未知保留。
+历史版本没有创建 lease 的请求不能事后推断为已被此总池管理。
+测试用 `tests/conftest.py` 为每个用例指定独立临时 store，跨进程用例主动共用同一地址。
+旧项目准入验证器在自己的 scratch 目录使用容量 16 的真实共享库，
+容纳其刻意保留的多个独立未知案例，仍验证全部禁止重发与破坏变体，
+不会向用户实际全局库留下测试占额。

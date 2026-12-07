@@ -29,7 +29,28 @@ THEOREMS = [
 
 
 def check_behavior(directory: Path) -> dict:
-    os.environ['MANIMIND_PROGRESS_LOG'] = '0'
+    # Independent proof scenarios deliberately leave ten unknown operations.
+    # Give this verifier a real, isolated application store with enough capacity
+    # that the project-level gate, rather than a full global pool, is tested.
+    directory.mkdir(parents=True,exist_ok=True)
+    store = directory/'shared-request-admission.sqlite3'
+    policy = store.with_suffix('.json')
+    policy.write_text(json.dumps({'max_total_in_flight':16,'max_in_flight':16}),encoding='utf-8')
+    values = {'MANIMIND_PROGRESS_LOG':'0','MANIMIND_REQUEST_ADMISSION_PATH':str(store),
+              'MANIMIND_REQUEST_ADMISSION_POLICY':str(policy)}
+    previous = {key:os.environ.get(key) for key in values}
+    os.environ.update(values)
+    try:
+        return _check_behavior(directory)
+    finally:
+        for key,value in previous.items():
+            if value is None:
+                os.environ.pop(key,None)
+            else:
+                os.environ[key] = value
+
+
+def _check_behavior(directory: Path) -> dict:
     sys.path.insert(0, str(ROOT / 'src'))
     from manimind import execution_control as control
 

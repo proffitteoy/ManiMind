@@ -64,6 +64,12 @@ def _configure_parser() -> argparse.ArgumentParser:
     metrics_parser.add_argument('project_dir', type=Path)
     metrics_parser.add_argument('--session-dir', type=Path, action='append', default=[])
     metrics_parser.add_argument('--output', type=Path)
+    admission_status = subparsers.add_parser('request-admission-status', help='只读查看应用级共享请求占额')
+    admission_status.add_argument('--store', type=Path)
+    admission_reset = subparsers.add_parser('request-admission-reset', help='记录已核实的路线恢复，解除认证或余额阻塞')
+    admission_reset.add_argument('scope_id')
+    admission_reset.add_argument('--store', type=Path)
+    admission_reset.add_argument('--evidence', required=True)
 
     command_parser=subparsers.add_parser('production-command',help='向当前制作 Graph 提交命令')
     command_parser.add_argument('manifest',type=Path)
@@ -303,6 +309,14 @@ def _configure_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = _configure_parser()
     args = parser.parse_args()
+
+    if args.command in {'request-admission-status','request-admission-reset'}:
+        from . import request_admission
+        path = args.store or request_admission.store_path()
+        if args.command=='request-admission-reset':
+            request_admission.clear_route_block(path,args.scope_id,evidence=args.evidence)
+        print(json.dumps(request_admission.status(path),ensure_ascii=False,indent=2))
+        return
 
     if args.command=='traffic-report':
         from .production_metrics import production_report

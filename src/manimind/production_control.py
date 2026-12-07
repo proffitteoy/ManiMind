@@ -198,7 +198,7 @@ def _work_bindings(plan,action: str) -> dict:
                   output_path_for_key(plan,'unused',f'{plan.project_id}.visual.transitions')]
     if action in {'batch','samples','repair'}:
         paths += [root/'src/manimind'/name for name in (
-            'agent_harness.py', 'llm_client.py', 'execution_control.py',
+            'agent_harness.py', 'llm_client.py', 'execution_control.py', 'request_admission.py',
             'worker_adapters.py', 'visual_quality.py')]
         paths += [root/'src/manimind/stages/dispatch.py',root/'src/manimind/artifact_store.py',
                   root/'src/manimind/task_board.py']
