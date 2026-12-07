@@ -1,23 +1,23 @@
 {
   "repository": "https://github.com/proffitteoy/Mathematician-Humanizer",
-  "revision": "82013b34476389d39d92a16ab78fc4291207e152",
+  "revision": "8bcc144c6ed3708404f433830b72d21d3ab306d9",
   "version": "2.0.2",
   "runtime_files": {
     "math_reader/__init__.py": "a0d8c5617b562c744b8afd286ff48fb2d3e2115c7f2e06030c921ceaf1d69a08",
     "math_reader/document.py": "ae07ac7514eb0ecdf84b857a8cf4328c7dcf8ff4d186ffeb00be07feb937c5e3",
     "math_reader/graph.py": "4155efd1d750db7e605a89ebd199db1aa45b781109a77fe8dcd54ef2a1a81c8a",
     "math_exposition/__init__.py": "0ff7753b98b8c53c1937dc07e20caaaaf23ca7841fe03e64ebb5d18a44a92b83",
-    "math_exposition/mcp.py": "6b46b2edca9b964504a0535454ed75407c58b991f8aa28f1f98ebb9ee3e0a8c9",
-    "math_exposition/prompts.py": "0751062f9c7c449545fb29f40902ed4658a14b0b06e9ff5d5a8e078c5575aa06",
-    "math_exposition/workflow.py": "f05b1a2c6179d4ef43a603ed661cfbb07481b425074d0c4f2c569d1ff73ef7cb",
+    "math_exposition/mcp.py": "7ee6b653a118e4e2d89fddc9429a7129c7ae6c82c11d821d3db0921ea4b7addc",
+    "math_exposition/prompts.py": "98ec7fcd127021e62f9bea893c81dc48dcffa5613e423095296ee5715ec7874c",
+    "math_exposition/workflow.py": "78fb063ae0efabab7737bccddae5a92aacd0010abf21bff5b4202d9e4b437758",
     "style_compiler/__init__.py": "f28a5fd10417ed430ce430d2b25cc5a147976f377111300f2f4e67df997d81c3",
     "style_compiler/__main__.py": "935a1c1166b0c1ea35a82256345000bf2c73ded718d77773bc27a71ecce28f7d",
-    "style_compiler/cli.py": "3ac08be5c305ed56fe8c6e9786762a8e73a211d05c70be32940c50ae8d9416ca",
+    "style_compiler/cli.py": "3a99e0924e7e92ffd48d18b60cd6a27f163bb0616faaae8ff8ad679d96c842d6",
     "style_compiler/contracts.py": "db0a61250becd56e2834eb71a81b93e32b93376d5d8896b4b74fabbbfad3a2c5",
-    "style_compiler/editorial.py": "40c6863c039bfbe800d56ba8e09fb99f56bcd49739f984cc65b5e7066da5aa14",
+    "style_compiler/editorial.py": "c6b8cd6cb5a99d7acf645ae269b14759a1df251661856134e87ce17be6adda06",
     "style_compiler/english.py": "933722a335874d5d077ef23786e35f939baa9fa1804b946c283bda1882327794",
     "style_compiler/features.py": "6b747335f0783e83bfec6276a85b3fa7947c38a69015c879afe35f5fbfe921b5",
-    "style_compiler/profiles.py": "ff1f139a949209a2248761be8fc4aee9aa5150959cc492dbe1ef0def00f90302",
+    "style_compiler/profiles.py": "a2ae91a607ba6e34b5284847a161f358fc03d81b2802c0da6112267aacc0b8c0",
     "style_compiler/segmentation.py": "be78057bc27f9d8480c37c1e6160b5cc466385803fb094e1e0878e1171a288e8",
     "style_compiler/statistics.py": "b9757666509c2755cdc5035c412f4ca80fa1355b1ecff59c817d83c091b80712",
     "style_compiler/surface.py": "0baa32a88b8f289449be157fce994e877821c61ee153a3d64967c56415ad3265",
@@ -34,7 +34,7 @@
   "selection_reason": "Complete local Python package is a pinned dependency. Retain its executable contracts, integrity hashes and MIT reference notice; standing Markdown instructions are retired. Website and deployment code are not used.",
   "adaptation": "2026-12-04: retire standing mathematical-understanding, style and video-narration Markdown after the instruction audit. The pinned runtime, mathematical evidence/protection contracts and original MIT reference notice remain. Runtime request assembly uses humanizer.understanding_contract(); this removal is not evidence of unchanged prose, pronunciation or production rendering quality.",
   "upstream_resource_files": {
-    "SKILL.md": "c6c9b60299f7671b8551e063961966ffe270bb3e1511ba1e37c17e12d81bff4c"
+    "SKILL.md": "270c0651fc1d2b09da3ebdfa270207acbc94191cd31825df1f3a351fe81e76df"
   },
   "retired_instruction_files": {
     "SKILL.md": "506dfe59bc5ab98c2e3e8c3cbd123232bb79368f6aadd5110809cd5283a9f9a1",
@@ -49,5 +49,11 @@
     "source": "src/manimind/humanizer.py:understanding_contract",
     "decision": "Retire Markdown instructions; keep pinned executable runtime and license integrity.",
     "ablation": "docs/verification/agent-text-audit/report.md"
+  },
+  "runtime_update": {
+    "date": "2026-12-07",
+    "previous_revision": "82013b34476389d39d92a16ab78fc4291207e152",
+    "tree": "66fdcfaf76b52f43e2af73aaa06ff5adb4f76256",
+    "integration": "Use the merged upstream Python runtime directly; preserve full local receipts and compact measured feedback only in model requests. Retired standing instructions remain retired."
   }
 }

@@ -42,6 +42,12 @@ def test_real_humanizer_measures_current_prose_and_rejects_stale_review(tmp_path
     receipt=humanizer.audit(item,text,text,review(item,text))
     assert receipt['statistics']['status']=='measured'
     assert receipt['statistics']['quality_score'] is None
+    coverage=receipt['mathematics']['coverage']
+    assert coverage['declared_read_codepoints']==coverage['source_codepoints']
+    assert coverage['reviewed_arguments']==coverage['targets']
+    audit_task=humanizer.stage('mathematical_audit',item,baseline=text,candidate=text)
+    assert audit_task['measured_feedback']['text_sha256']==receipt['candidate_sha256']
+    assert audit_task['measured_feedback']['detail']=='summary'
     task=humanizer.stage('editorial',item,baseline=text,candidate=text,audit=receipt)
     assert task['measured_feedback']['text_sha256']==hashlib.sha256(text.encode()).hexdigest()
     humanizer.require_receipt(receipt,item,text,text)
@@ -50,6 +56,24 @@ def test_real_humanizer_measures_current_prose_and_rejects_stale_review(tmp_path
     with pytest.raises(ValueError,match='protection_blocked'):
         changed=text.replace('P^2=P','P^2=0')
         humanizer.audit(item,text,changed,review(item,changed))
+
+
+def test_editorial_model_input_bounds_locations_without_changing_full_receipt(tmp_path):
+    item=evidence(tmp_path)
+    text='重复投影不改变结果，因为 $P^2=P$。\n'*300
+    receipt=humanizer.audit(item,text,text,review(item,text))
+    before=json.dumps(receipt,ensure_ascii=False,sort_keys=True)
+    task=humanizer.stage('editorial',item,baseline=text,candidate=text,audit=receipt)
+    measured=task['measured_feedback']
+    assert task['audit']['statistics']==measured
+    assert measured['measurement']['features']==receipt['statistics']['measurement']['features']
+    assert measured['measurement']['counts']==receipt['statistics']['measurement']['counts']
+    assert 'sentences' not in measured['measurement']
+    assert measured['diagnostics']['repeated_prose_line_count']==299
+    assert len(measured['diagnostics']['repeated_prose_lines'])==10
+    assert measured['diagnostics']['repeat_locations_omitted']==289
+    assert json.dumps(receipt,ensure_ascii=False,sort_keys=True)==before
+    humanizer.require_receipt(receipt,item,text,text)
 
 
 def test_real_graph_rejects_fabricated_source_quote(tmp_path):
