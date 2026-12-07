@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from .runtime_store import _write_json
-from .execution_control import progress_event
+from .execution_control import progress_event, progress_operation
 from .performance import speech_threads as cpu_threads, text_attention
 
 TTS_REPO = 'vibevoice/VibeVoice-1.5B-hf'
@@ -160,21 +160,23 @@ def synthesize(model_dir: Path, reference: Path, text_path: Path, output: Path, 
         raise ValueError('local_speech_text_empty')
     progress_event('task', 'audio.synthesis', '整稿配音', state='started',
                    detail=f'加载本地模型 · CPU {threads} 线程 · 文本注意力 {attention}')
-    processor = AutoProcessor.from_pretrained(str(model_dir), local_files_only=True, trust_remote_code=False)
-    model = AutoModelForTextToWaveform.from_pretrained(str(model_dir), local_files_only=True,
-        trust_remote_code=False, use_safetensors=True, dtype=torch.float32,
-        attn_implementation={'': 'eager', 'text_config': attention}).eval()
+    with progress_operation('audio.tts.load','加载语音模型'):
+        processor = AutoProcessor.from_pretrained(str(model_dir), local_files_only=True, trust_remote_code=False)
+        model = AutoModelForTextToWaveform.from_pretrained(str(model_dir), local_files_only=True,
+            trust_remote_code=False, use_safetensors=True, dtype=torch.float32,
+            attn_implementation={'': 'eager', 'text_config': attention}).eval()
     conversation = [{'role':'0','content':[{'type':'text','text':text},
                                            {'type':'audio','url':str(reference.resolve())}]}]
-    inputs = processor.apply_chat_template(conversation, return_dict=True, tokenize=True,
-                                          add_generation_prompt=True).to('cpu', torch.float32)
+    with progress_operation('audio.tts.prepare','准备整稿语音输入'):
+        inputs = processor.apply_chat_template(conversation, return_dict=True, tokenize=True,
+                                              add_generation_prompt=True).to('cpu', torch.float32)
     limit = model.config.text_config.max_position_embeddings-inputs['input_ids'].shape[-1]
     if limit<=0:
         raise ValueError('local_speech_context_limit_exceeded')
     progress_event('task', 'audio.synthesis', '整稿配音', detail='整稿连续生成；结束时间取决于实际输出长度')
     from contextlib import nullcontext
     from .streaming_audio import capture, finish_capture
-    with (capture(model, stream_dir, processor.feature_extractor.sampling_rate) if stream_dir else nullcontext()), torch.inference_mode():
+    with progress_operation('audio.tts.inference','整稿语音推理'), (capture(model, stream_dir, processor.feature_extractor.sampling_rate) if stream_dir else nullcontext()), torch.inference_mode():
         result = model.generate(**inputs, max_new_tokens=limit, return_dict_in_generate=True,
                                 monitor_progress=False, streamer=_GenerationProgress())
     if len(result.audio) != 1 or result.audio[0] is None:
@@ -183,7 +185,8 @@ def synthesize(model_dir: Path, reference: Path, text_path: Path, output: Path, 
     if signal.ndim != 1 or not len(signal):
         raise ValueError('local_speech_complete_audio_invalid')
     # One PCM16 serialization; no gain, trimming, stretching or candidate mixing.
-    sf.write(str(output), signal, processor.feature_extractor.sampling_rate, subtype='PCM_16')
+    with progress_operation('audio.tts.write','保存整稿录音'):
+        sf.write(str(output), signal, processor.feature_extractor.sampling_rate, subtype='PCM_16')
     eos = model.generation_config.eos_token_id
     complete = result.sequences[0,-1].item() in (eos if isinstance(eos,list) else [eos])
     if stream_dir:
@@ -204,29 +207,33 @@ def transcribe(model_dir: Path, audio: Path, output: Path, *, loaded_model=None,
     import librosa
     # Pass decoded samples through Whisper's supported ndarray input. Its file
     # decoder depends on PyAV keyword arguments that differ across releases.
-    signal, rate = sf.read(str(audio), dtype='float32', always_2d=True)
-    signal = signal.mean(axis=1)
-    if rate != 16000:
-        signal = librosa.resample(signal, orig_sr=rate, target_sr=16000)
+    with progress_operation('audio.asr.decode','解码与重采样录音'):
+        signal, rate = sf.read(str(audio), dtype='float32', always_2d=True)
+        signal = signal.mean(axis=1)
+        if rate != 16000:
+            signal = librosa.resample(signal, orig_sr=rate, target_sr=16000)
     # Standalone full-take ASR starts after TTS; the optional window worker
     # supplies its already loaded model and a shared resource reservation.
     threads = cpu_threads('ASR')
     duration = len(signal) / 16000
     progress_event('task', 'audio.asr', '语音转写', state='started',
                    detail=f'CPU {threads} 线程 · 独立识别实际录音', completed=0, total=duration, unit='秒')
-    model = loaded_model or WhisperModel(str(model_dir), device='cpu', compute_type='int8',
-                                         cpu_threads=threads, local_files_only=True)
-    segments, info = model.transcribe(signal, language=None, multilingual=True, word_timestamps=True,
-        beam_size=5, condition_on_previous_text=False, vad_filter=False)
+    with progress_operation('audio.asr.load','准备转写模型',reused=loaded_model is not None):
+        model = loaded_model or WhisperModel(str(model_dir), device='cpu', compute_type='int8',
+                                             cpu_threads=threads, local_files_only=True)
     words = []
-    for segment in segments:
-        words.extend({'text':word.word, 'start_seconds':word.start, 'end_seconds':word.end}
-                     for word in (segment.words or []))
-        progress_event('task', 'audio.asr', '语音转写',
-                       completed=min(duration, words[-1]['end_seconds'] if words else 0), total=duration, unit='秒')
-    _write_json(output, {'source':'asr', 'wav_sha256':hashlib.sha256(audio.read_bytes()).hexdigest(),
-        'words':words, 'language':info.language, 'model':model_receipt or model_identity(model_dir),
-        'note':'Independent waveform recognition; no manuscript prompt or TTS timestamps.'})
+    with progress_operation('audio.asr.inference','识别实际录音'):
+        segments, info = model.transcribe(signal, language=None, multilingual=True, word_timestamps=True,
+            beam_size=5, condition_on_previous_text=False, vad_filter=False)
+        for segment in segments:
+            words.extend({'text':word.word, 'start_seconds':word.start, 'end_seconds':word.end}
+                         for word in (segment.words or []))
+            progress_event('task', 'audio.asr', '语音转写',
+                           completed=min(duration, words[-1]['end_seconds'] if words else 0), total=duration, unit='秒')
+    with progress_operation('audio.asr.write','保存独立转写证据'):
+        _write_json(output, {'source':'asr', 'wav_sha256':hashlib.sha256(audio.read_bytes()).hexdigest(),
+            'words':words, 'language':info.language, 'model':model_receipt or model_identity(model_dir),
+            'note':'Independent waveform recognition; no manuscript prompt or TTS timestamps.'})
     progress_event('task', 'audio.asr', '语音转写', state='completed',
                    completed=duration, total=duration, unit='秒')
 

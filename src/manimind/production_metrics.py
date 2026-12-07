@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from contextlib import closing
 import hashlib
 import json
 import math
@@ -62,7 +63,7 @@ def production_report(project_dir, session_dirs=()):
     path = project_dir/'request-ledger.sqlite3'
     attempts, identities = [], {}
     if path.is_file():
-        with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True) as db:
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
             db.row_factory = sqlite3.Row
             db.execute('BEGIN')
             attempts = [dict(r) for r in db.execute('SELECT * FROM attempts ORDER BY id')]
@@ -105,6 +106,29 @@ def production_report(project_dir, session_dirs=()):
                            (event.get('parent_message_id'),event.get('call_id')))
                     item['tools_started' if kind=='tool_started' else 'tools_completed'].add(key)
                     tools.setdefault(key,{})[kind] = event
+    operations, invalid_progress_lines = {}, 0
+    progress_path = project_dir/'progress-events.jsonl'
+    if progress_path.is_file():
+        raw = progress_path.read_bytes()
+        source_hashes[str(progress_path)] = hashlib.sha256(raw).hexdigest()
+        for line in raw.decode('utf-8').splitlines():
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+                if not isinstance(event,dict):
+                    raise ValueError('event_not_object')
+            except ValueError:
+                invalid_progress_lines += 1
+                continue
+            if event.get('kind')=='operation' and event.get('execution_id'):
+                key = (event.get('run_id'),event['execution_id'],event.get('task'))
+                item = operations.setdefault(key,{'task':event.get('task'),'terminal':None})
+                if event.get('state') in {'completed','failed','cancelled','unknown'}:
+                    item['terminal'] = event
+    local = defaultdict(list)
+    for operation in operations.values():
+        local[operation['task']].append(operation['terminal'])
     errors = Counter()
     for pair in tools.values():
         end = pair.get('tool_completed',{})
@@ -119,6 +143,11 @@ def production_report(project_dir, session_dirs=()):
                         'attempt_ids':[r['id'] for r in attempts], 'event_sha256':source_hashes},
             'requests':request_measurements(attempts),
             'by_task':{task:request_measurements(rows) for task,rows in sorted(groups.items())},
+            'local_operations':{task:{'invocations':len(rows),
+                'elapsed_seconds':distribution((row or {}).get('elapsed_seconds') for row in rows),
+                'missing_terminal':sum(row is None for row in rows),
+                'statuses':dict(Counter(row.get('state') for row in rows if row))}
+                for task,rows in local.items()},
             'agents':{'invocations':len(invocations),
                 'elapsed_seconds':distribution(v['elapsed_seconds'] for v in invocations.values()),
                 'tools_per_invocation':distribution(len(v['tools_started']) for v in invocations.values()),
@@ -131,6 +160,7 @@ def production_report(project_dir, session_dirs=()):
                 'elapsed_seconds':distribution(pair.get('tool_completed',{}).get('elapsed_seconds') for pair in tools.values()),
                 'errors_by_tool':dict(errors)},
             'coverage':{'invalid_event_lines':invalid_lines,
+                'invalid_progress_lines':invalid_progress_lines,
                 'usage_is_reported_not_a_provider_invoice':True,
                 'historical_trace_totals_not_added':True,
                 'wall_clock_not_inferred_from_summed_latency':True}}

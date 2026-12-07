@@ -9,6 +9,28 @@ from manimind.llm_client import LLMRequestError, _post_json
 from manimind.production_metrics import production_report
 
 
+def test_local_phase_measurements_keep_failed_and_interrupted_work(tmp_path,monkeypatch):
+    import pytest
+    from manimind.execution_control import progress_operation
+    path = tmp_path/'progress-events.jsonl'
+    monkeypatch.setenv('MANIMIND_PROGRESS_PATH',str(path))
+    with progress_operation('audio.tts.load','加载模型'):
+        pass
+    with pytest.raises(ValueError):
+        with progress_operation('audio.asr.inference','独立识别'):
+            raise ValueError('fixture ASR failure')
+    with path.open('a',encoding='utf-8') as handle:
+        handle.write(json.dumps({'kind':'operation','execution_id':'interrupted',
+            'task':'audio.tts.inference','state':'started'})+'\n')
+    before=path.read_bytes()
+    result=production_report(tmp_path)['local_operations']
+    assert result['audio.tts.load']['elapsed_seconds']['samples']==1
+    assert result['audio.asr.inference']['statuses']=={'failed':1}
+    assert result['audio.tts.inference']['elapsed_seconds']['mean'] is None
+    assert result['audio.tts.inference']['missing_terminal']==1
+    assert path.read_bytes()==before
+
+
 def test_empty_metrics_read_does_not_create_runtime(tmp_path):
     root = tmp_path/'not-created'
     result = production_report(root,[tmp_path/'absent-session'])

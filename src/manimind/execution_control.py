@@ -60,14 +60,16 @@ def progress_operation(task, label, **values):
     """Observe an actual local operation; exceptions always win over counters."""
     parent = _progress_context.get().get('execution_id')
     with progress_scope(execution_id=uuid4().hex, parent_id=parent, **values):
+        started = time.perf_counter()
         progress_event('operation', task, label, state='started')
         try:
             yield
         except BaseException as exc:
-            progress_event('operation', task, label, state='failed', detail=str(exc)[:600])
+            progress_event('operation', task, label, state='failed', detail=str(exc)[:600],
+                           elapsed_seconds=time.perf_counter()-started)
             raise
         else:
-            progress_event('operation', task, label, state='completed')
+            progress_event('operation', task, label, state='completed',elapsed_seconds=time.perf_counter()-started)
 
 
 def progress_event(kind, task, label, *, state='progress', **data):
@@ -1139,7 +1141,8 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             raise RequestBlocked('operation_send_limit:'+str(send_limit))
         from .shot_budget import admit_request, bind_attempt
         lineage_info = admit_request(db, scope,
-            observation_level=observation_level, reservation=reserve, currency=(price or {}).get('currency'))
+            observation_level=observation_level, reservation=reserve, currency=(price or {}).get('currency'),
+            request_call_id=request_call_id)
         if budget:
             historical=legacy_trace_index(scope['root'],project_id=getattr(scope['plan'],'project_id',None),
                                           session_root=Path(scope['plan'].runtime_layout.session_context_root))
@@ -1149,7 +1152,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                 raise RequestBlocked('budget_requires_price_and_resource_bound')
             if price['currency'] != budget['currency']:
                 raise RequestBlocked('budget_currency_mismatch')
-            rows = db.execute('SELECT status,cost,reservation,currency FROM attempts').fetchall()
+            rows = db.execute("SELECT status,cost,reservation,currency FROM attempts WHERE COALESCE(json_extract(metadata,'$.reservation_released'),0)!=1").fetchall()
             if any((r['cost'] is None and r['reservation'] is None)
                    or r['currency'] != budget['currency'] for r in rows):
                 raise RequestBlocked('budget_has_unpriced_history')
@@ -1197,7 +1200,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
           reserved_input,reserved_output,currency,metadata,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
           (operation, request_hash, scope['session_id'], 'sent', reserve, input_bound, limits['output_tokens'] or 0,
            (price or {}).get('currency'), json.dumps(attempt_info), stamp, stamp)).lastrowid
-        bind_attempt(db, scope, attempt_id, observation_level=observation_level)
+        bind_attempt(db, scope, attempt_id, observation_level=observation_level, request_call_id=request_call_id)
         db.execute('UPDATE operations SET sends=sends+1 WHERE id=?', (operation,))
         db.execute('UPDATE attempts SET metadata=? WHERE id=?', (json.dumps(correlation), attempt_id))
         db.commit()
@@ -1247,14 +1250,20 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             meta = {**correlation, **getattr(exc, 'metadata', {}),
                     'attempt_id': attempt_id, 'operation_id': operation, 'error_type':type(exc).__name__,
                     'error_sha256':digest(str(exc)),
-                    'status': status, 'cache_hit': False, 'sends': count + 1, 'new_sends':int(send_entered),
+                    'status': status, 'cache_hit': False, 'sends': count + int(send_entered), 'new_sends':int(send_entered),
                     'sent':send_entered, 'reservation_released':not send_entered,
                     'send_finished_at': now(), 'elapsed_seconds': time.perf_counter() - send_started}
             exc.metadata = meta
             if not send_entered and correlation.get('shared_admission_candidate'):
                 meta['admission_wait_seconds'] = time.perf_counter()-admission_started
+            db.execute('BEGIN IMMEDIATE')
+            if not send_entered:
+                from .shot_budget import cancel_send
+                cancel_send(db,attempt_id)
+                db.execute('UPDATE operations SET sends=sends-1 WHERE id=?',(operation,))
             db.execute('UPDATE attempts SET status=?,cost=?,reservation=CASE WHEN ? THEN reservation ELSE 0 END,metadata=?,updated_at=? WHERE id=?',
                        (status, None, send_entered, json.dumps(meta), now(), attempt_id))
+            db.commit()
             request_admission.finish(shared_lease,status=status,error=exc,sent=send_entered)
             _log_attempt(scope, {**meta,'error':str(exc)})
             progress_event('request', scope['identity']['task_id'], '模型请求', state='cancelled' if not send_entered else status,
@@ -1571,7 +1580,8 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
         if settlement is not None and currency is not None and currency != settlement['currency']:
             raise ValueError('reconciliation_currency_mismatch')
         if response is not None:
-            if meta.get('wire_api') and meta['wire_api'] != wire:
+            cli_envelope = meta.get('wire_api')=='codex_cli' and meta.get('observation_level')=='exec' and wire=='chat_completions'
+            if meta.get('wire_api') and meta['wire_api'] != wire and not cli_envelope:
                 raise ValueError('reconciliation_wire_api_mismatch')
             if response.get('usage') is not None:
                 try:
