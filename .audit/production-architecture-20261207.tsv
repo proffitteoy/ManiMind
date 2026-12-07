@@ -5,3 +5,11 @@ ts	phase	decision	why	evidence	result
 2026-12-07T16:48:05+08:00	telemetry	分开 exec turn transport 并保留缺失的首 token 与网络发送时刻	外层进程与收到空白字节不能证明供应商已开始输出	tests/test_production_metrics.py	相关既有测试235通过；新增测试5通过
 2026-12-07T16:48:05+08:00	baseline	只读冻结上次真实制作的逻辑账本与事件哈希	避免用 JSONL 行数或累计 trace 重复统计请求和用量	build/architecture-verification/production-baseline.json	1039请求135执行1055工具与已核对报告一致
 2026-12-07T16:48:05+08:00	verification	完整基线暂记不通过且定位固定 Humanizer 依赖路径	console-deps 内另一个版本与基线固定哈希不匹配	build/architecture-verification/baseline-isolated.log	NOT VERIFIED
+2026-12-07T18:03:46+08:00	verification	固定依赖基线通过	隔离解释器优先绑定固定Humanizer与当前源码	build/architecture-verification/baseline-pinned-env.log	1597 passed; 15 skipped
+2026-12-07T18:03:46+08:00	budget-html	完成累计lineage预算与HTML版本契约	保持旧合同解释并避免恢复重置计数	b6d2ac0; edbc8d8	已集成
+2026-12-07T18:03:46+08:00	rolling	真实dispatcher按完成提交并立即补位	单写者journal补齐Graph恢复边界	bb63670; tests/test_shot_queue.py	218消费者通过; 真实故障探针通过
+2026-12-07T18:03:46+08:00	admission	整合应用总池3与保守unknown占额	exec与transport共用池并保留未知token上界	2f1e40f; tests/test_request_admission.py	切片全量1623 passed; 15 skipped
+2026-12-07T18:03:46+08:00	candidate	整合三动作候选协议与宿主外壳	同候选实际adapter离线对照减少机械往返	abfef96; f0d0f8e; c26b9c3	离线模型请求5到2; 非真实模型收益
+2026-12-07T18:03:46+08:00	recovery	修复取消占额与崩溃补结算及连续代次恢复	真实子进程暴露遗漏路线阻断与token上界检查	ac4a559; b225ce4	边界242 passed; 候选队列重放56 passed
+2026-12-07T18:03:46+08:00	experiments	冻结8镜开发集和32镜保留集	任务ID与CSV哈希先固定;缺失与失败保留分母	build/architecture-verification/shot-split.json	A/B/B2/C离线重放; 5镜部分耗时未知
+2026-12-07T18:03:46+08:00	conditional	保持持续会话与额外角色关闭	本机schema可核对协议字段;无真实净收益证据	build/architecture-verification/conditional-experiments.json	NOT ADOPTED; 0模型请求

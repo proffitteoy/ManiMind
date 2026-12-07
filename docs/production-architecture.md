@@ -24,15 +24,15 @@ HTML 合法语法可用，既有版本仍按原契约核验；高层候选评估
 ## 实施清单
 
 - [x] 读取当前源码、方案、仓库规范和技能原则。
-- [x] 冻结流量基线，补齐分层计时、调用计数和 usage 去重；离线总基线继续核对。
-- [ ] 增加镜头 lineage 累计预算、无进展检测与失败范围分类。
-- [ ] 修复 HTML DOM/CSS 解析、版本契约及历史产物兼容。
-- [ ] 实现应用级共享请求准入、统一退避与未知操作占额。
-- [ ] 实现批准范围内的滚动队列、完成回执、提交日志、恢复游标和代次隔离。
-- [ ] 接入候选评估、细节读取、结束提交的高层工具。
-- [ ] 接入紧凑 ShotState、协议会话周期、宿主外壳与常用对象/动作。
-- [ ] 完成固定集消融、并发对照与端到端离线故障验收。
-- [ ] 独立评估持续会话、阶段化 Worker 与按需专家并行；无收益的实验不设为默认。
+- [x] 冻结流量基线，补齐分层计时、调用计数和 usage 去重；固定依赖完整基线 1597 passed、15 skipped。
+- [x] 增加镜头 lineage 累计预算、无进展检测与失败范围分类。
+- [x] 修复 HTML DOM/CSS 解析、版本契约及历史产物兼容。
+- [x] 实现应用级共享请求准入、统一退避与未知操作占额。
+- [x] 实现批准范围内的滚动队列、完成回执、提交日志、恢复游标和代次隔离。
+- [x] 接入候选评估、细节读取、结束提交的高层工具。
+- [x] 接入紧凑 ShotState、协议会话周期、宿主外壳与常用对象/动作。
+- [x] 提供固定 8/32 集、调度对照及独立候选协议消融；真实模型收益尚无实测。
+- [x] 评估条件实验的准入条件；未达到证据门槛的持续会话、阶段 Worker、额外 Reviewer 均不默认启用。
 - [ ] 检查所有调用方、测试、文档和实际实现差异，按逻辑功能分提交。
 
 ## 当前所有权与实现选择
@@ -169,3 +169,83 @@ python -m manimind.main request-admission-reset SCOPE_ID --evidence "已核实�
 旧项目准入验证器在自己的 scratch 目录使用容量 16 的真实共享库，
 容纳其刻意保留的多个独立未知案例，仍验证全部禁止重发与破坏变体，
 不会向用户实际全局库留下测试占额。
+
+## 滚动队列与恢复
+
+默认 `MANIMIND_DISPATCH_MODE=rolling`，`MANIMIND_ACTIVE_SHOTS=6`。
+批准周期先冻结完整允许集，队列只领取允许集中的任务。共享模型总池仍为 3，
+本地 RenderScheduler 保持一个重任务槽；等待模型不持有渲染槽，等待渲染不持有模型槽。
+WIP 同时限制正在生成、渲染或排队的镜头，避免下游无限积压。
+显式设置 `MANIMIND_BATCH_SIZE`、`MANIMIND_DISPATCH_MODE=batch` 或逐步审阅模式时，
+继续保留用户选择的批次或样片审批边界。
+
+`shot-queue.sqlite3` 保存当前任务租约与单调提交序号。Worker 在
+`attempts/<task>/<epoch>/<generation-operation>/` 内写产物和原子 `completion.json`。
+协调者核对允许范围、完整租约、角色、镜头身份、输入版本和文件 SHA，再幂等写入 journal，
+随后更新输出键、任务状态和 review.evidence。一个结果提交后才补入下一个镜头；
+最终返回值仍按分镜顺序排列。
+
+Graph 恢复时先读取检查点，再重放尚未摄取的有效 journal。
+`shot_commit_cursor` 与 `task_results` 进入同一个 Graph 检查点。
+提交后视图写失败可以重建；完成回执和已提交候选可以在外层 adapter 缓存缺失时恢复。
+连续多次重启也会验证原代次精确文件授权，在新代次复制已绑定文件，保留旧 QA 的原始路径和哈希。
+旧 Worker 的迟到提交被拒绝，旧目录写入不能覆盖新代次媒体。
+
+缓存复用的只读授权与返工父源分别保存。返工优先使用当前有效回执中的源码，
+不会因可选缓存清理而回退到历史候选。首次迁移的 canonical 源码由协调者冻结哈希。
+未完成且结果未知的模型或工具操作仍由各自回执阻断，换代次不会购买第二次执行。
+镜头级失败持久为 blocked/cancelled，其他独立 ready 镜头继续；
+明确 continue 才消费一次重试授权，重开项目本身不重置阻塞。
+
+## 累计预算与分层计时补充
+
+`execution-policy.json.shot_budget.default/targets` 可配置镜头计数和费用上限。
+同一个 project/shot lineage 跨会话、路由、候选、恢复和 Reviewer 保留。
+`model_decisions`、`outer_calls`、`exec_calls`、`transport_attempts`、`candidate_evaluations`
+分别计数；同一次 execute_request 的有限传输重试共用一个 outer call，真实尝试分别占额。
+排队取消保留外层调用记录，但退还未发生的 exec/transport 和 operation send 预留。
+已经发送后经人工标记 not_executed 的历史费用仍待独立账单结算，不借此填零。
+ShotState 含当前累计值、配置上限和可计算的剩余额度；无配置或未知历史保持明确缺失。
+无进展检测只认阶段推进或已知约束集合严格减少。
+
+本地整稿语音额外记录 TTS 模型加载、输入准备、推理、落盘以及 ASR 解码、加载、
+惰性转写迭代和证据落盘。既有字幕、编码等 progress_operation 同样记录区间耗时。
+traffic-report 的 local_operations 按实际操作统计成功、失败、缺少终态与 P50/P95；
+不把不同并发操作耗时之和解释为总墙钟，不用旧日志补造新字段。
+
+## 固定集与离线实验
+
+```bash
+python scripts/benchmark-production.py freeze build/traffic-analysis-20261207 --output build/frozen-shots.json
+python scripts/benchmark-production.py replay build/frozen-shots.json --output build/dev-replay.json
+python scripts/benchmark-production.py replay build/frozen-shots.json --split holdout --output build/holdout-replay.json
+```
+
+输入是已核对报告的 requests.csv、tool_calls.csv、invocations.csv，只读冻结各文件 SHA。
+两个 backend 各取累计请求最多和最少的两镜，固定为 8 镜开发集；其余 32 镜保留。
+集合在调参前固定，失败和观测缺失保留在分母，不用成功样本替代。
+这次开发集为 s05、s06、s08、s10、s24、s36、s37、s39。
+
+重放 A/B 保持相同任务顺序、WIP=3、模型准入=3、本地重槽=1，
+只改变批次及提交屏障；B2 单独扩大 WIP，C 固定 WIP=8 比较准入 3/4/6/8。
+独立参考例子的 12、2、2、2、2、2、2、2、2 在同样三槽下为 16→12，
+真实 dispatcher 的 Event 测试另行验证完成即提交、单写者和补位行为。
+历史时长重放没有上游饱和模型，且 5 镜有部分区间缺失；输出只表示已观测操作的调度重放，
+不据此选择供应商并发或声称真实项目加速。
+
+候选协议消融运行同一个 HtmlWorkerAdapter，保持同一源码、渲染和图片证据：
+离线受控模型的旧工具路径为 5 次模型请求，新路径为 2 次。
+这证明减少了该固定路径的机械往返，不证明真实 token、费用或画面质量改善。
+D/E 及真实成本、完成率、数学正确性、视觉质量、人工返修率保留为模型实测与人工验收字段，
+不从固定时长重放推算。现有 benchmark-render.py 可继续对固定源码做无模型渲染对照。
+
+## 条件实验决策
+
+| 实验 | 已核对证据 | 当前决策与采用门槛 |
+|---|---|---|
+| 持续 Codex 会话 | 本机 0.174.0-alpha.17 离线导出 schema；TurnStartParams 有 outputSchema，usage 通知含 threadId/turnId；既有 CLI 重复 turn usage 去重测试通过 | 保留现有 exec 路线。需要独立的单镜 thread/单活动 turn、逐轮 schema、恢复事件去重、未知 turn 对账和真实延迟/usage 对照后再启用 |
+| 阶段化 Worker | 同资源预算的 WIP 重放与真实滚动派发已拆开；尚无完整真实 trace 证明线程等待是瓶颈 | 保留同步镜头 Worker。只有等待占线程限制合格吞吐时，才把长操作改成可恢复阶段任务 |
+| 专家并行 | 同候选真实帧约束、Reviewer 原镜头 lineage 预算及共享池已有测试；没有独立质量提升样本 | 不增加固定 Reviewer。只在明确内容复杂或无进展时做一次受预算约束的只读实验；采用需降低人工返修且有净收益 |
+
+三项均没有真实净收益证据，因此没有新增默认角色或切换实验路线。
+本轮没有发起付费模型、真实整稿语音压测或更高供应商并发测试。
