@@ -497,6 +497,7 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
             'local_heavy_work': 'TTS completes before ASR; rendering follows measured audio and listening',
             'authority': 'reference only; no changes to the manuscript or production approvals'}
     if action in {'batch','samples','repair'}:
+        result['candidate_protocol'] = 0 if policy.get('candidate_protocol')=='legacy' else 1
         result['visual_checkpoint'] = {'enabled':True, 'require_frame_reads':True,
                                       'scope':'inspect current rendered evidence; image routes read current frames before inspection',
                                       'authority':'no AI content approval or user approval'}

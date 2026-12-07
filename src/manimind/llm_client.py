@@ -649,9 +649,9 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
                 parameters = copy.deepcopy(function['parameters'])
                 # Bind source references before decoding; the host still verifies
                 # them against files. A read_frame expected SHA names its PNG.
-                for name in ('source_sha256','expected_sha256'):
+                for name in ('source_sha256','expected_sha256','base_revision','candidate_revision'):
                     if (payload.get('candidate_source_sha256') and name in parameters.get('properties', {})
-                            and (name=='source_sha256' or function['name'] in {'write_source','write_slots','patch_source'})):
+                            and (name in {'source_sha256','base_revision','candidate_revision'} or function['name'] in {'write_source','write_slots','patch_source'})):
                         parameters['properties'][name]['enum'] = [payload['candidate_source_sha256']]
                         if name not in parameters.setdefault('required', []):
                             parameters['required'].append(name)
@@ -665,7 +665,7 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
                 # model turn. Until then each turn needs a virtual host-tool call.
                 single = {**schema['properties']['tool_calls'], 'minItems': 1, 'maxItems': 1}
                 readers = [choice for choice in choices if choice['properties']['name']['enum'][0]
-                           in {'read_source','read_evidence','read_frame','check_source'}]
+                           in {'read_source','read_evidence','read_frame','check_source','inspect_detail'}]
                 schema['properties']['tool_calls'] = ({'anyOf': [single,
                     {'type':'array','minItems':1,'items':{'anyOf':readers}}]} if readers else single)
         _write_json(schema_path, schema)
@@ -1288,6 +1288,16 @@ class ControlledChatModel(BaseChatModel):
             if not isinstance(message, ToolMessage):
                 append_frame_images()
             content = message.content
+            if message.additional_kwargs.get('candidate_image_evidence'):
+                import base64
+                import hashlib
+                images = [block for block in content if isinstance(block,dict) and block.get('type')=='image_url']
+                actual_hashes = {hashlib.sha256(base64.b64decode(block['image_url']['url'].split(',',1)[1],validate=True)).hexdigest()
+                                 for block in images}
+                evidence = message.additional_kwargs['candidate_image_evidence']
+                if any(frame.get('frame_sha256') not in actual_hashes for row in evidence for frame in row.get('frames',[])):
+                    raise LLMRequestError('candidate_cycle_image_evidence_mismatch')
+                image_evidence.extend(evidence)
             if isinstance(message, ToolMessage) and isinstance(content, list):
                 images = [block for block in content if isinstance(block, dict)
                           and block.get('type') in {'image_url', 'input_image'}]

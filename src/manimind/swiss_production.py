@@ -305,6 +305,127 @@ def validate_shot_plan(shots: list[dict], entries: list[dict], *, normalize=Fals
     return shots
 
 
+def content_slots(value: dict, shot: dict) -> dict:
+    """Compile content v3 into v2 slots; fixed headings/containers stay host-owned."""
+    composition = shot.get('composition')
+    if composition not in COMPOSITIONS:
+        raise ValueError('swiss_composition_required')
+    if 'html' in value:
+        body = {k:v for k,v in value['html'].items() if v is not None}
+        if set(body)-{'css','markup','cue_code'} or not isinstance(body.get('markup'),str):
+            raise ValueError('candidate_html_content_invalid')
+        css, markup, cues = body.get('css') or '', body['markup'], body.get('cue_code') or ''
+        parser = HTMLParser()
+        def check_content_ids(tag,attrs):
+            if any(name=='id' and value in {'head','chart'} for name,value in attrs):
+                raise ValueError('candidate_html_shell_is_host_owned')
+        parser.handle_starttag = parser.handle_startendtag = check_content_ids
+        parser.feed(markup)
+        parser.close()
+        if not isinstance(css,str) or not isinstance(cues,str):
+            raise ValueError('candidate_html_content_invalid')
+    else:
+        scene = value['math']
+        if not isinstance(scene,dict) or set(scene)-{'objects','actions'} or not isinstance(scene.get('objects'),list):
+            raise ValueError('candidate_math_scene_invalid')
+        nodes, ids, initial, kinds, cues = [], set(), {}, {}, []
+        def number(item,key,default):
+            value = item.get(key)
+            value = default if value is None else value
+            if type(value) not in (int,float) or not math.isfinite(value):
+                raise ValueError('candidate_math_number_invalid:'+key)
+            return value
+        def color(value):
+            value = value or '#211F1C'
+            if not isinstance(value,str) or not re.fullmatch(r'#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?',value):
+                raise ValueError('candidate_math_color_invalid')
+            return value
+        for raw in scene['objects']:
+            item = {k:v for k,v in raw.items() if v is not None}
+            ident, kind = item.get('id'), item.get('kind')
+            fields = {'label':{'text','size'},'formula':{'text','size'},'point':{'radius'},
+                      'edge':{'x2','y2'},'table':{'rows','size'}}
+            if kind in fields and set(item)-{'id','kind','x','y','color'}-fields[kind]:
+                raise ValueError('candidate_math_object_fields_unsupported:'+str(kind))
+            if not isinstance(ident,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*',ident) or ident in ids:
+                raise ValueError('candidate_math_object_id_invalid')
+            if ident in {'head','chart','stage','cam','hud','introZ','chap','src','shot-content'}:
+                raise ValueError('swiss_reserved_id')
+            ids.add(ident)
+            kinds[ident] = kind
+            x,y = number(item,'x',0),number(item,'y',0)
+            ink = color(item.get('color'))
+            initial[ident] = [x,y]
+            attrs = f'id="{ident}" transform="translate({x:g} {y:g})" fill="{ink}"'
+            if kind in {'label','formula'}:
+                text = item.get('text')
+                if not isinstance(text,str) or not text or kind=='formula' and '\\' in text:
+                    raise ValueError('candidate_formula_requires_unicode_or_local_code_extension')
+                content = f'<text font-size="{number(item,"size",42):g}">{html.escape(text)}</text>'
+            elif kind=='point':
+                content = f'<circle r="{number(item,"radius",12):g}"/>'
+            elif kind=='edge':
+                content = (f'<path d="M0 0L{number(item,"x2",0)-x:g} {number(item,"y2",0)-y:g}" '
+                           f'fill="none" stroke="{ink}" stroke-width="4" pathLength="1"/>')
+            elif kind=='table':
+                rows = item.get('rows')
+                if not isinstance(rows,list) or not rows or any(not isinstance(row,list) or not row for row in rows):
+                    raise ValueError('candidate_math_table_invalid')
+                content = ''.join(f'<text x="{col*220}" y="{row*56}" font-size="{number(item,"size",32):g}">{html.escape(cell)}</text>'
+                    for row,cells in enumerate(rows) for col,cell in enumerate(cells) if isinstance(cell,str))
+                if any(not isinstance(cell,str) for cells in rows for cell in cells):
+                    raise ValueError('candidate_math_table_cell_invalid')
+            else:
+                raise ValueError('candidate_math_object_unsupported:'+str(kind))
+            nodes.append(f'<g {attrs}>{content}</g>')
+        actions = scene.get('actions') or []
+        for raw in sorted(actions,key=lambda row:number(row,'at',0)):
+            action = {k:v for k,v in raw.items() if v is not None}
+            target, kind = action.get('target'), action.get('kind')
+            if set(action)-{'kind','target','at','duration'}-({'x','y'} if kind=='move' else {'color'} if kind=='highlight' else set()):
+                raise ValueError('candidate_math_action_fields_unsupported:'+str(kind))
+            if target not in ids:
+                raise ValueError('candidate_math_action_target_unknown')
+            at,duration = number(action,'at',0),number(action,'duration',1)
+            if at<0 or duration<0 or at+duration>shot['end_seconds']-shot['start_seconds']+.001:
+                raise ValueError('candidate_math_action_outside_shot')
+            selector = json.dumps('#'+target)
+            if kind=='display':
+                initial_code = f'$({selector}).style.opacity=0;'
+                change = f'$({selector}).style.opacity=p;'
+            elif kind=='highlight':
+                initial_code = ''
+                change = f'$({selector}).setAttribute("fill",{json.dumps(color(action.get("color")))});'
+            elif kind=='move':
+                initial_code = ''
+                x,y = number(action,'x',initial[target][0]),number(action,'y',initial[target][1])
+                a,b = initial[target]
+                change = f'$({selector}).setAttribute("transform","translate("+({a:g}+({x-a:g})*p)+" "+({b:g}+({y-b:g})*p)+")");'
+                initial[target] = [x,y]
+            elif kind=='reveal':
+                if kinds[target]!='edge':
+                    raise ValueError('candidate_path_reveal_requires_edge')
+                path = f'$({selector}).querySelector("path")'
+                initial_code = path+'.style.strokeDasharray="1";'+path+'.style.strokeDashoffset="1";'
+                change = path+'.style.strokeDashoffset=1-p;'
+            else:
+                raise ValueError('candidate_math_action_unsupported:'+str(kind))
+            cues.append(initial_code+f'on({at*1000:g},()=>{{tws.push({{t:{at*1000:g},d:{max(1,duration*1000):g},e:eo,f:p=>{{{change}}}}});}});')
+        markup = '<svg viewBox="0 0 1744 650" style="width:100%;height:100%">'+''.join(nodes)+'</svg>'
+        css, cues = '', '\n'.join(cues)
+    if composition=='card':
+        content = '<div id="chart" class="cardFrame"><div class="cardInner">'+markup+'</div></div>'
+    else:
+        # Complex layouts may still use local markup; their chosen composition's
+        # required components remain verified by compose_shot.
+        classes = ' '.join(COMPOSITIONS[composition]['required'])
+        content = '<div id="chart"><div class="'+classes+'">'+markup+'</div></div>'
+    return {'css':'#shot-content #head{position:absolute;left:88px;top:72px}'
+            ' #shot-content #chart{position:absolute;left:88px;top:270px;width:1744px;height:650px} '+css,
+            'markup':'<div id="head"></div>'+content,
+            'cue_code':cues or 'on(0,()=>{});'}
+
+
 def compose_shot(slots: dict, shot: dict, *, contract: dict | None = None,
                  contract_version: int = CONTRACT_VERSION) -> str:
     """复制固定模板，仅替换标记区；母版/引擎不交给模型重写。"""

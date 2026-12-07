@@ -563,6 +563,7 @@ class HtmlWorkerAdapter:
         from .execution_control import current_task, digest
         cache_path = out_dir/'shot-cache.json'
         contract = compilation_contract()
+        current_task()['candidate_html_shot'] = shot
         dependency = digest({'request':current_task()['identity'],
             'renderer':current_task().get('render_environment_key'), 'qa':current_task().get('quality_environment_key'),
             'compilation':digest(contract),

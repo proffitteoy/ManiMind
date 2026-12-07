@@ -92,9 +92,10 @@ def failure_feedback(error: Exception) -> dict[str, Any]:
 def worker_failure_category(feedback: dict, tool_name: str) -> str:
     """Separate known execution failures from candidate defects before any summary is shortened."""
     if feedback.get('category'):return feedback['category']
-    if feedback.get('message','').startswith(('candidate_source_changed_or_missing','source_edit_requires_its_own_tool_batch')):
+    if feedback.get('message','').startswith(('candidate_source_changed_or_missing','candidate_base_revision_changed',
+                                            'source_edit_requires_its_own_tool_batch')):
         return 'source_conflict'
-    if tool_name=='read_evidence' or (tool_name=='read_frame' and feedback.get('message','').startswith(
+    if tool_name in {'read_evidence','inspect_detail'} or (tool_name=='read_frame' and feedback.get('message','').startswith(
             ('frame_not_registered','frame_index_not_registered','frame_reference_conflict'))):
         return 'evidence_access'
     diagnostics=feedback.get('quality_diagnostics',[])

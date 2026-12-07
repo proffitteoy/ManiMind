@@ -205,6 +205,53 @@ HTML frame sampling excludes the timeline endpoint even when floating-point
 rounding puts the nominal frame count just above an integer; a genuine partial
 last frame is retained. Explicit preflight fractions must still stay below `1`.
 
+### Candidate evaluation and task context
+
+Newly frozen shot work uses candidate protocol 1. Existing frozen work without
+this field retains the low-level tools described above. To explicitly select
+the old tools for a new work cycle, set `"candidate_protocol":"legacy"` in the
+project's `execution-policy.json`; an active frozen work list is not changed.
+
+The new model-facing tools are `evaluate_candidate(base_revision, input_ref,
+spec_or_patch)`, `inspect_detail(evidence_id, selector)` and
+`finish_candidate(candidate_revision, observation_refs)`. Evaluation saves an
+immutable draft, compiles it, runs source checks, preflight, rendering and QA,
+and delivers the current candidate's image evidence in one action. A static
+failure retains the previous active candidate; the returned `draft:<hash>` can
+be the explicit input to a subsequent patch. A wrong base revision is rejected
+before changing files or rendering. A complete source remains available for
+Manim/SVG and complex legacy HTML slots, with the same source and media checks.
+
+For example, HTML content can use
+`{"html":{"markup":"<svg viewBox='0 0 100 100'><circle cx='50' cy='50' r='10'/></svg>","css":"","cue_code":""}}`.
+The host supplies `head`, `chart`, the selected card/container, timeline and
+export bridge. Only local content, styles and cues are supplied by the model.
+Alternatively, `math.objects` accepts literal Unicode formula/label text,
+points, edges and string-cell tables. `math.actions` accepts timed display,
+move, highlight and edge-path reveal. Unknown object/action fields fail
+explicitly. TeX and more complex animation use the local-code/source extension;
+the compiler does not silently convert or remove unsupported mathematics.
+
+`inspect_detail` reads current or draft source, decoded HTML fields, registered
+text evidence or a current `frame:N`. Source/field selectors accept
+`:offset:length` and return `next_selector`, so a long candidate remains fully
+readable. Finishing checks the candidate revision, media/report hashes and
+references to images actually included in that model request. These receipts
+record technical inspection; they never approve visual content or delivery.
+
+After an evaluation's tool receipt has been durably settled, the worker may
+start a fresh provider conversation from its current `ShotState`. The full
+preceding provider transcript, including reasoning and tool results, is saved
+under the worker's `provider-cycles/` directory. Pending tool chains are never
+compacted. The new cycle retains the shot task, mathematical conditions,
+current candidate, unresolved diagnostics, accumulated usage and current images;
+it does not resend obsolete candidates, screenshots or fixed template sources.
+
+An offline fixed-candidate test with identical source, render and frame checks
+uses five model requests with the old tools and two with candidate protocol 1.
+This is a deterministic call-count comparison, not a measured live-model
+throughput, quality or billing improvement.
+
 Set these explicitly: the current code's compatibility defaults target a
 third-party endpoint and particular model IDs. A copied `.env` with blank keys
 or placeholder models is not a working model configuration. No provider is
