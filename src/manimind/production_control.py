@@ -301,21 +301,28 @@ def sync_script_segments(plan, rows) -> None:
     plan.review_checkpoints = build_review_checkpoints(plan.project_id,plan.tasks)
 
 
-def _media_valid(plan,task_id: str) -> bool:
+def _media_valid(plan,task_id: str, *, evidence=None, control=None, issues=None) -> bool:
     from .production_quality import require_media_quality
-    entries=[e for e in _read(plan,'review.evidence').get('render_evidence',[]) if e.get('task_id')==task_id]
-    if len(entries)!=1:return False
+    entries=[e for e in (evidence if evidence is not None else _read(plan,'review.evidence').get('render_evidence',[])) if e.get('task_id')==task_id]
+    if len(entries)!=1:
+        if issues is not None:
+            issues[task_id.removeprefix('render.').rsplit('.',1)[0]] = '镜头回执缺失或重复'
+        return False
     try:
         require_media_quality(entries)
         from .production_assets import read_version
-        reference=load_control(plan).get('media_versions',{}).get(entries[0]['segment_id'])
+        reference=(control if control is not None else load_control(plan)).get('media_versions',{}).get(entries[0]['segment_id'])
         if reference:
             files=read_version(reference)['files']
             for name,value in files.items():
                 if Path(name).name in {'card-wall-index.html','swiss-index.html'}:continue
                 if not Path(name).is_file() or hashlib.sha256(Path(name).read_bytes()).hexdigest()!=value['sha256']:
+                    if issues is not None:
+                        issues[entries[0]['segment_id']] = '产物文件缺失或已修改：'+Path(name).name
                     return False
-    except (ValueError,OSError,KeyError,RuntimeError):
+    except (ValueError,OSError,KeyError,RuntimeError) as exc:
+        if issues is not None:
+            issues[entries[0]['segment_id']] = str(exc)
         return False
     return True
 
@@ -628,7 +635,7 @@ def manuscript_status(plan, *, require_current=False):
     return result
 
 
-def status(plan) -> dict:
+def status(plan, *, view=None) -> dict:
     from .production_graph import snapshot
     state = load_control(plan)
     saved = snapshot(plan)
@@ -693,7 +700,7 @@ def status(plan) -> dict:
         actions.append('import_script')
     # Build estimates on a detached plan: a read must not rebuild the caller's DAG.
     from copy import deepcopy
-    view = deepcopy(plan)
+    view = deepcopy(plan) if view is None else view
     sync_routes(view)
     from .production_graph import restore_tasks
     if saved and saved.values:
@@ -1098,6 +1105,17 @@ def validate_decision(plan,state,answer):
             require_preproduction(_read(plan,'narration.script'),plan)
         if checkpoint=='storyboard' and not state.get('samples_verified') and not answer.get('_automatic'):
             raise ValueError('representative_samples_required')
+        if checkpoint in {'storyboard', 'batch'} and state.get('targets'):
+            board = _read(plan, 'storyboard.master')
+            if board.get('shots'):
+                from .production_assets import shot_view
+                durations = {row['segment_id']: row['duration_seconds'] for row in shot_view(plan, board['shots'])}
+                for entry in _read(plan, 'review.evidence').get('render_evidence', []):
+                    sid = entry.get('segment_id')
+                    actual = entry.get('metadata', {}).get('visual_quality', {}).get('duration_seconds')
+                    if sid in state['targets'] and sid in durations and actual is not None:
+                        if type(actual) not in (int, float) or not math.isfinite(actual) or actual <= 0 or abs(actual-durations[sid]) > 1:
+                            raise ValueError(f'shot_duration_mismatch:{sid}:{actual}:{durations[sid]}:请在画面阶段修正时长后继续')
         if checkpoint=='final':
             from .review_workflow import require_current_review_draft
             require_current_review_draft(plan,state.get('session_id','manual-session'))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,107 @@ class ConsoleController:
         self.event_identity = None
         self._ready_signature = None
         self._ready_shots = []
+        self._media_issues = {}
+        self._snapshot_signature = None
+        self._watch_paths = set()
+        self._cached_snapshot = None
+        self._view_plan = None
+        self._view_cache = {}
+        self._published_signature = None
+        self._snapshot_generation = 0
+
+    @property
+    def observation_cache_path(self):
+        from .bootstrap import repo_root
+        from .execution_control import digest
+        return repo_root()/'runtime/cache/console-observations'/(digest([str(self.root.resolve()), self.session_id])+'.json')
+
+    def restore_observation(self):
+        """A disposable display cache; no cached state authorizes a command."""
+        try:
+            data = json.loads(self.observation_cache_path.read_text(encoding='utf-8'))
+            if data.get('version') != 1 or not isinstance(data.get('current'), dict):
+                return
+            self._watch_paths = {Path(name) for name in data['watch_paths']}
+            signature = self.observation_signature()
+            if signature[0] != tuple(tuple(row) for row in data['files']) or signature[1] or signature[3]:
+                return
+            self._cached_snapshot = {**data['current'], 'display_run_id':None, 'writer_active':False}
+            self._snapshot_signature = signature
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+
+    def save_observation(self, current):
+        if self._snapshot_signature is None or current['writer_active'] or current['status'] == 'running':
+            return
+        from .artifact_store import write_json
+        try:
+            write_json(self.observation_cache_path, {'version':1, 'current':current,
+                'watch_paths':sorted(str(path) for path in self._watch_paths),
+                'files':self._snapshot_signature[0]})
+        except OSError:
+            pass  # Read-only installations can still use the in-memory cache.
+
+    def observation_signature(self):
+        """Cheap invalidation for display only; commands and opening still validate."""
+        paths = {self.manifest, *self.root.glob('*.json'),
+                 *(p for p in self.root.glob('*.sqlite3*') if not p.name.endswith('-shm')),
+                 self.root/'local-compute.jsonl', *self.root.glob('artifacts/*.json'), *self._watch_paths}
+        stamps = []
+        for path in sorted(paths):
+            try:
+                stat = path.stat()
+                stamps.append((str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+            except OSError:
+                stamps.append((str(path), None))
+        return (tuple(stamps), self.running, self.run_id, writer_active(self.plan))
+
+    def watch_inputs(self, current, *, retain=False):
+        """Include referenced media, receipts and rules in the display cache key."""
+        from .production_assets import read_version
+        from .production_quality import policy_files
+        paths = set(self._watch_paths) if retain else set()
+        paths.update(Path(p) for p in self.plan.source_bundle.source_paths())
+        paths.update(policy_files())
+        paths.update(Path(__file__).parent.rglob('*.py'))
+        paths.update((Path(__file__).parent/'contracts').glob('*.json'))
+        paths.update(Path(__file__).with_name(name) for name in (
+            'console_controller.py', 'console.py', 'progress_model.py', 'production_control.py', 'production_graph.py'))
+        paths.add(Path(__file__).resolve().parents[2]/'.env')
+        def collect(value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if key == 'links':
+                        continue  # HTTP routes are not filesystem dependencies.
+                    collect(key)
+                    collect(item)
+            elif isinstance(value, list):
+                for item in value:
+                    collect(item)
+            elif isinstance(value, str) and len(value) < 1024 and re.match(r'^(?:[A-Za-z]:[\\/]|/)', value):
+                paths.add(Path(value))
+        collect(current)
+        collect(_read(self.plan, 'narration.script'))
+        from .production_control import manuscript_status
+        collect(manuscript_status(self.plan))
+        for ref in [*current.get('current_versions', {}).values(), *current.get('current_shots', {}).values()]:
+            try:
+                collect(read_version(ref))
+            except (OSError, ValueError, KeyError):
+                pass
+        collect(_read(self.plan, 'review.evidence'))
+        for name in ('timing_manifest.json', 'audio-timeline.json'):
+            path = self.root/name
+            if path.is_file():
+                collect(json.loads(path.read_text(encoding='utf-8')))
+        archive = (current.get('delivery') or {}).get('archive', {})
+        if archive.get('manifest') and archive.get('path'):
+            try:
+                inventory = json.loads(Path(archive['manifest']).read_text(encoding='utf-8'))
+                paths.update(Path(archive['path'])/row['path'] for row in inventory.get('files', []))
+            except (OSError, ValueError, KeyError):
+                pass
+        self._watch_paths = paths
 
     @property
     def root(self):
@@ -67,9 +169,24 @@ class ConsoleController:
                 except (ValueError, UnicodeError):
                     continue
 
-    def snapshot(self):
+    def snapshot(self, *, cached=False):
         self.read_events()
-        current = status(self.plan)
+        if cached and self._cached_snapshot is None:
+            self.restore_observation()
+        signature = self.observation_signature() if cached else None
+        if cached and self._cached_snapshot is not None and signature == self._snapshot_signature:
+            self.model.reconcile(self._cached_snapshot, owner_active=self._cached_snapshot['writer_active'])
+            return self._cached_snapshot
+        if cached:
+            self._ready_signature = None
+            control = load_control(self.plan)
+            self.watch_inputs({**control, 'current_versions':control.get('versions', {}),
+                               'current_shots':control.get('media_versions', {})}, retain=True)
+            validation_signature = self.observation_signature()
+        view = deepcopy(self.plan)
+        current = status(self.plan, view=view)
+        self._snapshot_generation += 1
+        self._view_plan = view
         ledger = self.root/'request-ledger.sqlite3'
         if ledger.is_file():
             with closing(sqlite3.connect(ledger.resolve().as_uri()+'?mode=ro', uri=True)) as db:
@@ -106,12 +223,25 @@ class ConsoleController:
             except (OSError, ValueError, KeyError):
                 stamps.append(('invalid',))
         signature = (current['target_version'], tuple(current.get('rendered_tasks', [])), tuple(stamps))
+        issues = {}
         if signature != self._ready_signature:
+            evidence = _read(self.plan, 'review.evidence').get('render_evidence', [])
             self._ready_shots = [shot for shot in current.get('shots', []) if any(
-                task.startswith('render.'+shot['shot_id']+'.') and _media_valid(self.plan, task)
+                task.startswith('render.'+shot['shot_id']+'.') and _media_valid(view, task, evidence=evidence, control=current, issues=issues)
                 for task in current.get('rendered_tasks', []))]
             self._ready_signature = signature
+            self._media_issues = issues
+        current['media_issues'] = self._media_issues
         current['ready_shots'] = self._ready_shots
+        if cached and current.get('status') != 'complete' and (Path(self.plan.runtime_layout.output_dir)/'subtitles/caption-track.json').is_file():
+            from .caption_track import current_caption_track
+            try:
+                receipt = current_caption_track(view, required=True)
+                current['captions_ready'] = bool(receipt)
+                current['caption_issue'] = '' if receipt else '字幕轨尚无有效回执'
+            except (OSError, ValueError, RuntimeError, KeyError) as exc:
+                current['captions_ready'] = False
+                current['caption_issue'] = str(exc)
         current['writer_active'] = self.running or writer_active(self.plan)
         if self.running:
             current['display_run_id'] = self.run_id
@@ -120,12 +250,74 @@ class ConsoleController:
         else:
             current['display_run_id'] = self.run_id if self.run_id == self.model.run_id else None
         self.model.reconcile(current, owner_active=current['writer_active'])
+        if cached and current.get('status') == 'complete' and current.get('delivery'):
+            try:
+                current['delivery_paths'] = self.artifact_paths('delivery')
+                current['delivery_issue'] = '' if current['delivery_paths'] else '归档文件或版本回执不匹配，请查看产物详情。'
+            except (OSError, ValueError, KeyError) as exc:
+                current['delivery_paths'] = []
+                current['delivery_issue'] = str(exc)
+        if cached:
+            self.watch_inputs(current)
+            observed = self.observation_signature()
+            # Do not make a mid-validation edit look like a verified cache hit.
+            self._snapshot_signature = observed if observed == validation_signature else None
+            self._cached_snapshot = current
+            self._view_cache.clear()
+            self.save_observation(current)
         if self.model.run_id != self._observed_run_id:
             self._observed_run_id = self.model.run_id
             if self.model.run_id != self.run_id:
                 self.returncode = None
                 self.last_stopped = False
         return current
+
+    def observe(self, part=None, object_id=None, tab='results-tab', history_all=False, rework=None):
+        """Background reader returns a stable model and only the requested page."""
+        current = self.snapshot(cached=True)
+        part = part or self.model.active_stage
+        signature = (self._snapshot_generation, self.event_identity, self.event_offset)
+        changed = signature != self._published_signature
+        key = (part, object_id, tab, history_all, rework)
+        cache_key = (signature, key)
+        if cache_key not in self._view_cache:
+            text = {}
+            if tab == 'results-tab':
+                if part == 'delivery' and 'delivery_paths' in current:
+                    text['work'] = ('已交付，归档文件已核验\n'+'\n'.join(current['delivery_paths']) if current['delivery_paths'] else
+                                    '已保存交付记录，本地复核需要处理：\n'+current['delivery_issue'])
+                else:
+                    text['work'] = self.stage_text(part)
+            elif tab == 'history-tab':
+                text['history'] = self.model.details(part, None if history_all else object_id)
+            elif tab == 'artifacts-tab':
+                text['artifacts'] = ('\n'.join(current['delivery_paths']) or current['delivery_issue']) if part == 'delivery' and 'delivery_paths' in current else self.artifact_text(part, object_id)
+            elif tab == 'flow-tab':
+                text['flow'] = self.flow_text()
+            if rework:
+                from .production_control import rework_preview
+                checkpoint, segment, shot = rework
+                if checkpoint is None:
+                    text['impact'] = '字幕依赖书面稿和实测时间；请进入讲稿或配音页修改相应输入。'
+                else:
+                    try:
+                        preview = rework_preview(self.plan, checkpoint, segment, shot)
+                        target = preview['physical_shot'] or ', '.join(preview['segment_targets'])
+                        text['impact'] = f"返工目标：{target}；影响：{' → '.join(preview['affected'])}。"
+                    except (OSError, ValueError, KeyError) as exc:
+                        text['impact'] = '返工目标需修正：'+str(exc)
+            self._view_cache[cache_key] = text
+        text = dict(self._view_cache[cache_key])
+        if tab == 'requests-tab':
+            pending = [*current.get('pending_requests', []), *current.get('unsettled_requests', [])]
+            text['requests'] = self.plain_summary()+'\n\n'+self.model.requests_text(part)+'\n\n待核对记录：\n'+json.dumps(pending, ensure_ascii=False, indent=2)
+        result = {'current':current, 'model':deepcopy(self.model) if changed else None,
+                  'key':key, 'text':text, 'script':self.script_blocks() if changed else None,
+                  'view_plan':self._view_plan}
+        self._published_signature = signature
+        # Event history may grow indefinitely; retain only the current observation.
+        self._view_cache = {cache_key:self._view_cache[cache_key]}
+        return result
 
     def submit(self, action, shown, **payload):
         """Every UI mutation carries the checkpoint and version the user saw."""
@@ -284,8 +476,9 @@ class ConsoleController:
                 content = '尚无独立镜头规划；历史段落制作任务在对象与历史中查看。\n\n'
                 if snap.get('uncommitted_shots'):
                     content += f"候选或历史镜头 {len(snap['uncommitted_shots'])} 个：尚未形成当前版本绑定，不计入就绪总量。\n"
-            content += '\n'.join(f"{r['shot_id']} · {r.get('title', '')} · {r.get('renderer', '')}\n"
-                                  f"  原文 {r.get('text_spans', [])}；录音 {r.get('start_sample', '?')}–{r.get('end_sample', '?')} 采样"
+            ready = {row['shot_id'] for row in snap.get('ready_shots', [])}
+            content += '\n'.join(f"{r['shot_id']} · {r.get('title', '')} · {r.get('renderer', '')} · "+
+                                  ('已就绪' if r['shot_id'] in ready else snap.get('media_issues', {}).get(r['shot_id'], '待制作'))
                                   for r in shots) or '尚无实测镜头规划。'
         elif part == 'captions':
             path = Path(self.plan.runtime_layout.output_dir)/'subtitles/caption-track.json'
@@ -367,15 +560,33 @@ class ConsoleController:
         from .production_assets import read_version
         import hashlib
         snap = self.model.snapshot
+        plan = self._view_plan or self.plan
+        if self._view_plan is None and self._cached_snapshot is not None and part in {'captions', 'batch', 'final'}:
+            from .production_control import sync_routes
+            from .production_graph import restore_tasks
+            plan = deepcopy(self.plan)
+            sync_routes(plan)
+            restore_tasks(plan, snap)
+            self._view_plan = plan
         if part == 'audio':
-            return [snap['audio_master']] if snap.get('audio_status', {}).get('status') == 'valid' and snap.get('audio_master') else []
+            if snap.get('audio_status', {}).get('status') != 'valid' or not snap.get('audio_master'):
+                return []
+            from .production_quality import require_audio_timing
+            timing = require_audio_timing(plan, _read(plan, 'narration.script'))
+            return [snap['audio_master']] if timing.get('complete_audio_path') == snap['audio_master'] else []
         if part == 'captions':
             from .caption_track import current_caption_track
-            receipt = current_caption_track(self.plan)
+            receipt = current_caption_track(plan)
             return [receipt['track_path']] if receipt else []
         if part in {'storyboard', 'batch'} and object_id:
             ref = snap.get('current_shots', {}).get(object_id)
             refs = [ref] if ref and any(s['shot_id'] == object_id for s in snap.get('ready_shots', [])) else []
+        elif part == 'delivery' and snap.get('status') == 'complete' and (snap.get('delivery') or {}).get('archive'):
+            # A committed archive is checked against its immutable receipt and
+            # inventory, not the source code of today's renderer. New production
+            # still goes through checkpoint/input validation before committing.
+            ref = snap.get('current_versions', {}).get('delivery')
+            refs = [ref] if ref else []
         elif part in {'batch', 'final', 'delivery'}:
             preview = snap.get('preview', {})
             kind = preview.get('producer_action') or ('batch' if 'segments' in preview else
@@ -387,14 +598,14 @@ class ConsoleController:
             targets = preview.get('segments') if checkpoint == 'batch' else None
             binding = preview.get('input_binding')
             if binding:
-                if checkpoint_binding(self.plan, checkpoint, targets, control=snap) != binding:
+                if checkpoint_binding(plan, checkpoint, targets, control=snap) != binding:
                     return []
             elif part == 'final' and preview.get('input_bindings'):
                 from .artifact_store import review_input_bindings
-                if review_input_bindings(self.plan, snap.get('session_id', self.session_id)) != preview['input_bindings']:
+                if review_input_bindings(plan, snap.get('session_id', self.session_id)) != preview['input_bindings']:
                     return []
             elif not (snap.get('binding') and snap.get('checkpoint') in {checkpoint, 'storyboard' if checkpoint == 'batch' else checkpoint}
-                      and checkpoint_binding(self.plan, snap['checkpoint'], snap.get('targets') or None, control=snap) == snap['binding']):
+                      and checkpoint_binding(plan, snap['checkpoint'], snap.get('targets') or None, control=snap) == snap['binding']):
                 return []
             ref = snap.get('current_versions', {}).get('delivery' if part == 'delivery' else 'preview')
             refs = [ref] if ref else []

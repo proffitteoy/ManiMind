@@ -644,3 +644,18 @@ def test_pending_script_reads_legacy_candidates_by_nanosecond_mtime(plan):
         stamp = 1_700_000_000_000_000_000 + index * 1000
         os.utime(path, ns=(stamp, stamp))
     assert pending_script(plan, {'session_id': 'legacy-order'})[0]['full_narration'] == '这是第二份新稿。'
+
+
+def test_locked_shot_duration_is_checked_before_approving_the_batch(monkeypatch):
+    from manimind import production_control as control
+    state = {'status':'waiting_for_human','checkpoint':'batch','binding':'bound','targets':['s05']}
+    evidence = {'render_evidence':[{'segment_id':'s05', 'metadata':{
+        'visual_quality':{'duration_seconds':28.265367}}}]}
+    monkeypatch.setattr(control, 'checkpoint_binding', lambda *a, **k:'bound')
+    monkeypatch.setattr(control, '_read', lambda plan, key:{'shots':[{}]} if key=='storyboard.master' else evidence)
+    monkeypatch.setattr('manimind.production_assets.shot_view', lambda *a:[{'segment_id':'s05','duration_seconds':27.233333333333334}])
+    with pytest.raises(ValueError, match='shot_duration_mismatch:s05') as failure:
+        control.validate_decision(object(), state, {'decision':'approve','checkpoint':'batch'})
+    from manimind.failure import failure_summary
+    assert failure_summary(failure.value)['category'] == 'audio_video_duration_mismatch'
+    assert state['status'] == 'waiting_for_human'

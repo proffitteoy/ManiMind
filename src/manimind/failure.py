@@ -175,6 +175,8 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
         return FailureCategory.MANIM_SYNTAX_ERROR
     if "ffmpeg_merge_failed" in lowered or "ffmpeg_audio_mux_failed" in lowered:
         return FailureCategory.FFMPEG_MERGE_FAILED
+    if any(code in lowered for code in ('shot_duration_mismatch', 'segment_timing_mismatch', 'manim_duration_mismatch')):
+        return FailureCategory.AUDIO_VIDEO_DURATION_MISMATCH
     if "tts" in lowered and any(code in lowered for code in ('failed','complete_narration_unsupported')):
         return FailureCategory.TTS_SYNTHESIS_FAILED
     if "timeout" in lowered:
@@ -214,6 +216,7 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         FailureCategory.RATE_LIMITED:'模型服务限流，当前结果和请求次数已保留。',
         FailureCategory.TIMEOUT:'请求超时，结果尚未确认，已停止自动重发。',
         FailureCategory.INPUT_MISSING:'输入文件不存在，请检查路径后重新提交操作。',
+        FailureCategory.AUDIO_VIDEO_DURATION_MISMATCH:'当前镜头时长与锁定录音不匹配，录音和其他镜头保留。',
         FailureCategory.TTS_SYNTHESIS_FAILED:'本地配音遇到运行故障，已保留合格块与返修位置。',
     }
     stopped=isinstance(reason,KeyboardInterrupt) or 'stop_requested' in text or 'execution_stop' in text
@@ -291,6 +294,8 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         '运行 scripts/setup-local-speech.ps1 准备语音环境，检查权重和参考音频后继续。' if 'local_speech_setup_required' in text else
         '等待相关代码修改完成后重新预检；保留现有账本、响应和已批准产物。' if 'work_inputs_changed' in text else
         '制作 Agent 按下表定位并修正当前镜头；其他合格镜头和录音保留。' if checks else
+        '制作 Agent 仅修正所列镜头的播放和等待时长，通过画面检查后再继续合成。'
+        if category==FailureCategory.AUDIO_VIDEO_DURATION_MISMATCH else
         '由执行 Agent 根据已保存的异常链和工具证据修复当前步骤，无需人类手工修改镜头源码。')
     worker_repair=any(code in text for code in ('agent_content_repair_limit','agent_source_conflict_limit',
         'agent_evidence_access_limit','agent_submission_required','invalid_tool_arguments','invalid_tool_identity','empty_model_output'))

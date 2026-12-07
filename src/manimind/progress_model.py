@@ -223,13 +223,19 @@ class ProgressModel:
             version_key = {'script':'script', 'audio':'audio', 'storyboard':'storyboard',
                            'final':'preview', 'delivery':'delivery', 'narrative':'narrative'}.get(key)
             recorded = bool(snap.get('current_versions', {}).get(version_key) or key == 'facts' and snap.get('facts_binding'))
-            state = ('等待审阅' if key == self.active_stage and snap.get('status') == 'waiting_for_human' else
+            complete = snap.get('status') == 'complete' and bool(snap.get('delivery_paths'))
+            state = ('需要复核' if key == 'delivery' and snap.get('delivery_issue') else
+                     '已完成' if key == 'delivery' and complete else
+                     '需要复核' if key == 'captions' and snap.get('caption_issue') else
+                     '已完成' if key == 'captions' and snap.get('captions_ready') else
+                     '等待审阅' if key == self.active_stage and snap.get('status') == 'waiting_for_human' else
                      '需要处理' if key == 'audio' and snap.get('audio_status', {}).get('status') == 'unavailable' else
                      '需要处理' if key == self.active_stage and snap.get('status') == 'blocked' else
                      '活动中' if active else '已批准' if key in approvals else
-                     '本次执行结束' if phase.get('state') == 'completed' else
-                     STATE_LABELS.get(phase.get('state'), '有版本记录' if recorded else
-                         '有执行历史' if any(row['part'] == key for row in self.phases.values()) else '尚未执行'))
+                     '需要复核' if key == 'batch' and snap.get('media_issues') else
+                     '已完成' if complete or key == 'facts' and snap.get('facts_binding') else
+                     '已生成' if recorded else
+                     '待继续' if key == self.active_stage or phase.get('state') else '待执行')
             result.append({'key': key, 'label': STAGES[key], 'status': state,
                            'inputs': snap.get('stage_dependencies', {}).get(key, []),
                            'elapsed_seconds': seconds_since(phase.get('started_at'),

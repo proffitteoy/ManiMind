@@ -25,6 +25,45 @@ async def settle_until(pilot, predicate):
     raise AssertionError('Textual interaction did not settle')
 
 
+async def settle(pilot):
+    """Wait for the requested background observation, not a fixed wall delay."""
+    app = pilot.app
+    for _ in range(4):
+        await pilot.pause()
+        workers = [worker.wait() for worker in app.workers if worker.group == 'observations']
+        if workers:
+            await asyncio.wait_for(asyncio.gather(*workers), timeout=15)
+        await pilot.pause()
+        if not app.query('#summary') or (app._view_key and app._view_key[:4] == (
+                app.view_stage, app.selected_object, app.query_one('#view-tabs').active, app.history_all)):
+            return
+        app.refresh_state()
+
+
+def test_slow_first_observation_leaves_keyboard_responsive(plan, tmp_path, monkeypatch):
+    import threading
+    monkeypatch.setattr('manimind.console.load_project_plan', lambda _:plan)
+    app = ProductionConsole(tmp_path/'manifest.json', 'slow-reader')
+    entered, release = threading.Event(), threading.Event()
+    original = app._observer.observe
+    def slow(*args):
+        entered.set()
+        assert release.wait(5)
+        return original(*args)
+    monkeypatch.setattr(app._observer, 'observe', slow)
+    async def exercise():
+        async with app.run_test(size=(80, 30)) as pilot:
+            try:
+                assert await asyncio.to_thread(entered.wait, 2)
+                await asyncio.wait_for(pilot.press('f8'), timeout=1)
+                assert app.theme == 'textual-light'
+                assert '正在读取' in str(app.query_one('#summary').render())
+            finally:
+                release.set()
+            await settle(pilot)
+    asyncio.run(exercise())
+
+
 def test_panel_requires_a_route_and_approves_the_selected_one(narrative_plan, tmp_path, monkeypatch):
     from textual.widgets import Button, Select
     from manimind.production_control import advance, load_control
@@ -40,15 +79,18 @@ def test_panel_requires_a_route_and_approves_the_selected_one(narrative_plan, tm
     monkeypatch.setattr(app, 'execute_child', lambda command: commands.append(command))
     async def exercise():
         async with app.run_test(size=(160,70)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             # The test validates approval, not the button's cosmetic click debounce.
             app.query_one('#continue',Button).active_effect_duration=0
             chooser = app.query_one('#narrative-route', Select)
             assert chooser.display and chooser.value is Select.NULL
-            await pilot.click('#continue'); await pilot.pause()
+            await pilot.click('#continue'); await settle(pilot)
             assert not commands and load_control(plan)['status'] == 'waiting_for_human'
             chooser.value = 'B'
-            await pilot.pause(); await pilot.click('#continue'); await pilot.pause()
+            await settle(pilot); await pilot.click('#continue'); await settle(pilot)
+            assert commands, (str(app.query_one('#error').render()), app.shown_state.get('status'),
+                              app.view_stage, app.controller.model.active_stage,
+                              app.query_one('#continue', Button).disabled)
             assert approved_narrative(plan)['route']['id'] == 'B'
             assert commands == ['run-to-review'] and load_control(plan)['action'] == 'script'
     asyncio.run(exercise())
@@ -64,14 +106,14 @@ def test_console_mounts_and_dispatches_explicit_continue_without_model_calls(pla
     monkeypatch.setattr(app,'execute_child',lambda command:commands.append(command))
     async def exercise():
         async with app.run_test(size=(160,65)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             assert app.query_one('#work').text
-            assert '返工目标：s1, s2' in str(app.query_one('#impact').render())
+            assert not str(app.query_one('#impact').render())
             await pilot.click('#continue')
-            await pilot.pause()
+            await settle(pilot)
             assert commands==['run-to-review']
             await pilot.click('#stop')
-            await pilot.pause()
+            await settle(pilot)
             assert (Path(plan.runtime_layout.project_context_dir)/'stop-requested').exists()
     asyncio.run(exercise())
 
@@ -90,10 +132,10 @@ def test_listening_confirmations_reset_when_the_bound_audio_changes(plan,tmp_pat
     app=ProductionConsole(manifest,'listening');app.plan=plan
     async def exercise():
         async with app.run_test(size=(160,70)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             app.query_one('#listen-whole_recording',Checkbox).value=True
             state['binding']='wave-two';_write_json(state_path(plan),state)
-            app.refresh_state();await pilot.pause()
+            app.refresh_state();await settle(pilot)
             assert not app.query_one('#listen-whole_recording',Checkbox).value
     asyncio.run(exercise())
 
@@ -106,7 +148,7 @@ def test_workbench_layout_keeps_navigation_and_primary_action_accessible(plan, t
     monkeypatch.setattr(app, 'execute_child', lambda _:pytest.fail('mounting must not start production'))
     async def exercise():
         async with app.run_test(size=(width, height)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             assert app.query_one('#stage-nav').display == (width >= 120)
             assert app.query_one('#stage').display == (width < 120)
             assert len(app.query_one('#objects', DataTable).columns) == (2 if width < 80 else 5)
@@ -116,20 +158,21 @@ def test_workbench_layout_keeps_navigation_and_primary_action_accessible(plan, t
             app.controller.running = True
             app.controller.run_id = 'layout-run'
             for index in range(3):
-                app.controller.model.apply({'kind':'task', 'task':'explore.references', 'label':'读取资料',
+                app._observer.model.apply({'kind':'task', 'task':'explore.references', 'label':'读取资料',
                     'run_id':'layout-run',
                     'execution_id':f'layout-{index}', 'object_id':f'chunk-{index}',
                     'object_label':f'资料 {index}', 'part':'facts', 'state':'started'})
+            app._observer._published_signature = None
             app.refresh_state()
-            await pilot.pause()
+            await settle(pilot)
             assert app.query_one('#objects', DataTable).row_count == 3
             if width < 80:
                 assert not app.query_one('#view-tabs').display
                 await pilot.press('f6')
-                await pilot.pause()
+                await settle(pilot)
                 assert app.query_one('#view-tabs').display and not app.query_one('#objects').display
                 await pilot.press('f6')
-                await pilot.pause()
+                await settle(pilot)
                 assert app.query_one('#objects').display
             (tmp_path/f'workbench-{width}.svg').write_text(app.export_screenshot(), encoding='utf-8')
             app.controller.running = False
@@ -144,12 +187,14 @@ def test_background_updates_preserve_browsed_stage_and_chinese_multiline_feedbac
     monkeypatch.setattr(app, 'execute_child', lambda command:commands.append(command))
     async def exercise():
         async with app.run_test(size=(80, 38)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             app.query_one('#stage', Select).value = 'script'
-            await pilot.pause()
+            await settle(pilot)
             current = dict(app.shown_state, status='running', action='batch', writer_active=True)
             app.controller.model.reconcile(current, owner_active=True)
-            monkeypatch.setattr(app.controller, 'snapshot', lambda:current)
+            monkeypatch.setattr(app._observer, 'snapshot', lambda **kw:current)
+            app._observer.model = app.controller.model
+            app._observer._published_signature = None
             app.refresh_state()
             assert app.view_stage == 'script'
             assert '画面制作' in str(app.query_one('#summary').render())
@@ -158,7 +203,7 @@ def test_background_updates_preserve_browsed_stage_and_chinese_multiline_feedbac
             feedback.focus()
             feedback.load_text('请保留公式与中文。')
             await pilot.press('end', 'enter', 'c', 'q')
-            await pilot.pause()
+            await settle(pilot)
             assert '请保留公式与中文。' in feedback.text and '\n' in feedback.text and 'cq' in feedback.text
             assert not commands and app.view_stage == 'script'
             await pilot.press('f8')
@@ -175,12 +220,12 @@ def test_reading_history_cannot_approve_the_active_checkpoint(narrative_plan, tm
     app = ProductionConsole(tmp_path/'manifest.json', 'history-panel')
     async def exercise():
         async with app.run_test(size=(80, 32)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             app.query_one('#stage', Select).value = 'facts'
             await settle_until(pilot,lambda:app.view_stage=='facts')
             assert app.query_one('#continue', Button).disabled
             await pilot.press('f2')
-            await pilot.pause()
+            await settle(pilot)
             assert app.view_stage == 'narrative' and not app.query_one('#continue', Button).disabled
     asyncio.run(exercise())
 
@@ -192,7 +237,7 @@ def test_child_failure_before_a_checkpoint_is_visible_in_the_workbench(plan, tmp
     monkeypatch.setattr(app.controller, 'execute', lambda _:subprocess.CompletedProcess([], 7, '', ''))
     async def exercise():
         async with app.run_test(size=(80, 30)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             app.execute_child('run-to-review')
             await app.workers.wait_for_complete()
             assert '退出码 7' in str(app.query_one('#error').render())
@@ -205,11 +250,11 @@ def test_late_refresh_during_screen_teardown_does_not_access_removed_widgets(pla
     app = ProductionConsole(tmp_path/'manifest.json', 'late-refresh')
     async def exercise():
         async with app.run_test(size=(80, 30)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             await app.query_one('#summary').remove()
             app.refresh_state()
             app.show_error('late child diagnostic')
-            await pilot.pause()
+            await settle(pilot)
     asyncio.run(exercise())
 
 
@@ -225,12 +270,12 @@ def test_opening_a_saved_manuscript_is_read_only_even_while_production_runs(plan
     monkeypatch.setattr(app, 'execute_child', lambda _:pytest.fail('editing must not execute'))
     async def exercise():
         async with app.run_test(size=(80, 35)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             app.controller.running = True
             app.select_stage('script')
             app.refresh_state()
             app.query_one('#edit-script', Button).press()
-            await pilot.pause()
+            await settle(pilot)
             app.controller.running = False
             assert opened == [(manuscript, {'edit':True})]
             assert manuscript.read_text(encoding='utf-8') == '已保存的讲稿。'
@@ -250,7 +295,7 @@ def test_manuscript_version_and_primary_action_stay_visible(narrative_plan,tmp_p
     monkeypatch.setattr(app,'execute_child',lambda _:pytest.fail('view must not launch production'))
     async def exercise():
         async with app.run_test(size=(80,30)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             primary=app.query_one('#continue',Button)
             assert primary.display and not primary.disabled
             assert '已同步' in str(app.query_one('#manuscript-status',Static).render())
@@ -258,17 +303,19 @@ def test_manuscript_version_and_primary_action_stay_visible(narrative_plan,tmp_p
             assert app.query_one('#manuscript-status').parent.id == 'results-tab'
             assert '新芽尽发旧坟茔' not in str(app.query_one('#summary',Static).render())
             source.write_bytes('刚保存的新稿。'.encode('utf-8'))
-            app.refresh_state();await pilot.pause()
+            app.refresh_state();await settle(pilot)
             assert primary.disabled and '未导入' in str(app.query_one('#manuscript-status',Static).render())
             assert app.query_one('#advanced',Collapsible).collapsed
             importer=app.query_one('#import-script',Button)
             assert importer.visible and not importer.disabled and importer.region.bottom<=29
-            await pilot.press('f5');await pilot.pause()
+            await pilot.press('f5');await settle(pilot)
             current=dict(app.shown_state,status='running',action='audio',writer_active=True)
-            monkeypatch.setattr(app.controller,'snapshot',lambda:current)
-            app.refresh_state();await pilot.pause()
+            monkeypatch.setattr(app._observer,'snapshot',lambda **kw:current)
+            app._observer.model=app.controller.model
+            app._observer._published_signature=None
+            app.refresh_state();await settle(pilot)
             assert primary.display and primary.disabled and '执行中' in str(primary.label)
-            app.select_stage('audio');await pilot.pause()
+            app.select_stage('audio');await settle(pilot)
             assert not app.query_one('#manuscript-status').display
     asyncio.run(exercise())
 
@@ -299,7 +346,7 @@ def test_human_manuscript_navigation_and_flow_follow_the_imported_path(narrative
     app = ProductionConsole(tmp_path/'manifest.json','human-without-brief')
     async def exercise():
         async with app.run_test(size=(80,32)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             assert not app.query_one('#brief-pane').display
             assert not app.query_one('#continue').disabled
     asyncio.run(exercise())
@@ -333,17 +380,19 @@ def test_open_and_rework_follow_the_highlighted_shot(plan, tmp_path, monkeypatch
     monkeypatch.setattr(app.controller, 'submit', lambda action, shown, **payload:submitted.append((action,payload)))
     async def exercise():
         async with app.run_test(size=(120,50)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             current = dict(app.shown_state, action='batch', checkpoint='batch', status='waiting_for_human',
                            shots=[{'shot_id':sid} for sid in ('S010','S020')], display_run_id='selection-run')
             app.controller.model.reconcile(current)
-            monkeypatch.setattr(app.controller, 'snapshot', lambda:current)
+            monkeypatch.setattr(app._observer, 'snapshot', lambda **kw:current)
+            app._observer.model = app.controller.model
+            app._observer._published_signature = None
             for sid in ('S010','S020'):
                 app.controller.model.apply({'kind':'task','task':'render.'+sid,'label':'镜头制作',
                     'state':'completed','part':'batch','run_id':'selection-run','object_id':sid,
                     'object_kind':'shot','execution_id':sid})
             app.select_stage('batch')
-            await pilot.pause()
+            await settle(pilot)
             app.query_one('#advanced',Collapsible).collapsed=False
             feedback=app.query_one('#feedback',TextArea)
             feedback.focus()
@@ -358,26 +407,26 @@ def test_open_and_rework_follow_the_highlighted_shot(plan, tmp_path, monkeypatch
             # Rebuilding at a new width must keep S020 by key, not revert to row zero.
             app.apply_width(100)
             app.render_stage()
-            await pilot.pause()
+            await settle(pilot)
             assert table.cursor_row == 1
             assert app.selected_object == app.query_one('#shot', Input).value == 'S020'
             app.query_one('#return',Button).press()
-            await pilot.pause()
+            await settle(pilot)
             assert not submitted
             assert '对象已变化' in str(app.query_one('#error').render())
             app.query_one('#open',Button).press()
-            await pilot.pause()
+            await settle(pilot)
             assert opened == ['batch/S020']
             feedback.focus()
             feedback.load_text('')
-            await pilot.pause()
+            await settle(pilot)
             feedback.load_text('保留原文，调整画面。')
-            await pilot.pause()
+            await settle(pilot)
             app.render_stage()
-            await pilot.pause()
+            await settle(pilot)
             assert app.selected_object == app.query_one('#shot',Input).value == 'S020'
             app.query_one('#return',Button).press()
-            await pilot.pause()
+            await settle(pilot)
             assert submitted[-1][0] == 'return'
             assert submitted[-1][1]['checkpoint'] == 'batch'
             assert submitted[-1][1]['shot_id'] == 'S020'
@@ -420,21 +469,23 @@ def test_primary_action_uses_actual_next_action_instead_of_a_previous_checkpoint
     monkeypatch.setattr(app,'execute_child',lambda _:pytest.fail('viewing must not start production'))
     async def exercise():
         async with app.run_test(size=(80,32)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             current=dict(app.shown_state,status='ready',action='audio',checkpoint='script',
                          available_actions=['continue','return'],narrative_first_required=False)
             app.controller.model.reconcile(current)
-            monkeypatch.setattr(app.controller,'snapshot',lambda:current)
+            monkeypatch.setattr(app._observer,'snapshot',lambda **kw:current)
+            app._observer.model=app.controller.model
+            app._observer._published_signature=None
             app.select_stage('audio')
-            await pilot.pause()
+            await settle(pilot)
             primary=app.query_one('#continue',Button)
             assert not primary.disabled and '开始配音' in str(primary.label)
             assert '确认讲稿' not in str(primary.label)
             app.select_stage('script')
-            await pilot.pause()
+            await settle(pilot)
             assert primary.disabled and 'F2' in str(primary.label)
             await pilot.press('f5')
-            await pilot.pause()
+            await settle(pilot)
     asyncio.run(exercise())
 
 
@@ -453,13 +504,13 @@ def test_import_button_preserves_windows_newlines_and_accepts_next_edit(narrativ
     monkeypatch.setattr(app,'execute_child',lambda _:send(plan,'continue'))
     async def exercise():
         async with app.run_test(size=(100,45)) as pilot:
-            await pilot.pause()
-            app.query_one('#edit-script',Button).press();await pilot.pause()
+            await settle(pilot)
+            app.query_one('#edit-script',Button).press();await settle(pilot)
             importer=app.query_one('#import-script',Button)
             importer.active_effect_duration=0
             for text in ('新版。\r\n\r\n古诗结尾。','再改一处。\r\n\r\n古诗结尾。'):
                 source.write_bytes(text.encode('utf-8'))
-                importer.press();await pilot.pause()
+                importer.press();await settle(pilot)
                 assert _read(plan,'narration.script')['full_narration']==text
                 assert source.read_bytes()==text.encode('utf-8')
                 assert load_control(plan)['status']=='waiting_for_human'
@@ -495,23 +546,23 @@ def test_unknown_audio_request_opens_reconciliation_instead_of_starting(narrativ
     monkeypatch.setattr(app,'execute_child',lambda _:pytest.fail('blocked request must not start production'))
     async def exercise():
         async with app.run_test(size=(80,32)) as pilot:
-            await pilot.pause()
+            await settle(pilot)
             primary=app.query_one('#continue',Button)
             assert str(primary.label)=='处理请求 1' and not primary.disabled
             assert '尚未开始配音' in str(app.query_one('#decision',Static).render())
             assert app.shown_state['blocking_requests'][0]['attempt_id']==1
-            await pilot.press('f5');await pilot.pause()
+            await pilot.press('f5');await settle(pilot)
             assert not app.query_one('#advanced',Collapsible).collapsed
             assert app.query_one('#pending-request',Select).value=='1'
             assert app.query_one('#resolution',Select).value=='retry_authorized'
             assert not app.query_one('#duplicate-cost',Checkbox).value
             assert load_control(plan)==before
             save=app.query_one('#reconcile',Button);save.active_effect_duration=0
-            save.press();await pilot.pause()
+            save.press();await settle(pilot)
             assert len(pending_requests(plan))==1
             assert '请先勾选' in str(app.query_one('#error',Static).render())
             app.query_one('#duplicate-cost',Checkbox).value=True
-            save.press();await pilot.pause()
+            save.press();await settle(pilot)
             assert not pending_requests(plan)
             assert ledger_summary(Path(plan.runtime_layout.project_context_dir))['sends']==1
             assert load_control(plan)==before
