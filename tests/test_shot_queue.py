@@ -328,13 +328,14 @@ def test_real_dispatcher_publishes_fast_result_and_refills_from_the_coordinator(
                                                                 'formula_catalog':[],'style_guide':{}})
     monkeypatch.setattr(dispatch,'load_plan_context',lambda *a:{'planner_brief':brief,'storyboard_outline':outline,'handoff_notes':{}})
     third_started = Event()
-    caller, writers, worker_threads = get_ident(), [], []
+    caller, writers, worker_threads, published = get_ident(), [], [], []
     original_commit, original_publish = queue.commit, queue.publish
     def commit(*args, **kwargs):
         writers.append(get_ident())
         return original_commit(*args, **kwargs)
     def publish(*args, **kwargs):
         writers.append(get_ident())
+        published.append(args[2]['lease']['task_id'])
         return original_publish(*args, **kwargs)
     monkeypatch.setattr(queue,'commit',commit)
     monkeypatch.setattr(queue,'publish',publish)
@@ -354,6 +355,7 @@ def test_real_dispatcher_publishes_fast_result_and_refills_from_the_coordinator(
     monkeypatch.setattr(dispatch,'render_with_worker',render)
     dispatch.run_dispatch_stage(plan=actual,session_id='origin',segment_ids=['slow','fast','third'],
                                 call_role=lambda **_:pytest.fail('no model calls'),performance=SimpleNamespace(agent_workers=2))
+    assert sorted(published) == sorted(task.id for task in tasks)
     assert writers and set(writers)=={caller}
     assert caller not in worker_threads
     assert all(t.status == TaskStatus.COMPLETED for t in tasks)
@@ -458,14 +460,15 @@ def test_real_graph_recovers_journal_after_projection_crash_without_rendering_ag
         media.write_bytes(b'finished once before projection crash')
         return WorkerRunResult('manim_worker','only','done',[str(media)],{})
     monkeypatch.setattr(dispatch,'render_with_worker',render)
-    original_write=dispatch.write_output_key
+    from manimind import artifact_store
+    original_write=artifact_store.write_output_key
     crashes=[]
     def interrupted_write(*args,**kwargs):
         if not crashes:
             crashes.append('projection failed after durable journal commit')
             raise OSError('fixture_projection_crash_after_commit')
         return original_write(*args,**kwargs)
-    monkeypatch.setattr(dispatch,'write_output_key',interrupted_write)
+    monkeypatch.setattr(artifact_store,'write_output_key',interrupted_write)
     def minimal_batch_stage(_plan,current):
         if next(t for t in tasks if t.id=='render.only.manim').status!=TaskStatus.COMPLETED:
             dispatch.run_dispatch_stage(plan=_plan,session_id=current['session_id'],segment_ids=['only'],
@@ -573,3 +576,64 @@ def test_agent_receipt_before_adapter_cache_survives_repeated_generation_recover
     assert text=='good' and current['renders']==[]
     assert current['media'].read_bytes()==b'video:good'
     assert third['previous_output_dirs']==[fresh['output_dir'],lease['output_dir']]
+
+
+@pytest.mark.parametrize('damage', ['missing', 'changed'])
+def test_damaged_uningested_commit_keeps_status_and_explicit_repair_available(plan, damage):
+    from copy import deepcopy
+    from manimind import production_graph
+    from manimind import production_control as control
+    task = next(t for t in plan.execution_tasks if t.id.startswith('render.'))
+    state = control._legacy_control(plan)
+    state.update(session_id='review', status='blocked', action='batch', targets=['s1'], versions={},
+        active_work={'targets':[task.id], 'allowed':[{'task_id':task.id, 'stage':'dispatch'}], 'bindings':{}},
+        task_results=[t.to_dict() for t in plan.execution_tasks])
+    plan.production_context = state
+    epoch = queue.freeze(plan, [task])
+    lease = queue.claim(plan, epoch, task.id)
+    media = Path(lease['output_dir'])/'media.mp4'
+    media.write_bytes(b'original')
+    record = queue.save_result(lease, WorkerRunResult(task.owner_role, 's1', 'done', [str(media)], {}))
+    queue.commit(plan, record)
+    plan.production_context = None
+    production_graph.update(plan, state)
+    if damage == 'missing':
+        media.unlink()
+    else:
+        media.write_bytes(b'changed')
+    current = control.status(plan)
+    assert task.id not in current['rendered_tasks']
+    assert 'return' in current['available_actions']
+    view = deepcopy(plan)
+    production_graph.restore_tasks(view, state)
+    bad = next(t for t in view.execution_tasks if t.id == task.id)
+    assert bad.status == TaskStatus.PENDING
+    assert bad.blocked_reason.startswith('shot_completion_artifact_changed:')
+    with pytest.raises(RequestBlocked, match='shot_completion_artifact_changed'):
+        queue.restore(plan, state, persist=True)
+    repaired = control.command(plan, action='return', checkpoint_id=current['checkpoint_id'],
+        target_version=current['target_version'], session_id='review', checkpoint='batch',
+        segment_id='s1', reason='重新制作损坏媒体')
+    assert repaired['action'] == 'repair' and repaired['revisions']['s1'] == 1
+    plan.production_context = production_graph.read(plan)
+    plan.production_context['active_work'] = {
+        'targets':[task.id], 'allowed':[{'task_id':task.id, 'stage':'dispatch'}], 'bindings':{}}
+    fresh_epoch = queue.freeze(plan, [task])
+    fresh = queue.claim(plan, fresh_epoch, task.id)
+    assert fresh_epoch != epoch and fresh['generation'] > lease['generation']
+
+
+def test_journal_materialization_preserves_worker_output_ownership(plan):
+    from manimind.artifact_store import output_path_for_key
+    task, epoch = setup_queue(plan)
+    lease = queue.claim(plan, epoch, task.id)
+    media = Path(lease['output_dir'])/'scene.mp4'
+    media.write_bytes(b'valid worker media')
+    record = queue.save_result(lease, WorkerRunResult(task.owner_role, 's2', 'done', [str(media)], {}))
+    queue.commit(plan, record)
+    forbidden = plan.project_id+'.narration.script'
+    task.required_outputs = [forbidden]
+    with pytest.raises(PermissionError, match='ownership_violation'):
+        queue.restore(plan, plan.production_context, persist=True)
+    assert not output_path_for_key(plan, 'origin', forbidden).exists()
+    assert plan.production_context.get('shot_commit_cursor', 0) == 0

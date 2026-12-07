@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..artifact_store import (
+    output_path_for_key,
     load_plan_context,
     load_summarize_context,
     read_output_payload,
@@ -358,18 +359,21 @@ def run_dispatch_stage(
             render_result = success_by_task_id[task.id]
             if rolling:
                 shot_queue.commit(plan,entry['completion'])
-            output_paths: list[str] = []
-            for output_key in task.required_outputs:
-                ensure_role_can_write_key(plan, worker_role, output_key)
-                payload = {
-                    "project_id": plan.project_id,
-                    "task_id": task.id,
-                    "output_key": output_key,
-                    "render_summary": render_result.summary,
-                    "artifact_files": render_result.artifact_files,
-                    "artifact_metadata": render_result.metadata,
-                }
-                output_paths.append(str(write_output_key(plan, session_id, output_key, payload)))
+                shot_queue.restore(plan,plan.production_context,persist=True,session_id=session_id)
+                output_paths = [str(output_path_for_key(plan, session_id, key)) for key in task.required_outputs]
+            else:
+                output_paths: list[str] = []
+                for output_key in task.required_outputs:
+                    ensure_role_can_write_key(plan, worker_role, output_key)
+                    payload = {
+                        "project_id": plan.project_id,
+                        "task_id": task.id,
+                        "output_key": output_key,
+                        "render_summary": render_result.summary,
+                        "artifact_files": render_result.artifact_files,
+                        "artifact_metadata": render_result.metadata,
+                    }
+                    output_paths.append(str(write_output_key(plan, session_id, output_key, payload)))
             complete_task(plan, session_id, task.id, worker_role)
             progress_event('artifact', task.id, '镜头产物已提交', state='completed', ready=True,
                 version=render_result.metadata.get('source_sha256'), **entry['progress_context'])
@@ -396,9 +400,6 @@ def run_dispatch_stage(
                     "metadata": render_result.metadata,
                 }
             )
-            if rolling:
-                shot_queue.publish(plan,plan.production_context,entry['completion'])
-                shot_queue.restore(plan,plan.production_context,persist=True)
         bounded_map(run_entry, ordered, max_workers=dispatch_workers, progress_label='镜头制作队列',
                     before_submit=prepare_entry, on_completed=lambda index,result:consume_entry(ordered[index]))
         rank = {entry['task'].id:index for index,entry in enumerate(runnable_entries)}

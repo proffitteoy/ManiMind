@@ -284,7 +284,7 @@ def pending_receipt(plan, epoch, task_id):
     return record
 
 
-def restore(plan, state, *, persist=False):
+def restore(plan, state, *, persist=False, session_id=None):
     """Replay valid journal entries; task results and cursor share a checkpoint."""
     db = _connect(plan,readonly=True)
     if db is None:
@@ -297,11 +297,18 @@ def restore(plan, state, *, persist=False):
         record = json.loads(row['record'])
         if not _valid_inputs(record,state):
             continue
-        verify_result(record)
         task = next((t for t in plan.execution_tasks if t.id==row['task_id']),None)
         if task is None:
             continue
         from .models import TaskStatus
+        try:
+            verify_result(record)
+        except RequestBlocked as exc:
+            if persist:
+                raise
+            task.status = TaskStatus.PENDING
+            task.blocked_reason = str(exc)
+            continue
         if 'failure' in record:
             task.blocked_reason = record['failure']
             task.status = TaskStatus.PENDING
@@ -311,7 +318,7 @@ def restore(plan, state, *, persist=False):
                 state['task_results'] = [t.to_dict() for t in plan.execution_tasks]
             continue
         if persist:
-            publish(plan,state,record)
+            publish(plan,state,record,session_id=session_id)
         task.status = TaskStatus.COMPLETED
         task.blocked_reason = task.blocked_at = None
         if persist:
@@ -319,16 +326,18 @@ def restore(plan, state, *, persist=False):
             state['task_results'] = [t.to_dict() for t in plan.execution_tasks]
 
 
-def publish(plan, state, record):
+def publish(plan, state, record, *, session_id=None):
     """Single-writer materialization; repeatable after journal commit."""
     from .artifact_store import write_output_key, read_project_output, write_project_output
+    from .ownership import ensure_role_can_write_key
     task = next(t for t in plan.execution_tasks if t.id==record['lease']['task_id'])
     result = record['result']
     if result['worker_role']!=task.owner_role:
         raise RequestBlocked('shot_completion_owner_mismatch')
-    session = record['lease']['session_id'] or state.get('session_id','recovered')
+    session = session_id or state.get('session_id') or record['lease']['session_id'] or 'recovered'
     paths = []
     for key in task.required_outputs:
+        ensure_role_can_write_key(plan, task.owner_role, key)
         paths.append(str(write_output_key(plan,session,key,{'project_id':plan.project_id,
             'task_id':task.id,'output_key':key,'render_summary':result['summary'],
             'artifact_files':result['artifact_files'],'artifact_metadata':result['metadata']})))
