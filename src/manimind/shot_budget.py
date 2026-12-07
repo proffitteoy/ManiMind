@@ -139,7 +139,7 @@ def admit_request(db, scope, *, observation_level=None,
             raise _blocked(identity, target, 'shot_budget_exceeded:cost', counts, limits)
     soft = limits.get('soft_outer_calls')
     return {'work_lineage_id': identity, 'shot_id': target,
-            'shot_budget_warning': 'soft_outer_calls' if soft is not None and counts['outer_calls']+1 >= soft else None}
+            'shot_budget_warning': 'soft_outer_calls' if soft is not None and counts['outer_calls']+additions['outer_calls'] >= soft else None}
 
 
 def _bind_attempt(db, identity, attempt_id, observation_level, request_call_id=None):

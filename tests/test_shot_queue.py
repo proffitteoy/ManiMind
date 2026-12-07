@@ -511,8 +511,10 @@ def test_journal_rejects_result_from_a_different_shot_before_commit(plan):
         shot_queue.commit(plan,record)
 
 
-def test_completed_agent_before_adapter_cache_resumes_without_new_model_decision(plan, monkeypatch):
-    from test_agent_harness import install, run, happy
+@pytest.mark.parametrize('window',['submitted','validated'])
+def test_agent_receipt_before_adapter_cache_survives_repeated_generation_recovery(plan, monkeypatch, window):
+    from test_agent_harness import install, run, happy, call, sha
+    from manimind import agent_harness
     import hashlib
     task, epoch = setup_queue(plan)
     lease = queue.claim(plan, epoch, task.id)
@@ -537,13 +539,25 @@ def test_completed_agent_before_adapter_cache_resumes_without_new_model_decision
                 'source':source,'media':media,'report':report,'frame':frame}
     first = private_worker(lease)
     install(monkeypatch, happy())
-    text, meta = run(first)
-    assert text=='good' and first['renders']==['good']
+    if window=='validated':
+        original_write = agent_harness._write_json
+        def interrupted_write(path,value):
+            original_write(path,value)
+            if Path(path).name=='validation.json':
+                raise SystemExit(73)
+        monkeypatch.setattr(agent_harness,'_write_json',interrupted_write)
+        with pytest.raises(SystemExit):
+            run(first)
+        monkeypatch.setattr(agent_harness,'_write_json',original_write)
+    else:
+        text, meta = run(first)
+        assert text=='good'
+    assert first['renders']==['good']
     dead = {**lease, 'owner_pid':99999999, 'owner_started':-1}
     with sqlite3.connect(Path(plan.runtime_layout.project_context_dir)/'shot-queue.sqlite3') as db:
         db.execute('UPDATE jobs SET lease=? WHERE task_id=?', (json.dumps(dead), task.id))
     fresh = queue.claim(plan, epoch, task.id)
-    install(monkeypatch, [])
+    install(monkeypatch, [] if window=='submitted' else [call('submit_candidate',{'source_sha256':sha('good')})])
     text, meta = run(private_worker(fresh), session='reopened')
     assert text=='good'
 
@@ -554,6 +568,7 @@ def test_completed_agent_before_adapter_cache_resumes_without_new_model_decision
         db.execute('UPDATE jobs SET lease=? WHERE task_id=?',(json.dumps(dead),task.id))
     third=queue.claim(plan,epoch,task.id)
     current=private_worker(third)
+    install(monkeypatch, [])
     text,meta=run(current,session='reopened-again')
     assert text=='good' and current['renders']==[]
     assert current['media'].read_bytes()==b'video:good'

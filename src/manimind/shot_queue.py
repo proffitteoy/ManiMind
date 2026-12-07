@@ -156,7 +156,7 @@ def claim(plan, epoch, task_id):
                     directory = Path(reference.get('path','')).resolve()
                     if not directory.is_relative_to(sessions):
                         continue
-                    for receipt in directory.glob('*/submission.json'):
+                    for receipt in [*directory.glob('*/submission.json'),*directory.glob('*/validation.json')]:
                         saved = json.loads(receipt.read_text(encoding='utf-8'))
                         hashes = saved.get('bindings',{})
                         if hashes and all((Path(p).resolve().is_relative_to(prior_root) or
