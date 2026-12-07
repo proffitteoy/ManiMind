@@ -19,6 +19,76 @@ def controller(plan, tmp_path):
     return ConsoleController(tmp_path/'manifest.json', 'workbench-test', plan=plan)
 
 
+def test_idle_observation_reuses_validation_but_detects_changed_inputs(plan, tmp_path, monkeypatch):
+    import manimind.console_controller as module
+    original = module.status
+    calls = []
+    def status(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(module, 'status', status)
+    owner = controller(plan, tmp_path)
+    first = owner.observe()
+    assert first['model'] is not None and len(calls) == 1
+    def no_read(*args, **kwargs):
+        pytest.fail('unchanged observations must not reread media, versions or inputs')
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'read_bytes', no_read)
+        patch.setattr(Path, 'read_text', no_read)
+        assert owner.observe()['model'] is None
+    source = Path(plan.source_bundle.source_paths()[0])
+    source.write_bytes(source.read_bytes()+b'\n')
+    owner.observe()
+    assert len(calls) == 2
+
+
+def test_new_events_do_not_revalidate_unchanged_production_files(plan, tmp_path, monkeypatch):
+    owner = controller(plan, tmp_path)
+    owner.observe()
+    monkeypatch.setattr('manimind.console_controller.status', lambda *a, **k:pytest.fail('events are incremental'))
+    (owner.root/'progress-events.jsonl').write_text(json.dumps({
+        'kind':'operation','task':'probe','label':'新操作','event_id':'new','run_id':'run'})+'\n', encoding='utf-8')
+    result = owner.observe()
+    assert result['model'] is not None and len(result['model'].events) == 1
+
+
+def test_reopening_unchanged_project_reuses_display_cache_but_not_command_checks(plan, tmp_path, monkeypatch):
+    import manimind.console_controller as module
+    original = module.status
+    calls = []
+    def status(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(module, 'status', status)
+    owner = controller(plan, tmp_path)
+    owner.observe()
+    reopened = controller(plan, tmp_path)
+    assert reopened.observe()['current']['target_version'] == owner.model.snapshot['target_version']
+    assert len(calls) == 1
+    # Explicit fresh reads and production commands never consume the display cache.
+    reopened.snapshot()
+    assert len(calls) == 2
+
+
+def test_edit_during_validation_cannot_be_saved_as_an_unchanged_observation(plan, tmp_path, monkeypatch):
+    import manimind.console_controller as module
+    original = module.status
+    source = Path(plan.source_bundle.source_paths()[0])
+    calls = []
+    def status(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if not calls:
+            source.write_bytes(source.read_bytes()+b'\n')
+        calls.append(True)
+        return result
+    monkeypatch.setattr(module, 'status', status)
+    owner = controller(plan, tmp_path)
+    owner.observe()
+    owner.observe()
+    owner.observe()
+    assert len(calls) == 2
+
+
 def test_reopening_and_browsing_every_stage_never_writes_or_executes(plan, tmp_path, monkeypatch):
     root = Path(plan.runtime_layout.project_context_dir)
     before = {str(p):p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
@@ -149,7 +219,8 @@ def test_production_command_lifecycle_and_run_identity_survive_reopening(plan, t
     assert not reopened.model.rows('facts')
 
 
-def test_delivery_opening_rejects_an_archive_changed_after_commit(plan, tmp_path, monkeypatch):
+@pytest.mark.parametrize('complete', [False, True])
+def test_delivery_opening_rejects_an_archive_changed_after_commit(plan, tmp_path, monkeypatch, complete):
     import hashlib
     from manimind.production_assets import version
     archive = tmp_path/'archive'
@@ -162,7 +233,8 @@ def test_delivery_opening_rejects_an_archive_changed_after_commit(plan, tmp_path
         {'path':'movie.mp4','sha256':file_hash,'bytes':movie.stat().st_size}]}), encoding='utf-8')
     reference = version(plan,'delivery',{'final_video':{'path':str(movie),'sha256':file_hash}})
     owner = controller(plan,tmp_path)
-    owner.model.snapshot = {'preview':{'producer_action':'final','input_binding':'inputs'},
+    owner.model.snapshot = {'status':'complete' if complete else 'waiting_for_human',
+        'preview':{'producer_action':'final','input_binding':'inputs'},
         'current_versions':{'delivery':reference},'delivery':{'archive':{'archive_id':'archive-v1',
             'path':str(archive),'manifest':str(manifest),'manifest_sha256':hashlib.sha256(manifest.read_bytes()).hexdigest()}},
         'task_results':[{'id':'package.delivery','status':'completed'}]}

@@ -297,21 +297,28 @@ def sync_script_segments(plan, rows) -> None:
     plan.review_checkpoints = build_review_checkpoints(plan.project_id,plan.tasks)
 
 
-def _media_valid(plan,task_id: str) -> bool:
+def _media_valid(plan,task_id: str, *, evidence=None, control=None, issues=None) -> bool:
     from .production_quality import require_media_quality
-    entries=[e for e in _read(plan,'review.evidence').get('render_evidence',[]) if e.get('task_id')==task_id]
-    if len(entries)!=1:return False
+    entries=[e for e in (evidence if evidence is not None else _read(plan,'review.evidence').get('render_evidence',[])) if e.get('task_id')==task_id]
+    if len(entries)!=1:
+        if issues is not None:
+            issues[task_id.removeprefix('render.').rsplit('.',1)[0]] = '镜头回执缺失或重复'
+        return False
     try:
         require_media_quality(entries)
         from .production_assets import read_version
-        reference=load_control(plan).get('media_versions',{}).get(entries[0]['segment_id'])
+        reference=(control if control is not None else load_control(plan)).get('media_versions',{}).get(entries[0]['segment_id'])
         if reference:
             files=read_version(reference)['files']
             for name,value in files.items():
                 if Path(name).name in {'card-wall-index.html','swiss-index.html'}:continue
                 if not Path(name).is_file() or hashlib.sha256(Path(name).read_bytes()).hexdigest()!=value['sha256']:
+                    if issues is not None:
+                        issues[entries[0]['segment_id']] = '产物文件缺失或已修改：'+Path(name).name
                     return False
-    except (ValueError,OSError,KeyError,RuntimeError):
+    except (ValueError,OSError,KeyError,RuntimeError) as exc:
+        if issues is not None:
+            issues[entries[0]['segment_id']] = str(exc)
         return False
     return True
 
@@ -623,7 +630,7 @@ def manuscript_status(plan, *, require_current=False):
     return result
 
 
-def status(plan) -> dict:
+def status(plan, *, view=None) -> dict:
     from .production_graph import snapshot
     state = load_control(plan)
     saved = snapshot(plan)
@@ -688,7 +695,7 @@ def status(plan) -> dict:
         actions.append('import_script')
     # Build estimates on a detached plan: a read must not rebuild the caller's DAG.
     from copy import deepcopy
-    view = deepcopy(plan)
+    view = deepcopy(plan) if view is None else view
     sync_routes(view)
     from .production_graph import restore_tasks
     if saved and saved.values:

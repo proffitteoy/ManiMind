@@ -16,8 +16,7 @@ from textual.widgets import (Button, Checkbox, Collapsible, DataTable, Footer, H
 from textual.widgets.option_list import Option
 
 from .console_controller import ConsoleController, editable_script
-from .production_control import rework_preview
-from .progress_model import STAGES, STATE_LABELS, seconds_since
+from .progress_model import STAGES, STATE_LABELS
 from .workflow import load_project_plan
 
 
@@ -80,6 +79,11 @@ class ProductionConsole(App):
         self._draft_states = {}
         self._feedback_context = None
         self._refreshing = False
+        self._observer = ConsoleController(self.manifest, session_id, plan=self.plan)
+        self._observing = False
+        self._view_key = None
+        self._view_text = {}
+        self._script_blocks = []
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -153,6 +157,8 @@ class ProductionConsole(App):
 
     def on_mount(self):
         self.apply_width(self.size.width)
+        self.query_one('#summary', Static).update(self.plan.title+' · 正在读取已保存的进度…')
+        self.query_one('#continue', Button).disabled = True
         self.refresh_state()
         self.load_timeline()
         self._refresh_timer = self.set_interval(.5, self.refresh_state)
@@ -187,13 +193,50 @@ class ProductionConsole(App):
         return value if isinstance(value, str) else self.selected_segment()
 
     def refresh_state(self):
+        if not self.query('#summary'):
+            return
+        if not self._observing:
+            tabs = self.query_one('#view-tabs', TabbedContent)
+            rework = None if self.query_one('#advanced', Collapsible).collapsed else self.rework_target()
+            self.observe_state(self.view_stage, self.selected_object, tabs.active, self.history_all, rework)
+        if self.shown_state:
+            self.render_state()
+
+    @work(group='observations', exclusive=False)
+    async def observe_state(self, part, object_id, tab, history_all, rework):
+        if self._observing:
+            return
+        self._observing = True
+        try:
+            observer = self._observer
+            observer.plan = self.plan
+            observer.running, observer.run_id = self.controller.running, self.controller.run_id
+            result = await asyncio.to_thread(observer.observe, part, object_id, tab, history_all, rework)
+            if not self.is_mounted:
+                return
+            self.shown_state = result['current']
+            if result['model'] is not None:
+                if result['model'].run_id != self.controller.model.run_id and result['model'].run_id != self.controller.run_id:
+                    self.controller.returncode = None
+                    self.controller.last_stopped = False
+                self.controller.model = result['model']
+                self.controller._view_plan = result['view_plan']
+            if result['script'] is not None:
+                self._script_blocks = result['script']
+            self._view_key, self._view_text = result['key'], result['text']
+            self.render_state()
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            self.show_error(exc)
+        finally:
+            self._observing = False
+
+    def render_state(self):
         if self._refreshing or not self.query('#summary'):
             return
         self._refreshing = True
         try:
             self.controller.plan = self.plan
-            current = self.controller.snapshot()
-            self.shown_state = current
+            current = self.shown_state
             model = self.controller.model
             if self._display_run_id != model.run_id:
                 self._display_run_id = model.run_id
@@ -219,32 +262,33 @@ class ProductionConsole(App):
                 nav.clear_options()
                 nav.add_options([Option(label, id=key) for label, key in options])
                 nav.highlighted = [r['key'] for r in stages].index(chooser.value)
-            busy = self.launching or current['writer_active']
+            busy = self.launching or self.controller.running or current['writer_active']
             mode = ('正在停止，等待生产进程退出' if self.controller.stopping else '执行中' if busy else
                     '已停止' if self.controller.last_stopped else
                     '需要处理' if self.controller.returncode not in (None, 0) else
                     '等待审阅' if current['status'] == 'waiting_for_human' else
                     '需要处理' if current['status'] == 'blocked' else '可恢复' if current['status'] == 'running' else
+                    '交付记录已保存，本地复核需要处理' if current.get('delivery_issue') else
                     '已交付' if current['status'] == 'complete' and current.get('delivery') else '待开始')
             active = ', '.join(r['label'] for r in stages if r['status'] == '活动中') or STAGES.get(model.active_stage, '')
-            change = f'{seconds_since(model.last_change):.0f} 秒前' if model.last_change else '尚无运行观测'
-            heartbeat = f'{seconds_since(model.last_heartbeat):.0f} 秒前' if model.last_heartbeat else '暂无本地进程观测'
             activity_label = '正在执行' if busy else '当前阶段'
             elapsed = model.run_seconds()
             clock = ('尚无生产运行记录' if elapsed is None else
                      f"{'运行用时' if busy else '最近运行用时'} {elapsed:.0f} 秒")
             if busy and (current.get('display_run_id') is None or current.get('display_run_id') != model.run_id):
                 clock = '等待当前运行观测'
-            requests = sum(model.counts(p)['requests'] for p in STAGES)
-            tools = sum(model.counts(p)['tools'] for p in STAGES)
+            ready = len(current.get('ready_shots', []))
+            total = len(current.get('shots', []))
+            progress = f' · 镜头就绪 {ready}/{total}' if total else ''
+            action = current.get('action')
+            activity = ('正在修复选定镜头' if action == 'repair' else '正在制作代表样片' if action == 'samples' else '')
             self.query_one('#summary', Static).update(
-                f'{self.plan.title} · {mode} · {activity_label}：{active} · {clock}\n'
-                f'活动模型请求 {requests} · 活动工具调用 {tools}；业务变化 {change}；进程观测 {heartbeat}')
+                f'{self.plan.title} · {mode} · {activity_label}：{active}{progress}\n'+(activity+' · ' if activity else '')+clock)
             manuscript=current.get('manuscript') or {}
             manuscript_view=self.query_one('#manuscript-status',Static)
             manuscript_view.display=bool(manuscript) and self.view_stage == 'script'
             manuscript_view.update(manuscript.get('message',''))
-            script = self.controller.script_blocks()
+            script = self._script_blocks
             segment_options = [(row.get('title') or row['narration'][:24] or row['segment_id'], row['segment_id']) for row in script]
             if segment_options != getattr(self, '_segment_options', None):
                 self._segment_options = segment_options
@@ -320,10 +364,6 @@ class ProductionConsole(App):
                 self._pending_signature = pending_signature
                 self.query_one('#pending-request', Select).set_options(
                     [(f"{r['attempt_id']} · {'费用待登记' if r.get('kind') == 'cost' else '结果待核对'}", str(r['attempt_id'])) for r in pending])
-            self.set_text('requests', self.controller.plain_summary()+'\n\n'+model.requests_text(self.view_stage)
-                          +'\n\n待核对记录：\n'+json.dumps(pending, ensure_ascii=False, indent=2))
-            self.set_text('flow', self.controller.flow_text())
-            self.refresh_impact()
             self.render_stage()
         except (OSError, ValueError, RuntimeError, KeyError) as exc:
             self.show_error(exc)
@@ -351,7 +391,18 @@ class ProductionConsole(App):
         if getattr(self, '_narrow', False):
             heading += ' · F6 返回对象' if self.narrow_details else ' · F6 查看详情'
         self.query_one('#view-title', Static).update(heading)
-        self.set_text('work', self.controller.stage_text(self.view_stage))
+        key = self._view_key
+        tabs = self.query_one('#view-tabs', TabbedContent)
+        matches = key and key[:4] == (self.view_stage, self.selected_object, tabs.active, self.history_all)
+        if matches:
+            for name, text in self._view_text.items():
+                if name == 'impact':
+                    if key[4] == self.rework_target():
+                        self.query_one('#impact', Static).update(text)
+                else:
+                    self.set_text(name, text)
+        elif tabs.active == 'results-tab':
+            self.set_text('work', '正在读取本阶段成果…')
         rows = self.controller.model.rows(self.view_stage)
         table = self.query_one('#objects', DataTable)
         narrow = getattr(self, '_narrow', False)
@@ -363,7 +414,7 @@ class ProductionConsole(App):
         for row in rows:
             measured = row.get('measurement')
             counts = (f"{measured['completed']:g}/{measured['total']:g}{measured['unit']} {measured['percent']:.0f}%"
-                      if measured else f"{row['tokens']} 令牌（总量未知）" if type(row.get('tokens')) is int else '总量未知')
+                      if measured else f"已生成 {row['tokens']} 令牌" if type(row.get('tokens')) is int else '')
             state = '产物就绪' if row.get('ready') else STATE_LABELS.get(row['state'], row['state'])
             wait = f"请求等待 {row['wait_seconds']:.0f} 秒" if row['wait_seconds'] else f"当前操作 {row['elapsed_seconds']:.0f} 秒"
             label = (('段落 ' if row['kind'] == 'segment' else '')+row['id']+' · '+row['label']
@@ -396,20 +447,18 @@ class ProductionConsole(App):
         rows = table.ordered_rows
         selected = rows[table.cursor_row].key.value if 0 <= table.cursor_row < len(rows) else None
         previous = self.selected_object
-        if selected == previous:
-            return False
+        changed = selected != previous
         self.selected_object = selected
         if self.view_stage == 'batch':
             shot = self.query_one('#shot', Input)
             if any(row['shot_id'] == selected for row in self.shown_state.get('shots', [])):
-                shot.value = selected
-            elif shot.value == previous:
+                if changed or not shot.value:
+                    shot.value = selected
+            elif changed and shot.value == previous:
                 shot.value = ''
-        return True
+        return changed
 
     def render_object_details(self):
-        self.set_text('history', self.controller.model.details(self.view_stage, None if self.history_all else self.selected_object))
-        self.set_text('artifacts', self.controller.artifact_text(self.view_stage, self.selected_object))
         label = self.selected_object or STAGES[self.view_stage]
         self.query_one('#open', Button).label = '打开'+label
 
@@ -418,6 +467,7 @@ class ProductionConsole(App):
         if self._table_signature is not None and self.sync_object_selection(table):
             self.render_object_details()
             self.refresh_impact()
+            self.refresh_state()
 
     def on_option_list_option_selected(self, event):
         if event.option_list.id == 'stage-nav':
@@ -436,7 +486,7 @@ class ProductionConsole(App):
         self.refresh_state()
 
     def on_select_changed(self, event):
-        if not self.is_mounted or not self.query('#view-title') or event.value != event.select.value:
+        if not self.is_mounted or not self.shown_state or not self.query('#view-title') or event.value != event.select.value:
             return
         if event.select.id == 'stage' and isinstance(event.value, str):
             if event.value != self.view_stage:
@@ -473,18 +523,18 @@ class ProductionConsole(App):
         self._draft_states.pop('timeline', None)
 
     def refresh_impact(self):
-        current = self.shown_state
-        checkpoint, segment, shot = self.rework_target()
-        try:
-            if checkpoint is None:
-                self.query_one('#impact', Static).update('字幕依赖书面稿和实测时间；请进入讲稿或配音页修改相应输入。')
-                return
-            preview = rework_preview(self.plan, checkpoint,
-                segment, shot)
-            target = preview['physical_shot'] or ', '.join(preview['segment_targets'])
-            self.query_one('#impact', Static).update(f"返工目标：{target}；影响：{' → '.join(preview['affected'])}。")
-        except (ValueError, KeyError, OSError) as exc:
-            self.query_one('#impact', Static).update('返工目标需修正：'+str(exc))
+        if self.query_one('#advanced', Collapsible).collapsed:
+            return
+        self.query_one('#impact', Static).update('正在核对所选对象的影响范围…')
+        self.refresh_state()
+
+    def on_collapsible_expanded(self, event):
+        if event.collapsible.id == 'advanced':
+            self.refresh_impact()
+
+    def on_tabbed_content_tab_activated(self, event):
+        if event.tabbed_content.id == 'view-tabs':
+            self.refresh_state()
 
     def rework_target(self):
         part = self.view_stage
@@ -626,7 +676,8 @@ class ProductionConsole(App):
                 return
             if button in {'open', 'open-audio'}:
                 part = 'audio' if button == 'open-audio' else self.view_stage
-                self.open_file(self.controller.view_path(part, None if button == 'open-audio' else self.selected_object))
+                path = await asyncio.to_thread(self.controller.view_path, part, None if button == 'open-audio' else self.selected_object)
+                self.open_file(path)
                 return
             if self.launching or self.controller.running:
                 raise RuntimeError('当前任务执行中；可请求停止')
