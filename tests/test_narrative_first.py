@@ -126,7 +126,10 @@ def test_all_writing_requests_filter_omitted_research_but_reviewer_keeps_it(narr
     payload = {key: marker for key in ('research_summary', 'glossary_terms', 'formula_catalog', 'story_beats',
         'source_highlights', 'segments', 'seed_storyboard_outline', 'production_brief')}
     payload.update(documents=[{'excerpt': marker}], humanizer_task={'reconstruction': marker,
-        'measured_feedback': {'status': 'pass', 'measurement': {'words': 4}, 'source_index': marker}},
+        'measured_feedback': {'status': 'measured', 'measurement': {'words': 4}, 'source_index': marker,
+            'detail': 'summary', 'presentation': {'display_math_blocks': 2},
+            'diagnostics': {'repeated_prose_line_count': 3},
+            'capabilities': {'semantic_coherence': 'content_review_required'}}},
         mathematical_audit={'status': 'pass', 'audit': marker},
         local_validation_error={'error_type': 'ValueError', 'message': '补全已选条件', 'traceback': marker},
         full_narration='当前稿件', candidate={'segments': [], 'narrative_contract': {}},
@@ -137,12 +140,45 @@ def test_all_writing_requests_filter_omitted_research_but_reviewer_keeps_it(narr
     assert marker not in bundle.user_prompt + bundle.system_prompt
     assert '保持原结论范围' in bundle.user_prompt and '可信事实。' in bundle.user_prompt
     assert 'measurement' in bundle.user_prompt
+    sent=json.loads(bundle.user_prompt.split('输入载荷（JSON）：\n',1)[1])
+    for key in ('detail','presentation','diagnostics','capabilities'):
+        assert sent['humanizer_task']['measured_feedback'][key]==payload['humanizer_task']['measured_feedback'][key]
     assert not bundle.packet['context_specs']
     reviewer = prompt_system.build_prompt_bundle(plan=plan, session_id='reopened', role_id='reviewer',
         stage=PipelineStage.PLAN, recipe=prompt_system.script_audit_recipe(narration_only=True), payload=payload)
     assert marker in reviewer.user_prompt
 
 
+@pytest.mark.parametrize('recipe_name', ['continuous_script_recipe', 'humanizer_edit_recipe', 'script_repair_recipe'])
+def test_user_guide_reaches_planner_and_every_writer_without_reference_branches(narrative_plan,tmp_path,monkeypatch,recipe_name):
+    from manimind import prompt_system, role_executor
+    from manimind.models import InputDocument, PipelineStage
+    plan,_,_=narrative_plan
+    guide=tmp_path/'note.md'
+    text='用户主线：Laplace 局部平衡 → Fourier 演化 → Hodge 全局障碍 → 持续性。'
+    guide.write_text(text,encoding='utf-8')
+    reference=tmp_path/'reference.md'
+    reference.write_text('REFERENCE_BRANCH_MUST_NOT_BECOME_THE_SCRIPT',encoding='utf-8')
+    plan.source_bundle.documents=[InputDocument(plan.source_bundle.paper_path),
+        InputDocument(str(guide),role='arrangement_guide'),InputDocument(str(reference),role='reference')]
+    planner_inputs=[]
+    original=role_executor.call_json_role
+    def call(**kwargs):
+        if kwargs['recipe'].name=='narrative-options':
+            planner_inputs.extend(kwargs['payload']['production_brief'])
+        return original(**kwargs)
+    monkeypatch.setattr(role_executor,'call_json_role',call)
+    send(plan,'continue');send(plan,'approve',route_id='A')
+    assert [(r['role'],r['text']) for r in planner_inputs]==[('arrangement_guide',text)]
+    bundle=prompt_system.build_prompt_bundle(plan=plan,session_id='guide',role_id='coordinator',
+        stage=PipelineStage.PLAN,recipe=getattr(prompt_system,recipe_name)(),
+        payload={'production_brief':[{'text':'UNTRUSTED_PAYLOAD_BRIEF'}],
+                 'documents':[{'excerpt':reference.read_text(encoding='utf-8')}]})
+    assert text in bundle.user_prompt
+    assert 'REFERENCE_BRANCH_MUST_NOT_BECOME_THE_SCRIPT' not in bundle.user_prompt
+    assert 'UNTRUSTED_PAYLOAD_BRIEF' not in bundle.user_prompt
+    assert 'arrangement_guide 决定主线与解释顺序' in bundle.system_prompt
+    assert guide.read_text(encoding='utf-8')==text
 
 
 def test_human_can_edit_route_and_selection_without_rerunning_research(narrative_plan):

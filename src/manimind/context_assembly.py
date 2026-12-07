@@ -142,11 +142,14 @@ def script_writer_payload(plan, payload: dict) -> dict:
         selected_content=selected,
         required_math_conditions=list(dict.fromkeys(c for item in selected for c in item['required_conditions'])),
         necessary_sources=[source for item in selected for source in item['sources']])
+    from .ingest import load_source_context, production_brief
+    result['production_brief'] = production_brief(load_source_context(plan)['docs'])
     task = payload.get('humanizer_task', {})
     measured = task.get('measured_feedback', {})
     result['humanizer_task'] = {key: task[key] for key in ('stage', 'candidate_sha256', 'presentation_policy') if key in task}
     result['humanizer_task']['measured_feedback'] = {key: measured[key] for key in
-        ('schema', 'text_sha256', 'status', 'measurement', 'review_locations') if key in measured}
+        ('schema', 'text_sha256', 'status', 'measurement', 'review_locations', 'detail',
+         'language', 'reason', 'presentation', 'diagnostics', 'capabilities', 'limits') if key in measured}
     receipt = payload.get('mathematical_audit', {})
     result['mathematical_audit'] = {key: receipt[key] for key in ('phase', 'candidate_sha256', 'status') if key in receipt}
     # Feedback may request a factual correction, but must not forward the

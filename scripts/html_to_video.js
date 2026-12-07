@@ -123,7 +123,10 @@ async function captureFrames(page, opts, errors, report) {
   if (!Number.isFinite(duration) || duration <= 0) throw new Error('Invalid timeline duration');
   const frameTimes = opts.sampleFractions
     ? opts.sampleFractions.map(f => duration * f)
-    : Array.from({length: Math.ceil(duration * opts.fps)}, (_, i) => i / opts.fps);
+    // Floating-point multiplication can round an integral frame count upward
+    // (16.1 * 30 = 483.00000000000006). Exclude only times at the endpoint.
+    : Array.from({length: Math.ceil(duration * opts.fps)}, (_, i) => i / opts.fps)
+      .filter(time => time < duration);
   const totalFrames = frameTimes.length;
   if (!totalFrames || frameTimes.some(t => !Number.isFinite(t) || t < 0 || t >= duration)) {
     throw new Error('Invalid sample frame range');
@@ -157,7 +160,8 @@ async function captureFrames(page, opts, errors, report) {
 
     {
       const layout = await page.evaluate(() => {
-        const root = document.querySelector('#shot-content');
+        const shotRoot = document.querySelector('#shot-content');
+        const root = shotRoot || document.querySelector('svg[data-manimind-layout]');
         if (!root) return null;
         const heading = root.querySelector('[data-manimind-title]');
         function visible(node) {
@@ -170,7 +174,7 @@ async function captureFrames(page, opts, errors, report) {
         const title = heading && visible(heading) && heading.getBoundingClientRect().width>0
           ? heading.textContent.trim() : '';
         const texts=[], visibility=[];
-        const stage=document.querySelector('#stage') || root;
+        const stage=shotRoot ? document.querySelector('#stage') || root : root;
         const stageRect=stage.getBoundingClientRect();
         function selector(el) {
           const parts=[];
@@ -194,7 +198,9 @@ async function captureFrames(page, opts, errors, report) {
             const range=document.createRange(); range.selectNodeContents(node);
             for (const rect of range.getClientRects()) {
               if (rect.width<=2 || rect.height<=2) continue;
-              const item={text:node.textContent.trim(),selector:selector(node.parentElement),bbox:bbox(rect),node:scanned};
+              const group=node.parentElement.closest('[data-manimind-overlap-group]');
+              const item={text:node.textContent.trim(),selector:selector(node.parentElement),bbox:bbox(rect),node:scanned,
+                group:group && group!==root && group.id!=='chart' ? group.dataset.manimindOverlapGroup : ''};
               texts.push(item);
               const clipped={left:Math.max(0,stageRect.left),top:Math.max(0,stageRect.top),
                 right:Math.min(innerWidth,stageRect.right),bottom:Math.min(innerHeight,stageRect.bottom)};
@@ -208,14 +214,45 @@ async function captureFrames(page, opts, errors, report) {
                 }
                 if (el===stage) break;
               }
+              const captionTop=Number(root.dataset.manimindCaptionTop);
+              const captionBoundary=stageRect.top+captionTop/(stage.clientHeight || stageRect.height)*stageRect.height;
+              if (root.hasAttribute('data-manimind-caption-top') && Number.isFinite(captionTop)) {
+                clipped.bottom=Math.min(clipped.bottom,captionBoundary);
+              }
               const fraction=Math.max(0,Math.min(rect.right,clipped.right)-Math.max(rect.left,clipped.left))
                 *Math.max(0,Math.min(rect.bottom,clipped.bottom)-Math.max(rect.top,clipped.top))/(rect.width*rect.height);
               if (fraction<.98) visibility.push({text:item.text,selector:item.selector,bbox:item.bbox,
-                visible_fraction:fraction,reason:'outside_stage_or_clipped'});
+                visible_fraction:fraction,reason:rect.bottom>captionBoundary && root.hasAttribute('data-manimind-caption-top')
+                  ? 'caption_reserved_area' : 'outside_stage_or_clipped'});
+              // Detect fully hidden text under a separate opaque DOM panel.
+              // Ancestor backgrounds belong behind their own text. Hit testing
+              // does not certify canvas, pointer-events:none masks or arbitrary shapes.
+              function covered(x,y) {
+                for (const hit of document.elementsFromPoint(x,y)) {
+                  if (hit===node.parentElement || node.parentElement.contains(hit)) return false;
+                  for (let el=hit;el && !el.contains(node.parentElement);el=el.parentElement) {
+                    const style=getComputedStyle(el), color=style.backgroundColor;
+                    const rgba=color.match(/^rgba?\(([^)]+)\)$/);
+                    const channels=rgba ? rgba[1].split(',').map(Number) : [];
+                    const solid=channels.length===3 || channels.length===4 && channels[3]>=.98;
+                    const gradient=/gradient\(/.test(style.backgroundImage) &&
+                      !/transparent|rgba\([^)]*,\s*0(?:\.\d+)?\)/.test(style.backgroundImage);
+                    let opacity=1;
+                    for(let ancestor=el;ancestor;ancestor=ancestor.parentElement) opacity*=Number(getComputedStyle(ancestor).opacity);
+                    if (opacity>=.98 && (solid || gradient)) return true;
+                  }
+                }
+                return false;
+              }
+              if (fraction>=.98 && [.15,.325,.5,.675,.85].every(f=>covered(rect.left+rect.width*f,rect.top+rect.height*.5))) {
+                visibility.push({text:item.text,selector:item.selector,bbox:item.bbox,
+                  visible_fraction:0,reason:'opaque_panel_occlusion'});
+              }
             }
           }
         }
-        const overlaps=[];
+        const overlaps=[], intentional=[];
+        let overlapTruncated=false;
         for (let a=0;a<texts.length;a++) for(let b=a+1;b<texts.length;b++) {
           const p=texts[a],q=texts[b];
           if(p.node===q.node) continue;
@@ -223,19 +260,26 @@ async function captureFrames(page, opts, errors, report) {
           const area=Math.max(0,Math.min(r.right,s.right)-Math.max(r.left,s.left))
             * Math.max(0,Math.min(r.bottom,s.bottom)-Math.max(r.top,s.top));
           const smaller=Math.min((r.right-r.left)*(r.bottom-r.top),(s.right-s.left)*(s.bottom-s.top));
-          if(area>smaller*.12 && overlaps.length<20) overlaps.push({a:p.text,b:q.text,
-            a_selector:p.selector,b_selector:q.selector,a_bbox:r,b_bbox:s,overlap_fraction:area/smaller});
+          if(area>smaller*.12) {
+            const pair={a:p.text,b:q.text,a_selector:p.selector,b_selector:q.selector,
+              a_bbox:r,b_bbox:s,overlap_fraction:area/smaller};
+            if(p.group && p.group===q.group) intentional.push({...pair,group:p.group});
+            else if(overlaps.length<20) overlaps.push(pair);
+            else overlapTruncated=true;
+          }
         }
-        return {title, title_present:Boolean(title), text_overlap_warnings:overlaps,
-                text_visibility_warnings:visibility, text_nodes_scanned:Math.min(scanned,180), scan_truncated:truncated,
+        return {title, title_present:Boolean(title) || !shotRoot, text_overlap_warnings:overlaps,
+                text_visibility_warnings:visibility, intentional_text_overlaps:intentional,
+                text_nodes_scanned:Math.min(scanned,180), scan_truncated:truncated || overlapTruncated,
                 authority:'local geometry diagnostics; user decides visual content'};
       });
       if (layout) {
         // Keep frame coverage while compressing continuous identical warning states.
         // Boxes describe the first frame of each interval, not every intervening position.
         const signature=JSON.stringify([layout.title,layout.scan_truncated,
-          layout.text_overlap_warnings.map(p=>[p.a_selector,p.b_selector,p.a,p.b]),
-          layout.text_visibility_warnings.map(p=>[p.selector,p.text,p.reason])]);
+          layout.text_overlap_warnings.map(p=>[p.a_selector,p.b_selector,p.a,p.b,p.overlap_fraction>.25]),
+          layout.text_visibility_warnings.map(p=>[p.selector,p.text,p.reason]),
+          layout.intentional_text_overlaps.map(p=>[p.a_selector,p.b_selector,p.group])]);
         const rows=(report.layout_samples ||= []), previous=rows[rows.length-1];
         if (previous && previous.state_signature===signature) {
           previous.end_seconds=time; previous.frames_scanned++;
@@ -282,7 +326,8 @@ async function captureFrames(page, opts, errors, report) {
 
   console.error(`Output: ${opts.output}`);
   for (const row of report.layout_samples || []) delete row.state_signature;
-  report.layout_scope={frames_scanned:totalFrames,scope:opts.sampleFractions ? 'preflight_stills_only' : 'every_exported_frame',
+  report.layout_scope={policy_version:1,frames_scanned:totalFrames,scope:opts.sampleFractions ? 'preflight_stills_only' : 'every_exported_frame',
+    instrumentation_kind:'html_svg',instrumentation_sha256:crypto.createHash('sha256').update(fs.readFileSync(__filename)).digest('hex'),
     limitations:'DOM text rectangles only; does not certify canvas, arbitrary shape occlusion, meaning or mathematical accuracy'};
   progress(opts, totalFrames, totalFrames, 'completed');
   return {total_frames: totalFrames, source_duration_seconds: duration,

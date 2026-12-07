@@ -1,0 +1,36 @@
+{
+  "main": "4e943d0d12854308a73ae951f616e713666ba4d0",
+  "integrated_baseline": "f5282f46c09880666c9c363b6d7107dcb0436115",
+  "pull_requests": [
+    {
+      "number": 71,
+      "head": "f6ac5c934ced3aa2d94b1a428b3c7a4f00a6e0d6",
+      "base": "main",
+      "scope": "制作恢复、工具协议与消耗复盘"
+    },
+    {
+      "number": 72,
+      "head": "a0c0fbce7e269bb60ddcbb387d284e4b86089380",
+      "base": "main",
+      "scope": "终端观测、启动 I/O 与阶段状态"
+    },
+    {
+      "number": 73,
+      "head": "34299c7f2bccbc1e745db5b6f72f6139a8a67dd1",
+      "base": "main",
+      "scope": "Humanizer 运行库与分层统计摘要"
+    },
+    {
+      "number": 74,
+      "head": "38383441fac195463c05e1ff89c6c0887ec98548",
+      "base": "main",
+      "scope": "逐帧布局、字幕清屏与原子合成"
+    },
+    {
+      "number": 75,
+      "head": "7fe9e2a83efa83ce521b267b96d86556dffcbf31",
+      "base": "fix/production-harness-recovery-20261207",
+      "scope": "滚动生产、应用准入、预算与候选协议"
+    }
+  ]
+}

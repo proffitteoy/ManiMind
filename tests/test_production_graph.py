@@ -160,6 +160,63 @@ def test_storyboard_builder_does_not_commit_before_controller(plan, monkeypatch,
     assert all(path.read_bytes() == contents[path] for path in protected)
 
 
+def test_storyboard_repair_feedback_contains_all_shot_quotes_and_exact_source(plan,monkeypatch):
+    from manimind.stages.storyboard import build_storyboard
+    from manimind.failure import failure_feedback
+    prepare_audio(plan,monkeypatch)
+    send(plan,'approve',listening_checks={'whole_recording':True})
+    script=deepcopy(control._read(plan,'narration.script'))
+    before=deepcopy(control.load_control(plan))
+    delegate=role_executor.call_json_role
+    candidates=[]
+    def call(**kwargs):
+        reply,meta=delegate(**kwargs)
+        assert kwargs['recipe'].name=='audio-visual-plan'
+        for shot in reply['shots']:
+            shot['renderer']='svg'
+            shot['worker_instructions']['visual_elements']=visual_elements('另一镜头的原句。')
+        candidates.append(deepcopy(reply))
+        return reply,meta
+    with pytest.raises(ValueError,match='shot_visual_elements_invalid') as caught:
+        build_storyboard(plan=plan,session_id='all-shot-feedback',cfg=object(),script=script,
+                         previous=control._read(plan,'storyboard.master'),call_role=call)
+    diagnostic=failure_feedback(caught.value)['quality_diagnostics'][0]
+    errors=diagnostic['shot_contract_errors']
+    assert len(errors)==len(candidates[0]['shots'])>=2
+    for error,shot in zip(errors,candidates[0]['shots']):
+        assert error['shot_id']==shot['shot_id']
+        assert error['narration']==''.join(script['full_narration'][span['start_char']:span['end_char']]
+                                           for span in shot['text_spans'])
+        assert error['visual_elements'][0]['narration_quote']=='另一镜头的原句。'
+    assert 'LaTeX' in diagnostic['instruction']
+    assert len(candidates)==1 and control.load_control(plan)==before
+    assert control._read(plan,'narration.script')==script
+
+
+def test_html_shot_planner_gets_complete_output_contract_before_first_response(plan,monkeypatch):
+    from manimind.stages.storyboard import build_storyboard
+    from manimind.prompt_system import build_prompt_bundle
+    prepare_audio(plan,monkeypatch)
+    send(plan,'approve',listening_checks={'whole_recording':True})
+    delegate=role_executor.call_json_role
+    contracts=[]
+    def call(**kwargs):
+        if kwargs['recipe'].name=='swiss-shot-plan':
+            from manimind.contract_store import load_contract_for_role
+            contract=load_contract_for_role(kwargs['role_id'], kwargs['recipe'].name)
+            fields=contract['properties']['swiss_shots']['items']
+            assert {'shot_id','segment_id','start_seconds','end_seconds','chart_type','page_class',
+                    'composition','title','selection_reason','source','narration_quote','visual_action'}==set(fields['required'])
+            bundle=build_prompt_bundle(plan=plan,session_id=kwargs['session_id'],role_id=kwargs['role_id'],
+                stage=kwargs['stage'],recipe=kwargs['recipe'],payload=kwargs['payload'])
+            assert json.dumps({'output_schema':contract}, ensure_ascii=False) in bundle.system_prompt
+            contracts.append(contract)
+        return delegate(**kwargs)
+    result=build_storyboard(plan=plan,session_id='complete-html-contract',cfg=object(),
+        script=control._read(plan,'narration.script'),previous=control._read(plan,'storyboard.master'),call_role=call)
+    assert result['swiss_shots'] and len(contracts)==1
+
+
 def test_queries_and_projection_tampering_do_not_write_or_advance_graph(plan,monkeypatch):
     _install_executor_stubs(monkeypatch)
     assert control.migration_preview(plan)['read_only']
@@ -211,9 +268,11 @@ from manimind.main import _build_plan_model_from_manifest
 from manimind.models import RuntimeLayout
 from manimind import production_control as c
 from manimind import production_graph as g
+from manimind import workflow
 from manimind.execution_control import request_task,execute_request
+layout=RuntimeLayout(**json.loads(Path(sys.argv[2]).read_text()))
+workflow.build_runtime_layout=lambda _:layout
 p=_build_plan_model_from_manifest(Path(sys.argv[1]))
-p.runtime_layout=RuntimeLayout(**json.loads(Path(sys.argv[2]).read_text()))
 def stage(plan,state):
     row=next(r for r in state['active_work']['allowed'] if r['task_id']=='plan.storyboard' and r['profile']=='script')
     route=row['route']
@@ -1236,3 +1295,21 @@ def test_old_ai_return_resumes_through_prepare_without_replaying_repair(plan,mon
     monkeypatch.setattr('manimind.stages.dispatch.run_dispatch_batch',lambda **_:pytest.fail('no legacy visual repair'))
     assert send(plan,'continue')['checkpoint']=='final'
     assert control.load_control(plan)['feedback'][0]['resolution']=='automatic_visual_review_removed'
+
+
+def test_html_shot_schema_reaches_the_model_and_prompt_from_one_contract(plan, monkeypatch):
+    from manimind.models import PipelineStage
+    from manimind.prompt_system import swiss_shot_plan_recipe
+    from manimind.context_assembly import PromptSectionCache
+    from manimind.swiss_production import shot_plan_contract
+    expected = shot_plan_contract()
+    def model(**kwargs):
+        assert kwargs['contract'] == expected
+        assert json.dumps({'output_schema':expected}, ensure_ascii=False) in kwargs['instructions']
+        raise RuntimeError('model_boundary_reached')
+    monkeypatch.setattr(role_executor, 'generate_json_for_role', model)
+    with pytest.raises(RuntimeError, match='model_boundary_reached'):
+        role_executor._execute_role(cfg=object(), plan=plan, session_id='schema-boundary',
+            role_id='coordinator', stage=PipelineStage.PLAN, task_id='plan.storyboard',
+            recipe=swiss_shot_plan_recipe(), payload={'entries':[]}, prompt_cache=PromptSectionCache(),
+            production=False, persist=False)

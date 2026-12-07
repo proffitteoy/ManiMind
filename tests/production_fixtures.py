@@ -11,6 +11,16 @@ from manimind.production_quality import fingerprint, text_units
 NARRATIVE={"central_question":"如何得到结论", "throughline":"从给定对象经过构造得到结论", "ending_answer":"该构造在给定条件下得到结论"}
 
 
+def layout_report(duration=6):
+    frames=round(duration*30)
+    return {'source_duration_seconds':duration,'fps':30,
+            'layout_scope':{'policy_version':1,'scope':'every_exported_frame','frames_scanned':frames,
+                'instrumentation_kind':'html_svg','instrumentation_sha256':hashlib.sha256(
+                    (Path(__file__).resolve().parents[1]/'scripts/html_to_video.js').read_bytes()).hexdigest()},
+            'layout_samples':[{'time_seconds':0,'end_seconds':(frames-1)/30,'frames_scanned':frames,
+                               'text_overlap_warnings':[],'text_visibility_warnings':[]}]}
+
+
 def math_spec():
     return {'version':1,'objects':[{'id':'line','definition':'(t,2*t)',
         'source':'constructed example, not experimental data','domain':'0<=t<=1','units':'dimensionless'}],
@@ -299,6 +309,10 @@ def visual_report(video, *, key_times=None):
     report={'version':2,'status':'pass','video_sha256':hashlib.sha256(video.read_bytes()).hexdigest(),
             'samples':[{'path':str(frame),'frame_sha256':hashlib.sha256(frame.read_bytes()).hexdigest(),'text_units':4,
                         'time_seconds':t} for t in key_times or [0]]}
+    layout=video.with_suffix('.layout.json')
+    layout.write_text(json.dumps(layout_report()),encoding='utf-8')
+    report.update(layout_gate_version=1,layout_report_path=str(layout),
+                  layout_report_sha256=hashlib.sha256(layout.read_bytes()).hexdigest())
     path=video.with_suffix('.visual-quality.json')
     report['report_path']=str(path)
     path.write_text(json.dumps(report),encoding='utf-8')
@@ -315,7 +329,7 @@ def wrap_render(call):
             result.artifact_files.append(str(video))
         quality=visual_report(video)
         result.metadata['visual_quality']=quality
-        result.artifact_files += [quality['report_path'],quality['samples'][0]['path']]
+        result.artifact_files += [quality['report_path'],quality['samples'][0]['path'],quality['layout_report_path']]
         if kwargs['task'].owner_role == 'html_worker':
             from manimind.swiss_production import SKILL, sha, compose_shot, KEY_FRACTIONS, skill_context
             import shutil
@@ -331,7 +345,8 @@ def wrap_render(call):
                 shutil.copytree(SKILL/'fonts',folder/'fonts',dirs_exist_ok=True)
                 clip=folder/'scene.mp4';clip.write_bytes(b'external renderer fixture')
                 browser=clip.with_suffix('.render.json')
-                browser.write_text(json.dumps({'errors':[],'chart_area_fraction':.6,'source_sha256':sha(page)}),encoding='utf-8')
+                browser.write_text(json.dumps({'errors':[],'chart_area_fraction':.6,'source_sha256':sha(page),
+                    **layout_report(shot['end_seconds']-shot['start_seconds'])}),encoding='utf-8')
                 report=visual_report(clip,key_times=[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS])
                 paths=[slots,page,clip,browser,Path(report['report_path']),Path(report['samples'][0]['path'])] + list((folder/'fonts').iterdir())
                 records.append({'shot_id':shot['shot_id'],'html_path':str(page),'slots_path':str(slots),

@@ -26,7 +26,7 @@ def policy_files() -> list[Path]:
              Path(__file__).with_name('context_assembly.py'),
              Path(__file__).with_name('swiss_production.py'), Path(__file__).with_name('worker_adapters.py'),
              Path(__file__).with_name('humanizer.py'), Path(__file__).with_name('manuscript.py'), Path(__file__).with_name('tts.py'),
-             root/'scripts/html_to_video.js',root/'scripts/frame-ocr.ps1',root/'configs/visual-style.json']
+             root/'scripts/html_to_video.js',root/'scripts/manim_layout.py',root/'scripts/frame-ocr.ps1',root/'configs/visual-style.json']
     files += list((root/'resources/skills/mathematician-humanizer').rglob('*.*'))
     files += [p for p in (root/'resources/skills/html-animation').rglob('*') if p.is_file()]
     return sorted(set(files))
@@ -169,14 +169,17 @@ def require_script_audit(audit: dict, candidate: dict, *, phase: str, require_la
     if (not isinstance(checks,list)
             or any(not isinstance(c,dict) or not isinstance(c.get('name'),str)
                    or c.get('status') not in ('ok','block','missing') for c in checks)):
-        raise ValueError(f'{phase}:audit_unique_typed_checks_required')
+        raise ValueError(f'{phase}:audit_unique_typed_checks_required:'
+                         'evidence_checks must be an array of objects with name:string, '
+                         'status:ok|block|missing and evidence:string; '
+                         f'required names={",".join(sorted(required))}')
     by_name = {c['name']:c for c in checks}
     if narration_only and 'visual_load' in by_name:
         raise ValueError(f'{phase}:visual_check_outside_narration_scope')
     if len(by_name)!=len(checks):
-        raise ValueError(f'{phase}:audit_unique_typed_checks_required')
+        raise ValueError(f'{phase}:audit_unique_typed_checks_required:duplicate evidence_checks.name')
     if not required.issubset(by_name):
-        raise ValueError(f"{phase}:audit_coverage_missing")
+        raise ValueError(f"{phase}:audit_coverage_missing:{','.join(sorted(required-set(by_name)))}")
     for name in required:
         check = by_name[name]
         if ((not contract_only and check.get("status") != "ok")
@@ -357,8 +360,20 @@ def require_media_quality(evidence: list[dict]) -> None:
         meta = entry.get("metadata", {})
         if meta.get("dispatch_decision") == "skipped_by_plan":
             continue
-        require_swiss_evidence(entry)
+        require_swiss_evidence({**entry,'worker_role':'html_worker'} if meta.get('swiss_production') else entry)
         visual = meta.get("visual_quality", {})
+        supported=(entry.get('worker_role') in {'html_worker','svg_worker','manim_worker'}
+                   or meta.get('worker') in {'html','svg','manim'})
+        if (supported and meta.get('backend')!='manimgl' and not meta.get('swiss_production')
+                and visual.get('layout_gate_version')!=1):
+            raise ValueError('layout_revalidation_required:'+str(entry.get('segment_id')))
+        if visual.get('layout_gate_version'):
+            from .visual_quality import require_layout_quality
+            path = Path(visual.get('layout_report_path',''))
+            if (not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()
+                    != visual.get('layout_report_sha256')):
+                raise ValueError('layout_report_changed')
+            require_layout_quality(json.loads(path.read_text(encoding='utf-8')))
         if (not visual.get('samples')
                 or visual.get('technical_status') not in (None, 'pass')):
             raise ValueError(f"visual_quality_required:{entry.get('segment_id')}")

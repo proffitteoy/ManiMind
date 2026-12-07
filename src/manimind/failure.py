@@ -21,6 +21,35 @@ FAILURE_LABELS = {
 }
 
 
+def failure_scope(error: BaseException) -> str:
+    """Choose the smallest proven stop scope; unknown shared failures stop the project."""
+    chain, seen, current = [], set(), error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    text = ' '.join(str(item).lower() for item in chain)
+    if (any(isinstance(item, KeyboardInterrupt) for item in chain) or any(code in text for code in (
+            'execution_stop_requested', 'work_inputs_changed', 'inputs_changed_during_request',
+            'execution_policy_changed', 'production_work_not_running', 'unplanned_task',
+            'model_route_changed', 'project_budget_exceeded', 'invalid_shot_budget', 'invalid_execution_'))):
+        return 'project'
+    if any(getattr(item, 'metadata', {}).get('failure_scope') == 'shot' for item in chain):
+        return 'shot'
+    if any(code in text for code in ('http_401', 'http_403', 'http_429', 'codex_cli_model_at_capacity',
+                                    'budget_requires_price_and_resource_bound', 'budget_currency_mismatch')):
+        return 'route'
+    if any(getattr(item, 'metadata', {}).get('status') in {'sent', 'unknown'}
+           and getattr(item, 'metadata', {}).get('attempt_id') is not None for item in chain):
+        return 'shot'
+    if any(type(item).__name__ == 'CandidateRejected' for item in chain) or any(code in text for code in (
+            'shot_budget_', 'shot_no_progress_limit', 'operation_send_limit', 'request_resource_limit',
+            'request_result_unknown', 'tool_result_unknown', 'schema_validation_failed',
+            'worker_output_invalid', 'agent_content_repair_limit', 'agent_submission_required')):
+        return 'shot'
+    return 'project'
+
+
 def failure_feedback(error: Exception) -> dict[str, Any]:
     """Keep the actual exception chain available to the repairing role."""
     import traceback
@@ -63,9 +92,12 @@ def failure_feedback(error: Exception) -> dict[str, Any]:
 def worker_failure_category(feedback: dict, tool_name: str) -> str:
     """Separate known execution failures from candidate defects before any summary is shortened."""
     if feedback.get('category'):return feedback['category']
-    if tool_name=='read_evidence':return 'evidence_access'
-    if feedback.get('message','').startswith(('candidate_source_changed_or_missing','source_edit_requires_its_own_tool_batch')):
+    if feedback.get('message','').startswith(('candidate_source_changed_or_missing','candidate_base_revision_changed',
+                                            'source_edit_requires_its_own_tool_batch')):
         return 'source_conflict'
+    if tool_name in {'read_evidence','inspect_detail'} or (tool_name=='read_frame' and feedback.get('message','').startswith(
+            ('frame_not_registered','frame_index_not_registered','frame_reference_conflict'))):
+        return 'evidence_access'
     diagnostics=feedback.get('quality_diagnostics',[])
     stages={feedback.get('stage'),*[row.get('stage') for row in diagnostics]}
     if tool_name in {'write_source','patch_source','check_source'} or 'source_check' in stages:return 'source_repair'
@@ -74,6 +106,8 @@ def worker_failure_category(feedback: dict, tool_name: str) -> str:
     source_types={'SyntaxError','NameError','TypeError','AttributeError','AssertionError','IndexError','KeyError'}
     if (source_types.intersection(feedback.get('cause_types',[])) or any(token in detail for token in (
             'syntaxerror:','nameerror:','typeerror:','attributeerror:','assertionerror:','indexerror:','keyerror:',
+            'cannot read properties of undefined','cannot read properties of null',
+            'cannot set properties of undefined','cannot set properties of null',
             'latex error','undefined control sequence','pageerror:','console:','error initializing filter'))):
         return 'source_repair'
     if stages.intersection({'preflight','visual_quality'}):return 'media_quality'
@@ -106,12 +140,12 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
 
     if 'budget' in lowered:
         return FailureCategory.REQUEST_BUDGET
-    if any(value in lowered for value in ('resource_limit', 'send_limit', 'http_413', 'context_length',
+    if any(value in lowered for value in ('resource_limit', 'send_limit', 'shot_no_progress_limit', 'http_413', 'context_length',
                                          'context length','too many tokens','request too large')):
         return FailureCategory.REQUEST_LIMIT
     if 'http_401' in lowered or 'http_403' in lowered:
         return FailureCategory.REQUEST_AUTH
-    if 'http_429' in lowered:
+    if 'http_429' in lowered or 'codex_cli_model_at_capacity' in lowered:
         return FailureCategory.RATE_LIMITED
     if 'output_truncated' in lowered:
         return FailureCategory.OUTPUT_TRUNCATED
@@ -141,6 +175,8 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
         return FailureCategory.MANIM_SYNTAX_ERROR
     if "ffmpeg_merge_failed" in lowered or "ffmpeg_audio_mux_failed" in lowered:
         return FailureCategory.FFMPEG_MERGE_FAILED
+    if any(code in lowered for code in ('shot_duration_mismatch', 'segment_timing_mismatch', 'manim_duration_mismatch')):
+        return FailureCategory.AUDIO_VIDEO_DURATION_MISMATCH
     if "tts" in lowered and any(code in lowered for code in ('failed','complete_narration_unsupported')):
         return FailureCategory.TTS_SYNTHESIS_FAILED
     if "timeout" in lowered:
@@ -180,10 +216,13 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         FailureCategory.RATE_LIMITED:'模型服务限流，当前结果和请求次数已保留。',
         FailureCategory.TIMEOUT:'请求超时，结果尚未确认，已停止自动重发。',
         FailureCategory.INPUT_MISSING:'输入文件不存在，请检查路径后重新提交操作。',
+        FailureCategory.AUDIO_VIDEO_DURATION_MISMATCH:'当前镜头时长与锁定录音不匹配，录音和其他镜头保留。',
         FailureCategory.TTS_SYNTHESIS_FAILED:'本地配音遇到运行故障，已保留合格块与返修位置。',
     }
     stopped=isinstance(reason,KeyboardInterrupt) or 'stop_requested' in text or 'execution_stop' in text
     message='已停止本轮执行，合格缓存和检查点已保留。' if stopped else messages.get(category,'这一部分未完成，已保存诊断和可复用结果。')
+    if 'codex_cli_model_at_capacity' in text:
+        message='所选模型暂时满载，已有产物和请求记录保留；稍后输入“继续”可重试。'
     local_timeout=(category==FailureCategory.TIMEOUT and 'codex_cli_timeout' not in text
                    and any(row['type']=='TimeoutExpired' for row in chain))
     if local_timeout:message='本地工具执行超时，候选与已有产物保留，由执行 Agent 核对工具诊断并恢复。'
@@ -255,6 +294,8 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         '运行 scripts/setup-local-speech.ps1 准备语音环境，检查权重和参考音频后继续。' if 'local_speech_setup_required' in text else
         '等待相关代码修改完成后重新预检；保留现有账本、响应和已批准产物。' if 'work_inputs_changed' in text else
         '制作 Agent 按下表定位并修正当前镜头；其他合格镜头和录音保留。' if checks else
+        '制作 Agent 仅修正所列镜头的播放和等待时长，通过画面检查后再继续合成。'
+        if category==FailureCategory.AUDIO_VIDEO_DURATION_MISMATCH else
         '由执行 Agent 根据已保存的异常链和工具证据修复当前步骤，无需人类手工修改镜头源码。')
     worker_repair=any(code in text for code in ('agent_content_repair_limit','agent_source_conflict_limit',
         'agent_evidence_access_limit','agent_submission_required','invalid_tool_arguments','invalid_tool_identity','empty_model_output'))
@@ -275,7 +316,12 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         message='分镜 Agent 尚未完成数学构造或组件对应契约的修复，具体镜头、字段及候选已保存；无需人类填写内部结构。'
         next_step='由原分镜 Agent 根据镜头与字段诊断修复候选，保留讲稿、录音及已有批准。'
         human_required=False
+    if ('shot_budget_' in text or 'shot_no_progress_limit' in text) and isinstance(reason, BaseException) and failure_scope(reason) == 'shot':
+        message='当前镜头达到累计额度或无进展上限，已有候选、证据和请求账本保留。'
+        next_step='检查该镜头的已解决约束和当前诊断；需要继续时明确调整镜头预算，换模型或重启不会重置额度。'
+        owner, human_required = 'coordinator', True
     return {'category':category.value,'message':message,'error_type':type(reason).__name__,
+            'failure_scope':failure_scope(reason) if isinstance(reason, BaseException) else 'project',
             'recovery_owner':owner,'human_action_required':human_required,
             'reason':redact_log(detail if len(detail)<=2200 else detail[:300]+'\n…\n'+detail[-1800:]),
             'context':{key:redact_log(str(value)) if isinstance(value,str) else value for key,value in context.items()},

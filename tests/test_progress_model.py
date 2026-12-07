@@ -3,6 +3,25 @@ import json
 from manimind.progress_model import ProgressModel, measurement
 
 
+def test_reopening_completed_delivery_preserves_stage_milestones_and_reports_recheck():
+    model = ProgressModel()
+    model.reconcile({'status':'complete','action':'delivery','delivery_paths':['archive'],
+                     'stage_dependencies':{'script':[], 'captions':['script'], 'delivery':['captions']},
+                     'approvals':[{'checkpoint':'script'}]})
+    assert [row['status'] for row in model.stages()] == ['已批准','已完成','已完成']
+    model.snapshot['delivery_issue'] = 'archive changed'
+    assert model.stages()[-1]['status'] == '需要复核'
+
+
+def test_valid_caption_receipt_stays_complete_while_final_work_runs():
+    model = ProgressModel()
+    model.reconcile({'status':'running','action':'final','writer_active':True,'captions_ready':True,
+                     'stage_dependencies':{'captions':[], 'final':['captions']}})
+    assert model.stages()[0]['status'] == '已完成'
+    model.snapshot.update(captions_ready=False, caption_issue='timing changed')
+    assert model.stages()[0]['status'] == '需要复核'
+
+
 def event(model, execution, *, task='explore.references', part='facts', **data):
     model.apply({'kind': 'task', 'task': task, 'label': '读取资料', 'state': 'started',
                  'run_id': 'run-1', 'part': part, 'execution_id': execution, **data})

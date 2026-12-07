@@ -1,0 +1,70 @@
+{
+  "target": {
+    "repository": "proffitteoy/ManiMind",
+    "ref": "4e943d0",
+    "revision": "4e943d0d12854308a73ae951f616e713666ba4d0"
+  },
+  "treatment": "ce0ba88",
+  "status": "capability_required",
+  "evidenceSource": "caller_reported",
+  "independentlyVerified": false,
+  "skillVersions": {
+    "pstack/how": "23d5cc79a449b9838242e7af5563aa8a4f0417bab136bbcc054b4bebc7284680",
+    "pstack/figure-it-out": "30693f2510b111128a6bae0d0ac35f97d972a30c0b84364dc87290b9fdc3b699",
+    "thermos/thermos": "c272effc404b126d34464e8a1dacec30f6757638db39088ca5afc58dd2c1f472",
+    "cursor-team-kit/verify-this": "c1c7b27c1133085bd3409c601ea12b6e6f61b4b23debcd52bc248fc01907e7de"
+  },
+  "stepContracts": {
+    "pstack/how": "41268028e85bb9573c7e3afa90c54760e068d0bb4d631929912fcb0a0924dff6",
+    "pstack/figure-it-out": "67ade459a4850ef0eb355ec6ef3930e5c4af0f76ee30e40a7fe1c3b65b5d4c46",
+    "thermos/thermos": "f84c8b0edfb2b1f0af3810d86e0ca6e1b11af9bfcd0e5dade9d565c89829bba9",
+    "cursor-team-kit/verify-this": "6385e701feee49507a6719a5646f3197072c6bcc61d62573e5ac8b432ae93b0c"
+  },
+  "receipt": {
+    "methods": "incomplete",
+    "verificationScope": "declared_requirements_only",
+    "requiredVerification": "not_declared",
+    "projectVerification": "not_configured",
+    "evidenceSource": "caller_reported",
+    "independentlyVerified": false,
+    "localBinding": "not_reported",
+    "composition": "not_configured",
+    "unconfigured": [
+      "project_verification",
+      "user_required_checks"
+    ],
+    "blockers": [
+      {
+        "area": "methods",
+        "skill": "pstack/figure-it-out",
+        "reason": "step_blocked",
+        "outputs": []
+      },
+      {
+        "area": "capabilities",
+        "capability": "current_session_transcript"
+      },
+      {
+        "area": "capabilities",
+        "capability": "cross_vendor_models"
+      }
+    ]
+  },
+  "reportValidation": {
+    "status": "incomplete",
+    "missing": [
+      {
+        "skill": "pstack/figure-it-out",
+        "reason": "step_blocked",
+        "outputs": []
+      }
+    ],
+    "source": "caller_reported",
+    "executionVerified": false
+  },
+  "missingCapabilities": [
+    "current_session_transcript",
+    "cross_vendor_models"
+  ],
+  "localCheckpoint": "runtime/cache/consolidate-governance-20261207/mcp-checkpoint.json"
+}

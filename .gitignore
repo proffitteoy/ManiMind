@@ -21,6 +21,7 @@ docs/测试.md
 .claude/settings.local.json
 
 # Private production inputs and local manifests; public examples stay tracked.
+/inputs/20??-??-??_*/
 /inputs/speech-topology/
 /inputs/next-video/
 /inputs/*.pdf

@@ -74,7 +74,8 @@ def worker(plan):
 
 
 def run(worker, *, session='origin', validate=None, source_check=None, limit=None, visual_checkpoint=False,
-        initial_source=None, cfg=None, programmatic=None, parent=None, require_frame_reads=False):
+        initial_source=None, cfg=None, programmatic=None, parent=None, require_frame_reads=False,
+        role='manim_worker'):
     plan = worker['plan']
     with request_task(plan, session, task_id='render.s2.manim', stage='dispatch', profile='manim',
                       target='s2', dependencies='fixed-input', recipe='render'):
@@ -90,7 +91,7 @@ def run(worker, *, session='origin', validate=None, source_check=None, limit=Non
             parent_path.parent.mkdir(parents=True, exist_ok=True)
             parent_path.write_bytes(parent.encode('utf-8'))
             current_task()['parent_source'] = {'source_artifact':str(parent_path), 'parent_source_sha256':sha(parent)}
-        return harness.run_worker_agent(cfg=cfg or (None if programmatic is not None else config()), role_id='manim_worker', instructions='fixed rules',
+        return harness.run_worker_agent(cfg=cfg or (None if programmatic is not None else config()), role_id=role, instructions='fixed rules',
             prompt='fixed task', validate=validate or worker['validate'],
             validation=lambda: dict(worker['checked']), artifacts=worker['artifacts'],
             repairable=(ValueError,), source_check=source_check, max_repair_rounds=limit,
@@ -315,6 +316,119 @@ def test_render_receipt_supplies_the_current_technical_checkpoint(worker, monkey
     assert checkpoint['source_sha256'] == sha('good')
 
 
+def test_cli_submits_a_new_candidate_after_verified_frame_inspection_without_an_extra_model_turn(worker,monkeypatch):
+    from dataclasses import replace
+    from manimind.llm_client import LLMRuntimeConfig
+    from test_worker_frames import renderer
+    route=replace(config().worker,wire_api='codex_cli',supports_images=True)
+    inspection=call('inspect_candidate',{'source_sha256':sha('good')},'inspect-after-frames')
+    inspection.response_metadata={'request':{'image_count':1,'attempt_id':1}}
+    model=install(monkeypatch,[*happy()[:3],
+        call('inspect_candidate',{'source_sha256':sha('good')},'too-early'),
+        call('read_frame',{'source_sha256':sha('good'),'frame_index':0}),inspection])
+    text,meta=run(worker,cfg=LLMRuntimeConfig(route,route,route),validate=renderer(worker),
+                  visual_checkpoint=True,require_frame_reads=True)
+    assert text=='good' and model.cursor==6 and worker['renders']==['good']
+    assert any(isinstance(m,ToolMessage) and m.name=='inspect_candidate' and
+               'pending_frame_reads' in str(m.content) for m in model.seen[-1])
+    submission=json.loads((Path(meta['agent_work_dir'])/'submission.json').read_text(encoding='utf-8'))
+    assert submission['source_sha256']==sha('good') and 'approve' not in submission
+
+
+def test_cli_explicit_repair_can_inspect_before_editing_without_automatic_submission(worker,monkeypatch):
+    from dataclasses import replace
+    from manimind.llm_client import LLMRuntimeConfig
+    route=replace(config().worker,wire_api='codex_cli',supports_images=False)
+    model=install(monkeypatch,[*happy()[:3],call('inspect_candidate',{'source_sha256':sha('good')},'before-repair'),
+        call('patch_source',{'expected_sha256':sha('good'),'old':'good','new':'requested repair'}),
+        call('render_candidate',{'source_sha256':sha('requested repair')}),
+        call('inspect_candidate',{'source_sha256':sha('requested repair')},'after-repair'),
+        call('submit_candidate',{'source_sha256':sha('requested repair')})])
+    text,_=run(worker,parent='good',cfg=LLMRuntimeConfig(route,route,route),visual_checkpoint=True)
+    assert text=='requested repair' and model.cursor==8
+
+
+def test_cli_timing_repair_submits_after_measured_duration_and_required_frames(worker,monkeypatch):
+    from dataclasses import replace
+    from manimind.llm_client import LLMRuntimeConfig
+    from test_worker_frames import renderer
+    repair={'kind':'timing_only','shot_id':'s2','reason':'Only repair timing; preserve content.'}
+    monkeypatch.setattr(control,'active_feedback',lambda _: [{'repairs':[repair]}])
+    control._write(worker['plan'],'storyboard.master',{'shots':[{'shot_id':'s2','renderer':'manim'}]})
+    monkeypatch.setattr('manimind.production_assets.shot_view',lambda _plan,shots: [{**shots[0],'duration_seconds':5.0}])
+    render=renderer(worker)
+    def validate(text):
+        render(text)
+        worker['checked']['quality']['duration_seconds']=5.0
+        worker['report'].write_text(json.dumps(worker['checked']['quality']),encoding='utf-8')
+    route=replace(config().worker,wire_api='codex_cli',supports_images=True)
+    inspected=call('inspect_candidate',{'source_sha256':sha('repaired')},'inspect-after-frames')
+    inspected.response_metadata={'request':{'image_count':1,'attempt_id':1}}
+    model=install(monkeypatch,[
+        call('patch_source',{'expected_sha256':sha('original'),'old':'original','new':'repaired'}),
+        call('render_candidate',{'source_sha256':sha('repaired')}),
+        call('inspect_candidate',{'source_sha256':sha('repaired')},'too-early'),
+        call('read_frame',{'source_sha256':sha('repaired'),'frame_index':0}),inspected])
+    text,meta=run(worker,parent='original',cfg=LLMRuntimeConfig(route,route,route),
+                  validate=validate,visual_checkpoint=True,require_frame_reads=True)
+    assert text=='repaired' and model.cursor==5 and worker['renders']==['repaired']
+    submission=json.loads((Path(meta['agent_work_dir'])/'submission.json').read_text(encoding='utf-8'))
+    assert submission['source_sha256']==sha('repaired') and 'approve' not in submission
+
+
+@pytest.mark.parametrize('duration',[None,0.0,7.0,float('nan')])
+def test_timing_repair_cannot_submit_without_matching_measured_duration(worker,monkeypatch,duration):
+    repair={'kind':'timing_only','shot_id':'s2','reason':'Repair timing.'}
+    monkeypatch.setattr(control,'active_feedback',lambda _: [{'repairs':[repair]}])
+    control._write(worker['plan'],'storyboard.master',{'shots':[{'shot_id':'s2','renderer':'manim'}]})
+    monkeypatch.setattr('manimind.production_assets.shot_view',lambda _plan,shots: [{**shots[0],'duration_seconds':5.0}])
+    def validate(text):
+        worker['validate'](text)
+        worker['checked']['quality']['duration_seconds']=duration
+        worker['report'].write_text(json.dumps(worker['checked']['quality']),encoding='utf-8')
+    install(monkeypatch,[call('render_candidate',{'source_sha256':sha('original')}),
+                        call('submit_candidate',{'source_sha256':sha('original')})])
+    with pytest.raises(harness.CandidateRejected,match='timing_repair_duration_mismatch'):
+        run(worker,parent='original',validate=validate,visual_checkpoint=True,limit=0)
+    assert not list(Path(worker['plan'].runtime_layout.session_context_root).glob('*/agent-work/*/submission.json'))
+
+
+def test_cli_automatic_submission_rechecks_media_after_inspection(worker,monkeypatch):
+    from dataclasses import replace
+    from manimind.llm_client import LLMRuntimeConfig
+    route=replace(config().worker,wire_api='codex_cli',supports_images=False)
+    write=harness._write_json
+    def change_after_inspection(path,value):
+        write(path,value)
+        if Path(path).name=='visual-checkpoint.json' and value.get('writer')=='inspect_candidate':
+            worker['media'].write_bytes(b'changed after inspection')
+    monkeypatch.setattr(harness,'_write_json',change_after_inspection)
+    install(monkeypatch,[*happy()[:3],call('inspect_candidate',{'source_sha256':sha('good')})])
+    with pytest.raises(harness.CandidateRejected,match='candidate_media_or_quality_changed'):
+        run(worker,cfg=LLMRuntimeConfig(route,route,route),visual_checkpoint=True,limit=0)
+    assert not list(Path(worker['plan'].runtime_layout.session_context_root).glob('*/agent-work/*/submission.json'))
+
+
+@pytest.mark.parametrize('parent', [None, 'original'])
+def test_passed_new_candidate_stops_autonomous_visual_edits_but_explicit_repair_can_continue(worker, monkeypatch, parent):
+    initial='original' if parent else 'good'
+    replies=[call('write_source',{'content':initial,'expected_sha256':sha(initial) if parent else ''}),
+             call('render_candidate',{'source_sha256':sha(initial)}),
+             call('patch_source',{'expected_sha256':sha(initial),'old':initial,'new':'polished'})]
+    expected='polished' if parent else initial
+    if parent:
+        replies.append(call('render_candidate',{'source_sha256':sha(expected)}))
+    replies.extend([call('inspect_candidate',{'source_sha256':sha(expected)}),
+                    call('submit_candidate',{'source_sha256':sha(expected)})])
+    model=install(monkeypatch,replies)
+    text,meta=run(worker,parent=parent,visual_checkpoint=True)
+    assert text==expected
+    assert worker['renders']==([initial,expected] if parent else [initial])
+    assert meta['correction_rounds']==0
+    if not parent:
+        assert 'validated_candidate_read_only' in model.seen[3][-1].content
+
+
 def test_visual_checkpoint_does_not_accept_an_inspection_of_previous_source(worker,monkeypatch):
     replies=happy()[:3]+[call('inspect_candidate',{'source_sha256':sha('good')},'inspect-old')]
     replacement=happy('new')
@@ -322,7 +436,7 @@ def test_visual_checkpoint_does_not_accept_an_inspection_of_previous_source(work
     replies+=replacement+[call('inspect_candidate',{'source_sha256':sha('new')},'inspect-new'),
                            call('submit_candidate',{'source_sha256':sha('new')},'submit-new')]
     model=install(monkeypatch,replies)
-    text,meta=run(worker,visual_checkpoint=True)
+    text,meta=run(worker,visual_checkpoint=True,parent='good')
     assert text=='new' and model.cursor==8
     checkpoint=json.loads((Path(meta['agent_work_dir'])/'visual-checkpoint.json').read_text(encoding='utf-8'))
     assert checkpoint['source_sha256']==sha('new')
@@ -423,7 +537,7 @@ def test_submission_must_be_alone_in_a_tool_batch(worker, monkeypatch):
     model = install(monkeypatch, [*happy()[:3], mixed,
         call('render_candidate', {'source_sha256': sha('better')}, 'render-better'),
         call('submit_candidate', {'source_sha256': sha('better')}, 'submit-better')])
-    text, _ = run(worker)
+    text, _ = run(worker,parent='good')
     assert text == 'better' and worker['renders'] == ['good', 'better']
     errors = [message for message in model.seen[-1]
               if isinstance(message, ToolMessage) and message.tool_call_id == 'mixed-submit']
@@ -926,6 +1040,120 @@ def test_failed_inline_check_keeps_the_saved_sha_for_a_local_patch(worker, monke
     assert failure['source_sha256'] == sha('bad !') and failure['stage'] == 'source_check'
     assert failure['quality_diagnostics'][0]['line'] == 1
     assert worker['renders'] == ['good'] and meta['error_counts']['source_repair'] == 1
+
+
+@pytest.mark.parametrize('ensure_ascii,indent,large_feedback', [(False,2,False), (True,2,False), (True,None,False), (False,2,True)])
+def test_semantic_check_locates_escaped_markup_and_rechecks_each_exact_patch(worker, monkeypatch, ensure_ascii, indent, large_feedback):
+    from manimind.swiss_production import compose_shot
+    from production_fixtures import swiss_slots, shot_plan_reply
+    slots = swiss_slots()
+    slots['css'] += '\n/* '+('unrelated CSS '*100)+' */'
+    slots['markup'] = '中文😀\n'+slots['markup'].replace('id="head"','id="shot-head"').replace('id="chart"','id="shot-chart"')
+    slots.update(head=1,chart=1)
+    original = json.dumps(slots,ensure_ascii=ensure_ascii,indent=indent)
+    shot = shot_plan_reply([{'segment_id':'test','narration':'测试原稿','duration_seconds':18}])['swiss_shots'][0]
+
+    class PreciseRepair(ScriptedModel):
+        source: str = original
+        diagnostics: list = Field(default_factory=list)
+
+        def _generate(self, messages, **kwargs):
+            if self.cursor in (1,2):
+                feedback = json.loads(messages[-1].content)
+                diagnostic = feedback['quality_diagnostics'][0]
+                self.diagnostics.append(diagnostic)
+                assert feedback['source_sha256']==sha(self.source)
+                assert diagnostic['field']=='markup' and diagnostic['line']>0
+                assert diagnostic['missing_ids']==(['head','chart'] if self.cursor==1 else ['chart'])
+                if large_feedback:
+                    assert feedback['details_truncated'] is True
+                issue = diagnostic['issues'][0]
+                start, end = issue['source_offset'], issue['source_end_offset']
+                old = self.source[start:end]
+                assert json.loads('"'+old+'"')==issue['element']
+                assert 'shot-'+issue['expected'] in issue['source_excerpt']
+                assert issue['line']==self.source.count('\n',0,start)+1
+                assert issue['column']==start-self.source.rfind('\n',0,start)
+                new = old.replace('shot-'+issue['expected'],issue['expected'])
+                self.replies[self.cursor] = call('patch_source',{'expected_sha256':sha(self.source),'old':old,'new':new},'fix-'+issue['expected'])
+                self.source = self.source.replace(old,new,1)
+                if self.cursor==2:
+                    self.replies[3:] = happy(self.source)[2:]
+            return super()._generate(messages,**kwargs)
+
+    model = PreciseRepair(replies=[call('write_source',{'content':original},'write'),call('patch_source'),call('patch_source')])
+    monkeypatch.setattr(harness,'ControlledChatModel',lambda **kwargs:model)
+    def check(text):
+        try:
+            compose_shot(json.loads(text),shot)
+        except ValueError as exc:
+            if large_feedback:
+                exc.quality_diagnostic['context'] = {str(index):'x'*2000 for index in range(12)}
+            raise
+    text, meta = run(worker,source_check=check)
+    assert json.loads(text)['head']==1 and json.loads(text)['chart']==1
+    assert worker['renders']==[text] and meta['error_counts']['source_repair']==2
+    assert len(model.diagnostics)==2
+
+
+def test_semantic_check_without_a_location_does_not_blame_the_first_lines(worker, monkeypatch):
+    install(monkeypatch,[call('write_source',{'content':'irrelevant first line\ninvalid tail'},'write'),RuntimeError('fixture done')])
+    def check(text):
+        raise ValueError('semantic_check_failed')
+    with pytest.raises(RuntimeError,match='fixture done'):
+        run(worker,source_check=check)
+    diagnostic = json.loads(next((Path(worker['plan'].runtime_layout.session_context_root)/'origin/agent-work').glob('**/diagnostics/*.json')).read_text(encoding='utf-8'))['quality_diagnostics'][0]
+    assert diagnostic['line'] is None and diagnostic['source_excerpt']==''
+
+
+def test_html_slots_and_decoded_field_patches_do_not_require_json_escaping(worker, monkeypatch):
+    from manimind.swiss_production import compose_shot
+    from production_fixtures import swiss_slots, shot_plan_reply
+    slots=swiss_slots()
+    slots['markup']=slots['markup'].replace('id="head"','id="old-head"')
+    source=json.dumps(slots,ensure_ascii=False,indent=2)
+    corrected=source.replace('id=\\"old-head\\"','id=\\"head\\"')
+    shot=shot_plan_reply([{'segment_id':'test','narration':'测试原稿','duration_seconds':18}])['swiss_shots'][0]
+    model=install(monkeypatch,[call('write_slots',slots,'slots'),call('read_source',{'field':'markup'},'read-markup'),
+        call('patch_source',{'expected_sha256':sha(source),'field':'markup','old':'id="old-head"','new':'id="head"'},'patch'),
+        *happy(corrected)[2:]])
+    text,meta=run(worker,role='html_worker',source_check=lambda value:compose_shot(json.loads(value),shot))
+    assert text==corrected and worker['renders']==[corrected]
+    assert json.loads(model.seen[2][-1].content)['source']==slots['markup']
+    assert json.loads(text)['css']==slots['css'] and json.loads(text)['cue_code']==slots['cue_code']
+    assert meta['error_counts']['source_repair']==1
+
+
+def test_javascript_property_error_during_export_repairs_source_instead_of_repeating_render(worker, monkeypatch):
+    good='const progress=$(".path-progress");progress.style.width="1%";'
+    bad=good.replace('$("','$$("')
+    def validate(text):
+        if text==bad:
+            error=ValueError('Capture failed: Cannot set properties of undefined (setting width)')
+            error.quality_diagnostic={'stage':'frame_export','issues':[str(error)]}
+            raise error
+        worker['validate'](text)
+    model=install(monkeypatch,[call('write_source',{'content':bad},'write'),
+        call('render_candidate',{'source_sha256':sha(bad)},'failed'),
+        call('patch_source',{'expected_sha256':sha(bad),'old':'$$("','new':'$("'},'fix'),
+        *happy(good)[2:]])
+    text,meta=run(worker,validate=validate)
+    feedback=json.loads(model.seen[2][-1].content)
+    assert feedback['category']=='source_repair' and feedback['recovery_owner']=='worker'
+    assert text==good and worker['renders']==[good]
+    assert meta['error_counts'].get('infrastructure',0)==0
+
+
+@pytest.mark.parametrize('kind',['stale','ambiguous'])
+def test_decoded_field_patch_keeps_sha_and_unique_match_guards(worker, monkeypatch, kind):
+    source=json.dumps({'markup':'<i></i><i></i>','css':'unchanged','cue_code':'unchanged'})
+    install(monkeypatch,[call('write_source',{'content':source},'write'),
+        call('patch_source',{'expected_sha256':sha(source) if kind=='ambiguous' else 'stale','field':'markup',
+                             'old':'<i>','new':'<b>'},'bad-patch'),RuntimeError('fixture done')])
+    with pytest.raises(RuntimeError,match='fixture done'):
+        run(worker,role='html_worker')
+    candidate=next((Path(worker['plan'].runtime_layout.session_context_root)/'origin/agent-work').glob('**/candidate.txt'))
+    assert candidate.read_text(encoding='utf-8')==source and not worker['renders']
 
 
 def test_registered_evidence_pages_use_the_frozen_report_and_invalid_reads_do_not_spend_quality_repairs(worker, monkeypatch):

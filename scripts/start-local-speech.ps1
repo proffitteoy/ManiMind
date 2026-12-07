@@ -71,16 +71,20 @@ $env:PYTHONPATH = @((Join-Path $repo 'src'),(Join-Path $repo 'runtime/cache/cons
 $env:PYTHONUTF8='1'; $env:PYTHONIOENCODING='utf-8'
 Push-Location $repo
 try {
-    if (-not $CheckOnly -and -not $PlanOnly) {
+    if ($RefreshPerformance) {
         $prepareArguments = @('-m','manimind.local_speech','prepare','--model',
             $env:MANIMIND_LOCAL_TTS_MODEL_DIR,'--output',$env:MANIMIND_PERFORMANCE_PROFILE)
         if ($RefreshPerformance) { $prepareArguments += '--refresh' }
         & $env:MANIMIND_LOCAL_SPEECH_PYTHON @prepareArguments
         if ($LASTEXITCODE -ne 0) { throw 'Performance preparation failed; production was not started.' }
     }
-    & $env:MANIMIND_PYTHON_PATH -c 'from manimind.tts import validate_local_speech; validate_local_speech()'
-    if ($LASTEXITCODE -ne 0) { throw 'Run scripts/setup-local-speech.ps1 first; production was not started.' }
-    Write-Output 'Local complete-take speech and ASR offline checks passed; no model inference.'
+    # Browsing the workbench must not import speech libraries or hash model
+    # weights. Speech preparation checks them before spoken-reading requests.
+    if ($CheckOnly) {
+        & $env:MANIMIND_PYTHON_PATH -c 'from manimind.tts import validate_local_speech; validate_local_speech()'
+        if ($LASTEXITCODE -ne 0) { throw 'Run scripts/setup-local-speech.ps1 first; production was not started.' }
+        Write-Output 'Local complete-take speech and ASR offline checks passed; no model inference.'
+    }
     if ($CheckOnly) { return }
     if ($PlanOnly) {
         & $env:MANIMIND_PYTHON_PATH -m manimind.main work-plan $Manifest --all
