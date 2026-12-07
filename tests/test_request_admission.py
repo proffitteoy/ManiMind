@@ -40,6 +40,52 @@ def acquire(scope, attempt_id=1, *, unit='exec', endpoint='fixture://route/model
                              observation_level=unit,token_bound=bound)
 
 
+@pytest.mark.parametrize('unit,metric',[('exec','exec_calls'),('transport','transport_attempts')])
+def test_queue_timeout_returns_send_allowance_before_the_only_real_send(plan,tmp_path,monkeypatch,unit,metric):
+    from manimind.shot_budget import summary
+    shared = policy(monkeypatch,tmp_path,max_total_in_flight=1,max_wait_seconds=.01)
+    held = acquire(project(tmp_path,'held'))
+    root = Path(plan.runtime_layout.project_context_dir)
+    root.mkdir(parents=True,exist_ok=True)
+    (root/'execution-policy.json').write_text(json.dumps({'max_sends_per_operation':1,
+        'shot_budget':{'default':{'max_'+metric:1,'max_outer_calls':2}}}),encoding='utf-8')
+    def invoke(send):
+        with scope(plan):
+            return control.execute_request(payload={'model':'one'},route='worker',endpoint='fixture://route',
+                observation_level=unit,send=send)
+    with pytest.raises(control.RequestBlocked,match='wait_timeout'):
+        invoke(lambda:pytest.fail('queued operation must not send'))
+    counts = summary(root,'s1')['counts']
+    assert counts[metric]==0 and counts['outer_calls']==1
+    with sqlite3.connect(root/'request-ledger.sqlite3') as db:
+        assert db.execute('SELECT sends FROM operations').fetchone()[0]==0
+    admission.finish(held,status='succeeded')
+    assert invoke(lambda:{'usage':{'input_tokens':1,'output_tokens':1}})['_control']['new_sends']==1
+    counts = summary(root,'s1')['counts']
+    assert counts[metric]==1 and counts['outer_calls']==2
+
+
+def test_transport_retry_spends_two_network_attempts_but_one_outer_call(plan,tmp_path,monkeypatch):
+    from manimind.shot_budget import summary
+    policy(monkeypatch,tmp_path,retry_backoff_seconds=0)
+    root = Path(plan.runtime_layout.project_context_dir)
+    root.mkdir(parents=True,exist_ok=True)
+    (root/'execution-policy.json').write_text(json.dumps({'shot_budget':{
+        'default':{'max_outer_calls':1,'max_transport_attempts':2}}}),encoding='utf-8')
+    calls=[]
+    def send():
+        calls.append(1)
+        if len(calls)==1:
+            raise LLMRequestError('rate limited',rejected=True,retryable=True)
+        return {'usage':{'input_tokens':1,'output_tokens':1}}
+    with scope(plan):
+        control.execute_request(payload={'model':'one'},route='worker',endpoint='fixture://route',
+                                observation_level='transport',send=send)
+    counts=summary(root,'s1')['counts']
+    assert len(calls)==counts['transport_attempts']==2
+    assert counts['outer_calls']==1
+
+
 def test_default_store_is_app_owned_and_read_only_status_does_not_create(tmp_path, monkeypatch):
     monkeypatch.delenv('MANIMIND_REQUEST_ADMISSION_PATH')
     monkeypatch.setenv('LOCALAPPDATA',str(tmp_path))
@@ -367,3 +413,57 @@ def test_verifier_cli_uses_scratch_pool_and_closes_sqlite_handles(tmp_path):
     assert result.returncode==0,result.stderr
     assert json.loads(result.stdout)['blocked_reopened_requests']==32
     assert list(output.glob('behavior-*'))==[]
+
+import pickle
+
+@pytest.mark.parametrize('kind',['quota','authentication'])
+def test_real_process_crash_after_rejection_keeps_persisted_route_block(plan,tmp_path,monkeypatch,kind):
+    shared=policy(monkeypatch,tmp_path,max_total_in_flight=1,max_in_flight=1,max_wait_seconds=.1)
+    snapshot=tmp_path/'plan.pickle'
+    snapshot.write_bytes(pickle.dumps(plan))
+    script=tmp_path/'rejected-then-crash.py'
+    script.write_text("""import os,pickle,sys
+from pathlib import Path
+from manimind.execution_control import execute_request,request_task
+from manimind import request_admission as admission
+from manimind.llm_client import LLMRequestError
+plan=pickle.loads(Path(sys.argv[1]).read_bytes())
+def crash(*args,**kwargs):os._exit(73)
+admission.finish=crash
+def send():
+ raise LLMRequestError('http_401:fixture' if sys.argv[2]=='authentication' else 'http_429:fixture',
+                       rejected=True,metadata={'provider_error_kind':sys.argv[2]})
+with request_task(plan,'crash',task_id='render.s1.html',stage='dispatch',profile='html',target='s1',dependencies='original'):
+ execute_request(payload={'model':'fixture'},route='worker',endpoint='fixture://route/model',
+                 observation_level='exec',send=send)
+""",encoding='utf-8')
+    child=subprocess.run([sys.executable,str(script),str(snapshot),kind],capture_output=True,text=True,timeout=20)
+    assert child.returncode==73,child.stderr
+    root=Path(plan.runtime_layout.project_context_dir)
+    with sqlite3.connect(root/'request-ledger.sqlite3') as db:
+        status,metadata=db.execute('SELECT status,metadata FROM attempts').fetchone()
+    assert status=='rejected' and json.loads(metadata)['provider_error_kind']==kind
+    assert admission.status(shared)['leases'][0]['state']=='active'
+    with pytest.raises(control.RequestBlocked,match='shared_route_blocked:'+kind):
+        acquire(project(tmp_path,'next-project'))
+
+def test_result_recovery_checks_actual_tokens_against_the_frozen_reservation(tmp_path,monkeypatch):
+    shared=policy(monkeypatch,tmp_path,tokens_per_minute=1000,max_wait_seconds=.1)
+    original=project(tmp_path,'original')
+    old=acquire(original,bound=100)
+    admission.mark_started(old)
+    # Exactly the durable boundary before normal admission.finish.
+    with sqlite3.connect(original['root']/'request-ledger.sqlite3') as db:
+        db.execute("UPDATE attempts SET status='succeeded',usage=?",
+                   (json.dumps({'input_tokens':150,'output_tokens':1}),))
+    with pytest.raises(control.RequestBlocked,match='shared_route_blocked:token_bound_exceeded'):
+        acquire(project(tmp_path,'next-project'),bound=100)
+
+def test_normal_finish_blocks_same_out_of_bound_usage(tmp_path,monkeypatch):
+    shared=policy(monkeypatch,tmp_path,tokens_per_minute=1000,max_wait_seconds=.1)
+    original=project(tmp_path,'original')
+    old=acquire(original,bound=100)
+    admission.mark_started(old)
+    admission.finish(old,status='succeeded',usage={'input_tokens':150,'output_tokens':1})
+    with pytest.raises(control.RequestBlocked,match='shared_route_blocked:token_bound_exceeded'):
+        acquire(project(tmp_path,'next-project'),bound=100)

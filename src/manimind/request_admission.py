@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 from contextlib import closing, contextmanager
+from datetime import datetime
 import json
 import math
 import os
@@ -114,9 +115,13 @@ def _settled(db):
         metadata = json.loads(row['metadata'] or '{}')
         if row['status'] in {'succeeded','invalid','truncated','rejected','not_executed'}:
             usage = json.loads(row['usage'] or '{}')
-            total = _token_total(usage)
-            db.execute('UPDATE leases SET state=?,finished_at=?,actual_tokens=? WHERE id=?',
-                ('cancelled' if row['status']=='not_executed' else 'released',time.time(),total,lease['id']))
+            try:
+                ended = datetime.fromisoformat(metadata['send_finished_at']).timestamp()
+            except (KeyError,TypeError,ValueError):
+                ended = time.time()
+            _finish_in_db(db,lease['id'],lease['scope_id'],
+                state='cancelled' if row['status']=='not_executed' else 'released',
+                usage=usage,kind=metadata.get('provider_error_kind'),metadata=metadata,ended=ended)
         elif metadata.get('shared_capacity_released') and lease['state']!='released_unknown':
             db.execute("UPDATE leases SET state='released_unknown',finished_at=? WHERE id=?",(time.time(),lease['id']))
 
@@ -225,23 +230,30 @@ def finish(lease, *, status, usage=None, error=None, sent=True):
     state = 'released_unknown' if status=='released_unknown' else 'unknown' if status=='unknown' else 'cancelled' if not sent else 'released'
     with _connect(lease['path']) as db:
         db.execute('BEGIN IMMEDIATE')
-        db.execute('UPDATE leases SET state=?,finished_at=?,actual_tokens=?,error_kind=? WHERE id=?',
-                   (state,time.time(),_token_total(usage or {}),kind,lease['lease_id']))
-        row = db.execute('SELECT limits_json FROM scopes WHERE id=?',(lease['scope_id'],)).fetchone()
-        if (row and json.loads(row['limits_json'])['tokens_per_minute'] is not None
-                and _token_total(usage or {}) is not None):
-            reservation = db.execute('SELECT reserved_tokens FROM leases WHERE id=?',(lease['lease_id'],)).fetchone()
-            if reservation and reservation['reserved_tokens'] is not None and _token_total(usage)>reservation['reserved_tokens']:
-                db.execute("UPDATE scopes SET blocked_reason='token_bound_exceeded' WHERE id=?",(lease['scope_id'],))
-        if row and kind in {'rate_limit','overload'}:
-            delay = metadata.get('retry_after_seconds')
-            if delay is None:
-                delay = json.loads(row['limits_json'])['retry_backoff_seconds']
-            db.execute('UPDATE scopes SET cooldown_until=MAX(cooldown_until,?) WHERE id=?',
-                       (time.time()+delay,lease['scope_id']))
-        if kind in {'quota','authentication'}:
-            db.execute('UPDATE scopes SET blocked_reason=? WHERE id=?',(kind,lease['scope_id']))
+        _finish_in_db(db,lease['lease_id'],lease['scope_id'],state=state,usage=usage or {},
+                      kind=kind,metadata=metadata,ended=time.time())
         db.commit()
+
+
+def _finish_in_db(db,lease_id,scope_id,*,state,usage,kind,metadata,ended):
+    """Normal completion and crash recovery apply identical route/accounting effects."""
+    total = _token_total(usage)
+    db.execute('UPDATE leases SET state=?,finished_at=?,actual_tokens=?,error_kind=? WHERE id=?',
+               (state,ended,total,kind,lease_id))
+    row = db.execute('SELECT limits_json FROM scopes WHERE id=?',(scope_id,)).fetchone()
+    if row is None:
+        return
+    limits = json.loads(row['limits_json'])
+    reservation = db.execute('SELECT reserved_tokens FROM leases WHERE id=?',(lease_id,)).fetchone()
+    if (limits['tokens_per_minute'] is not None and total is not None and
+            reservation and reservation['reserved_tokens'] is not None and total>reservation['reserved_tokens']):
+        db.execute("UPDATE scopes SET blocked_reason='token_bound_exceeded' WHERE id=?",(scope_id,))
+    if kind in {'rate_limit','overload'}:
+        delay = metadata.get('retry_after_seconds')
+        delay = limits['retry_backoff_seconds'] if delay is None else delay
+        db.execute('UPDATE scopes SET cooldown_until=MAX(cooldown_until,?) WHERE id=?',(ended+delay,scope_id))
+    if kind in {'quota','authentication'}:
+        db.execute('UPDATE scopes SET blocked_reason=? WHERE id=?',(kind,scope_id))
 
 
 def reconcile_capacity(metadata, resolution, *, release=False, usage=None):

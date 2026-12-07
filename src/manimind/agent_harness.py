@@ -626,10 +626,12 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
             lease = (scope['plan'].production_context or {}).get('shot_execution') or {}
             previous = lease.get('previous_output_dir')
             if previous:
-                previous, root = Path(previous).resolve(), Path(scope['plan'].runtime_layout.output_dir).resolve()
+                previous_roots = [Path(p).resolve() for p in lease.get('previous_output_dirs',[previous])]
+                root = Path(scope['plan'].runtime_layout.output_dir).resolve()
                 for name, expected in saved['bindings'].items():
                     old = Path(name).resolve()
-                    if not old.is_relative_to(previous):
+                    previous = next((p for p in previous_roots if old.is_relative_to(p)),None)
+                    if previous is None:
                         continue
                     target = (root/old.relative_to(previous)).resolve()
                     if not target.is_relative_to(root):
@@ -1328,7 +1330,8 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
         cycle = digest([m.model_dump(mode='json') for m in messages])
         _write_json(folder/'provider-cycles'/(cycle+'.json'),
                     {'version':1,'boundary':'settled_candidate_evaluation','messages':[m.model_dump(mode='json') for m in messages]})
-        state_snapshot = {'version':1,'initial_task':prompt,
+        from .shot_budget import snapshot as budget_snapshot
+        state_snapshot = {'version':1,'initial_task':prompt,'budget':budget_snapshot(scope),
             'candidate_revision':_sha(candidate) if candidate.is_file() else '',
             'input_ref':state.get('latest_draft_ref','current'),
             'unresolved':detail if detail.get('status')!='pass' else [],
@@ -1416,6 +1419,9 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                     '当前 source_exists='+str(candidate.is_file()).lower()+
                     '，source_sha256='+(_sha(candidate) if candidate.is_file() else 'null')+
                     '。完整源码始终可用 read_source(offset,length) 分段读取；已有源码写入须使用当前SHA。初始生成可直接 write_source。'))]}
+                if candidate_protocol:
+                    from .shot_budget import snapshot as budget_snapshot
+                    initial['messages'].append(('user','当前镜头累计预算：'+json.dumps(budget_snapshot(scope),ensure_ascii=False)))
             if saved.values and not saved.next:
                 initial = {'messages': [('user', '继续当前候选：必须通过工具验证并提交，不重复无关工作。')]}
             emit('work_resumed' if saved.values else 'work_started')

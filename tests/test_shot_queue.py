@@ -35,7 +35,7 @@ def result(lease,task,text='rendered'):
 def test_fast_shot_commits_before_slow_worker_finishes_and_refills(queued):
     plan,tasks,epoch = queued
     slow,fast = tasks
-    third = replace(fast,id='render.third.html')
+    third = replace(fast,id='render.third.'+fast.owner_role.removesuffix('_worker'))
     plan.execution_tasks.append(third)
     plan.production_context['active_work']['targets'].append(third.id)
     plan.production_context['active_work']['allowed'].append({'task_id':third.id,'stage':'dispatch'})
@@ -492,3 +492,69 @@ def test_real_graph_recovers_journal_after_projection_crash_without_rendering_ag
     assert persisted['shot_commit_cursor']==sequence and persisted['task_results']==recovered['task_results']
     with sqlite3.connect(Path(actual.runtime_layout.project_context_dir)/'shot-queue.sqlite3') as db:
         assert db.execute('SELECT count(*) FROM commits').fetchone()[0]==1
+
+def test_journal_rejects_result_from_a_different_shot_before_commit(plan):
+    from test_agent_work_references import work_state
+    from manimind import production_control,shot_queue
+    from manimind.worker_adapters import WorkerRunResult
+    task=next(t for t in plan.execution_tasks if t.id=='render.s2.manim')
+    state=work_state(plan)
+    state['active_work']['targets']=['s2']
+    plan.production_context=state
+    production_control.prepare_agent_work_refs(plan,state)
+    epoch=shot_queue.freeze(plan,[task])
+    lease=shot_queue.claim(plan,epoch,task.id)
+    media=Path(lease['output_dir'])/'scene.mp4'
+    media.write_bytes(b'fixture returned for wrong target')
+    record=shot_queue.save_result(lease,WorkerRunResult(task.owner_role,'s1','wrong shot',[str(media)],{}))
+    with pytest.raises(RequestBlocked,match='segment|target|shot.*mismatch'):
+        shot_queue.commit(plan,record)
+
+
+def test_completed_agent_before_adapter_cache_resumes_without_new_model_decision(plan, monkeypatch):
+    from test_agent_harness import install, run, happy
+    import hashlib
+    task, epoch = setup_queue(plan)
+    lease = queue.claim(plan, epoch, task.id)
+    def private_worker(lease):
+        worker_plan = queue.worker_plan(plan, lease)
+        folder = Path(worker_plan.runtime_layout.output_dir)/'manim/s2'
+        folder.mkdir(parents=True, exist_ok=True)
+        source, media, report, frame = [folder/name for name in ('scene.py','scene.mp4','qa.json','frame.png')]
+        checked, renders = {}, []
+        def validate(text):
+            renders.append(text)
+            source.write_text(text, encoding='utf-8')
+            media.write_bytes(('video:'+text).encode())
+            frame.write_bytes(('frame:'+text).encode())
+            quality = {'status':'pass','report_path':str(report),'issues':[],
+                       'samples':[{'path':str(frame),'time_seconds':0}],
+                       'video_sha256':hashlib.sha256(media.read_bytes()).hexdigest()}
+            report.write_text(json.dumps(quality), encoding='utf-8')
+            checked.update(attempts=len(renders),quality=quality)
+        return {'plan':worker_plan,'validate':validate,'checked':checked,'renders':renders,
+                'artifacts':lambda:[str(source),str(media),str(report),str(frame)],
+                'source':source,'media':media,'report':report,'frame':frame}
+    first = private_worker(lease)
+    install(monkeypatch, happy())
+    text, meta = run(first)
+    assert text=='good' and first['renders']==['good']
+    dead = {**lease, 'owner_pid':99999999, 'owner_started':-1}
+    with sqlite3.connect(Path(plan.runtime_layout.project_context_dir)/'shot-queue.sqlite3') as db:
+        db.execute('UPDATE jobs SET lease=? WHERE task_id=?', (json.dumps(dead), task.id))
+    fresh = queue.claim(plan, epoch, task.id)
+    install(monkeypatch, [])
+    text, meta = run(private_worker(fresh), session='reopened')
+    assert text=='good'
+
+
+    # A second coordinator death still refers to the original submitted media.
+    dead = {**fresh, 'owner_pid':99999999, 'owner_started':-1}
+    with sqlite3.connect(Path(plan.runtime_layout.project_context_dir)/'shot-queue.sqlite3') as db:
+        db.execute('UPDATE jobs SET lease=? WHERE task_id=?',(json.dumps(dead),task.id))
+    third=queue.claim(plan,epoch,task.id)
+    current=private_worker(third)
+    text,meta=run(current,session='reopened-again')
+    assert text=='good' and current['renders']==[]
+    assert current['media'].read_bytes()==b'video:good'
+    assert third['previous_output_dirs']==[fresh['output_dir'],lease['output_dir']]

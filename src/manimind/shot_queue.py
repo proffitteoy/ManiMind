@@ -143,6 +143,8 @@ def claim(plan, epoch, task_id):
                     lease['read_only_artifacts'][name] = sha
         if previous.get('epoch')==epoch:
             lease['previous_output_dir'] = previous['output_dir']
+            lease['previous_output_dirs'] = list(dict.fromkeys([previous['output_dir'],
+                *previous.get('previous_output_dirs',[])]))
             prior_root = Path(previous['output_dir']).resolve()
             sessions = Path(plan.runtime_layout.session_context_root).resolve()
             work = state.get('active_work') or {}
@@ -237,6 +239,9 @@ def commit(plan, record):
         task = next((t for t in plan.execution_tasks if t.id==lease['task_id']),None)
         if task is None or record['result']['worker_role']!=task.owner_role:
             raise RequestBlocked('shot_completion_owner_mismatch')
+        target = task.id.removeprefix('render.').removesuffix('.'+task.owner_role.removesuffix('_worker'))
+        if record['result']['segment_id']!=target:
+            raise RequestBlocked('shot_completion_target_mismatch')
     if 'failure' not in record and not _valid_inputs(record,plan.production_context or {}):
         raise RequestBlocked('shot_completion_inputs_changed')
     verify_result(record)

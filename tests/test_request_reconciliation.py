@@ -76,6 +76,20 @@ def test_pending_read_does_not_create_a_ledger_or_graph(plan):
     assert not (root / 'production-state.sqlite3').exists()
 
 
+def test_cli_exec_can_reconcile_its_normalized_choices_without_accepting_responses(plan):
+    with scope(plan):
+        with pytest.raises(TimeoutError):
+            control.execute_request(payload={'model':'one','messages':[]},route='worker',
+                endpoint='codex-cli://fixture/exec',observation_level='exec',
+                send=lambda:(_ for _ in ()).throw(TimeoutError('lost process result')))
+    pending=control.pending_requests(plan)[0]
+    with pytest.raises(ValueError,match='wire_api_mismatch'):
+        reconcile(plan,decision(pending,'response_received',response=provider_response('responses')))
+    result=reconcile(plan,decision(pending,'response_received',response=provider_response()))
+    assert result['result_status']=='succeeded'
+    assert rows(plan)[0]['cost'] is None
+
+
 def test_response_cost_and_provider_settlement_remain_separate(plan):
     root=Path(plan.runtime_layout.project_context_dir)
     _write_json(root/'execution-policy.json', {'prices':{ENDPOINT+'|worker|test':{
