@@ -202,13 +202,14 @@ def test_html_shot_planner_gets_complete_output_contract_before_first_response(p
     contracts=[]
     def call(**kwargs):
         if kwargs['recipe'].name=='swiss-shot-plan':
-            contract=json.loads(kwargs['recipe'].response_contract)
+            from manimind.contract_store import load_contract_for_role
+            contract=load_contract_for_role(kwargs['role_id'], kwargs['recipe'].name)
             fields=contract['properties']['swiss_shots']['items']
             assert {'shot_id','segment_id','start_seconds','end_seconds','chart_type','page_class',
                     'composition','title','selection_reason','source','narration_quote','visual_action'}==set(fields['required'])
             bundle=build_prompt_bundle(plan=plan,session_id=kwargs['session_id'],role_id=kwargs['role_id'],
                 stage=kwargs['stage'],recipe=kwargs['recipe'],payload=kwargs['payload'])
-            assert kwargs['recipe'].response_contract in bundle.system_prompt
+            assert json.dumps({'output_schema':contract}, ensure_ascii=False) in bundle.system_prompt
             contracts.append(contract)
         return delegate(**kwargs)
     result=build_storyboard(plan=plan,session_id='complete-html-contract',cfg=object(),
@@ -1294,3 +1295,21 @@ def test_old_ai_return_resumes_through_prepare_without_replaying_repair(plan,mon
     monkeypatch.setattr('manimind.stages.dispatch.run_dispatch_batch',lambda **_:pytest.fail('no legacy visual repair'))
     assert send(plan,'continue')['checkpoint']=='final'
     assert control.load_control(plan)['feedback'][0]['resolution']=='automatic_visual_review_removed'
+
+
+def test_html_shot_schema_reaches_the_model_and_prompt_from_one_contract(plan, monkeypatch):
+    from manimind.models import PipelineStage
+    from manimind.prompt_system import swiss_shot_plan_recipe
+    from manimind.context_assembly import PromptSectionCache
+    from manimind.swiss_production import shot_plan_contract
+    expected = shot_plan_contract()
+    def model(**kwargs):
+        assert kwargs['contract'] == expected
+        assert json.dumps({'output_schema':expected}, ensure_ascii=False) in kwargs['instructions']
+        raise RuntimeError('model_boundary_reached')
+    monkeypatch.setattr(role_executor, 'generate_json_for_role', model)
+    with pytest.raises(RuntimeError, match='model_boundary_reached'):
+        role_executor._execute_role(cfg=object(), plan=plan, session_id='schema-boundary',
+            role_id='coordinator', stage=PipelineStage.PLAN, task_id='plan.storyboard',
+            recipe=swiss_shot_plan_recipe(), payload={'entries':[]}, prompt_cache=PromptSectionCache(),
+            production=False, persist=False)
