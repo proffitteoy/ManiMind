@@ -198,10 +198,10 @@ def test_execs_and_logical_decisions_are_distinct_and_network_is_unobserved(plan
     with scope(plan):
         for index in range(2):
             execute_request(payload={'model': 'cli', 'prompt': str(index)}, route='worker',
-                endpoint='codex-cli://fixture/exec', send=lambda: {'value': 'reply'})
+                endpoint='codex-cli://fixture/exec', send=lambda: {'value': 'reply'}, observation_level='exec')
         with pytest.raises(RequestBlocked, match='shot_budget_exceeded:exec_calls'):
             execute_request(payload={'model': 'cli', 'prompt': 'third'}, route='worker',
-                endpoint='codex-cli://fixture/exec', send=lambda: pytest.fail('exec cap'))
+                endpoint='codex-cli://fixture/exec', send=lambda: pytest.fail('exec cap'), observation_level='exec')
     data = summary(root(plan), 's1')
     assert data['counts']['exec_calls'] == data['counts']['outer_calls'] == 2
     assert data['counts']['transport_attempts'] == 0 and data['unobserved_transport_calls'] == 2

@@ -121,7 +121,8 @@ def worker_limit(name: str, default: int = 3) -> int:
         return default
 
 
-def bounded_map(function, items, *, max_workers: int = 3, progress_label=None) -> list:
+def bounded_map(function, items, *, max_workers: int = 3, progress_label=None,
+                before_submit=None, on_completed=None) -> list:
     """Keep input order, with only one in-flight item per worker."""
     items = list(items)
     completed = 0
@@ -134,9 +135,13 @@ def bounded_map(function, items, *, max_workers: int = 3, progress_label=None) -
     if max_workers <= 1 or len(items) <= 1:
         results = []
         try:
-            for item in items:
+            for index, item in enumerate(items):
                 report(active=1)
+                if before_submit:
+                    before_submit(index,item)
                 results.append(function(item))
+                if on_completed:
+                    on_completed(index,results[-1])
                 completed += 1
                 report(active=0)
         except BaseException:
@@ -151,17 +156,24 @@ def bounded_map(function, items, *, max_workers: int = 3, progress_label=None) -
         try:
             for _ in range(min(max_workers, len(items))):
                 index, item = next(remaining)
+                if before_submit:
+                    before_submit(index,item)
                 pending[pool.submit(copy_context().run, function, item)] = index
             report(active=len(pending))
             while pending:
                 done, _ = wait(pending, return_when=FIRST_COMPLETED)
                 for future in done:
-                    results[pending.pop(future)] = future.result()
+                    index = pending.pop(future)
+                    results[index] = future.result()
+                    if on_completed:
+                        on_completed(index,results[index])
                     completed += 1
                 for _ in done:
                     entry = next(remaining, None)
                     if entry is not None:
                         index, item = entry
+                        if before_submit:
+                            before_submit(index,item)
                         pending[pool.submit(copy_context().run, function, item)] = index
                 report(active=len(pending))
         except BaseException:
@@ -492,7 +504,7 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             result.metrics['system_cpu_utilization_percent'] = (100*(1-idle/total) if total>0 else None)
         return result
     except BaseException as exc:
-        if stop_path:
+        if stop_path and isinstance(exc, KeyboardInterrupt):
             Path(stop_path).write_text('stop',encoding='utf-8')
         if isinstance(exc, KeyboardInterrupt):
             print('正在停止；等待本轮执行进程退出。', flush=True)

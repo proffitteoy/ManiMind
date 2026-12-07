@@ -178,7 +178,7 @@ def graph_for(plan, *, readonly=False, errors=None):
         plan.production_context = state
         try:
             control.sync_routes(plan)
-            restore_tasks(plan, state)
+            restore_tasks(plan, state, recover=True)
             control._retire_visual_review_feedback(plan, state)
             state['active_work'] = control.work_list(plan, state['action'], state.get('targets'))
             control.prepare_agent_work_refs(plan, state)
@@ -198,7 +198,7 @@ def graph_for(plan, *, readonly=False, errors=None):
             progress_event('phase','phase',PART_LABELS[action],state='started',action=action)
             try:
                 control.sync_routes(plan)
-                restore_tasks(plan, state)
+                restore_tasks(plan, state, recover=True)
                 execute_stage(plan, state)
                 completed_action = state.get('checkpoint') if state.get('status')=='waiting_for_human' else action
                 progress_event('phase','phase',PART_LABELS.get(completed_action,PART_LABELS[action]),state='completed',action=completed_action)
@@ -269,7 +269,7 @@ def read(plan) -> dict:
     return _legacy_control(plan)
 
 
-def restore_tasks(plan, state):
+def restore_tasks(plan, state, *, recover=False):
     """Only graph task results drive the rendering adapter's task view."""
     from .models import TaskStatus
     rows = {r['id']:r for r in state.get('task_results',[])}
@@ -278,6 +278,8 @@ def restore_tasks(plan, state):
         task.status = TaskStatus(row['status']) if row else TaskStatus.PENDING
         for name in ('blocked_reason', 'blocked_at', 'last_progress', 'last_progress_at'):
             setattr(task, name, row.get(name) if row else None)
+    from .shot_queue import restore
+    restore(plan,state,persist=recover)
 
 
 def migrate_approvals(plan, state):

@@ -372,6 +372,8 @@ def _controlled_worker(function):
             kind=task.owner_role.removesuffix('_worker')
             folder=Path(plan.runtime_layout.output_dir)/kind/segment.id
             previous_source=folder/shot['shot_id']/'slots.json' if shot else folder/('scene.py' if kind=='manim' else 'scene.svg')
+            from .shot_queue import parent_source
+            previous_source = parent_source(plan,previous_source)
         kwargs['shared_context'] = local
         if task.owner_role == 'html_worker' and shot is None:
             return function(*args, **kwargs)
@@ -395,7 +397,6 @@ def _controlled_worker(function):
             if not shot or task.owner_role != 'html_worker' or previous_source is None:
                 raise ValueError('title_only_requires_parent_html_slots')
             from .swiss_production import title_only_slots
-            local['_title_only_source'] = title_only_slots(title_repair, previous_source.read_bytes())
             local['_swiss_shot'] = {**shot, 'title': title_repair['changes']['title']}
             deps['title_only'] = title_repair
         from .visual_quality import _quality_environment_key
@@ -414,8 +415,6 @@ def _controlled_worker(function):
                           profile=task.owner_role.removesuffix('_worker'), target=target,
                           dependencies=deps, recipe='render'):
             current_task().update(render_environment_key=renderer_key, quality_environment_key=quality_key)
-            if title_repair:
-                current_task().update(programmatic_source=local['_title_only_source'], title_only_repair=title_repair)
             from .artifact_store import write_json as _write_json
             from .runtime_store import _append_jsonl
             from .production_assets import visual_bindings
@@ -466,6 +465,9 @@ def _controlled_worker(function):
                 local['_source_context'] = {**parent, 'mode':'repair',
                     'must_preserve':['未指定修改的正文、数据、图形和时间轴'],
                     'acceptance_checks':['本次明确返修要求', '当前源码、媒体和QA身份一致']}
+                if title_repair:
+                    local['_title_only_source'] = title_only_slots(title_repair,source_file.read_bytes())
+                    current_task().update(programmatic_source=local['_title_only_source'],title_only_repair=title_repair)
             else:
                 local['_source_context'] = {'mode':'generate', 'source_exists':False, 'parent_source_sha256':None}
             dependency=digest({'inputs':deps,'rules':visual_bindings(),'renderer':renderer_key,'qa':quality_key,
