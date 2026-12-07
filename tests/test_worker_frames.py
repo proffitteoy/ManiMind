@@ -19,11 +19,17 @@ PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4
 PNG_SHA = hashlib.sha256(PNG).hexdigest()
 
 
-def run(worker, *, wire='chat_completions', supports_images=True, validate=None, limit=None, visual_checkpoint=False):
+def run(worker, *, wire='chat_completions', supports_images=True, validate=None, limit=None, visual_checkpoint=False, parent=None):
     route = replace(config().worker, wire_api=wire, supports_images=supports_images)
     cfg = LLMRuntimeConfig(route, route, route)
     with request_task(worker['plan'], 'origin', task_id='render.s2.manim', stage='dispatch', profile='manim',
                       target='s2', dependencies='frame-input', recipe='render'):
+        if parent is not None:
+            from manimind.execution_control import current_task
+            path=Path(worker['plan'].runtime_layout.session_context_root)/'frame-parent.txt'
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(parent.encode('utf-8'))
+            current_task()['parent_source']={'source_artifact':str(path),'parent_source_sha256':sha(parent)}
         if visual_checkpoint:
             from manimind.execution_control import current_task
             current_task()['work'] = {'work_id':'frame-inspection-fixture',
@@ -160,6 +166,22 @@ def test_visual_inspection_requires_a_real_frame_read_in_an_earlier_model_turn(w
     assert checkpoint['inspection_mode'] == 'frame_reads'
     assert checkpoint['frame_reads'][0]['frame_sha256'] == PNG_SHA
     assert checkpoint['frame_reads'][0]['time_seconds'] == .25
+
+
+def test_frame_index_resolves_registered_path_and_keeps_bad_reads_out_of_content_budget(worker, monkeypatch):
+    calls=[*initial(),('inspect_candidate',{'source_sha256':sha('good')}),
+        ('read_frame',{'source_sha256':sha('good'),'frame_index':99}),
+        ('read_frame',{'source_sha256':sha('good'),'frame_index':0}),
+        ('inspect_candidate',{'source_sha256':sha('good')}),('submit_candidate',{'source_sha256':sha('good')})]
+    captured=install_wire(monkeypatch,'chat_completions',calls)
+    text,meta=run(worker,visual_checkpoint=True,limit=0)
+    assert text=='good' and meta['error_counts']['evidence_access']==1
+    assert meta['correction_rounds']==0 and worker['renders']==['good']
+    assert images_in(captured[5],'chat_completions')
+    detail=next(json.loads(row['content']) for row in captured[5]['messages'] if row.get('name')=='read_frame'
+                and json.loads(row['content']).get('frame_index')==0)
+    assert detail['frame_index']==0 and detail['frame_sha256']==PNG_SHA
+    assert Path(detail['path']).resolve()==worker['frame'].resolve()
 
 
 def test_inspection_cannot_claim_a_frame_from_its_own_tool_batch(worker, monkeypatch):
@@ -337,8 +359,15 @@ def test_frame_tool_rejects_unbound_or_changed_evidence(worker, monkeypatch, tmp
                 if case == kind:
                     path.write_bytes(b'changed after QA')
 
-    captured = install_wire(monkeypatch, 'chat_completions', [*initial(), read_frame(worker, path=requested, digest=digest)],
-                            before_reply=mutate)
+    calls=[*initial(),read_frame(worker,path=requested,digest=digest)]
+    if case=='unregistered':calls.append(('submit_candidate',{'source_sha256':sha('good')}))
+    captured = install_wire(monkeypatch,'chat_completions',calls,before_reply=mutate)
+    if case=='unregistered':
+        _,meta=run(worker,validate=renderer(worker,frame_bytes=data),limit=0)
+        feedback=json.loads(next(row['content'] for row in captured[3]['messages'] if row.get('name')=='read_frame'))
+        assert feedback['message']==expected and feedback['category']=='evidence_access'
+        assert meta['correction_rounds']==0 and len(captured)==4
+        return
     with pytest.raises(harness.CandidateRejected, match=expected):
         run(worker, validate=renderer(worker, frame_bytes=data), limit=0)
     assert len(captured) == (2 if case in {'not_png','corrupt_png'} else 3)
@@ -349,7 +378,7 @@ def test_old_candidate_frame_cannot_be_read_after_patch(worker, monkeypatch):
         ('patch_source', {'expected_sha256': sha('good'), 'old': 'good', 'new': 'changed'}),
         read_frame(worker, 'changed')])
     with pytest.raises(harness.CandidateRejected, match='candidate_frame_evidence_stale'):
-        run(worker, limit=0)
+        run(worker, limit=0, parent='good')
     assert len(captured) == 4
 
 
@@ -378,12 +407,12 @@ def test_historical_frame_receipt_survives_a_later_patch_in_the_same_batch(worke
     install_wire(monkeypatch, 'chat_completions', [*initial(), [read_frame(worker),
         ('patch_source', {'expected_sha256': sha('good'), 'old': 'good', 'new': 'changed'})]])
     with pytest.raises(RuntimeError, match='fixture exit after patch receipt'):
-        run(worker)
+        run(worker, parent='good')
     monkeypatch.setattr(harness, '_write_json', write)
     captured = install_wire(monkeypatch, 'chat_completions', [
         ('render_candidate', {'source_sha256': sha('changed')}),
         ('submit_candidate', {'source_sha256': sha('changed')})])
-    text, meta = run(worker)
+    text, meta = run(worker, parent='good')
     assert text == 'changed' and meta['correction_rounds'] == 0
     assert worker['renders'] == ['good', 'changed'] and len(captured) == 2
     assert base64.b64decode(images_in(captured[0], 'chat_completions')[0]['image_url']['url'].split(',', 1)[1]) == PNG
@@ -415,8 +444,9 @@ def test_validation_recovery_reconstructs_frame_registry_without_rerender(worker
     assert worker['renders'] == ['good']
 
 
+@pytest.mark.parametrize('indexed',[False,True])
 @pytest.mark.parametrize('tamper', [None, 'frame', 'receipt'])
-def test_completed_image_receipt_reuses_verified_historical_bytes_on_restart(worker, monkeypatch, tamper):
+def test_completed_image_receipt_reuses_verified_historical_bytes_on_restart(worker, monkeypatch, tamper, indexed):
     write = harness._write_json
     crashed = []
 
@@ -428,7 +458,8 @@ def test_completed_image_receipt_reuses_verified_historical_bytes_on_restart(wor
             raise RuntimeError('fixture exit after image receipt')
 
     monkeypatch.setattr(harness, '_write_json', write_then_interrupt)
-    install_wire(monkeypatch, 'chat_completions', [*initial(), read_frame(worker)])
+    reference=('read_frame',{'source_sha256':sha('good'),'frame_index':0}) if indexed else read_frame(worker)
+    install_wire(monkeypatch, 'chat_completions', [*initial(), reference])
     with pytest.raises(RuntimeError, match='fixture exit after image receipt'):
         run(worker)
     monkeypatch.setattr(harness, '_write_json', write)

@@ -498,6 +498,7 @@ def _post_json(
 def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
     """Use Codex exec for one model turn; ManiMind still executes all worker tools."""
     import base64
+    import hashlib
     import copy
     from .bootstrap import sanitize_identifier
     from .execution_control import (RequestBlocked, current_task, digest, execute_request,
@@ -511,8 +512,12 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
         # exec has no supported per-response token cap. Do not silently ignore policy.
         raise RequestBlocked('codex_cli_output_limit_unsupported')
     payload, packing = _pack_request(payload, scope['profile']['input_bytes'])
-    payload = {**payload, 'codex_command': route.codex_command,
+    payload = {**payload, 'codex_envelope_version': 5, 'codex_command': route.codex_command,
                'codex_overrides': route.codex_overrides}
+    if scope.get('agent_work_dir'):
+        candidate = Path(scope['agent_work_dir']) / 'candidate.txt'
+        if candidate.is_file():
+            payload['candidate_source_sha256'] = hashlib.sha256(candidate.read_bytes()).hexdigest()
 
     def send():
         root = (Path(scope['plan'].runtime_layout.session_context_root)
@@ -527,6 +532,7 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
         schema_path, log_path = folder / 'schema.json', folder / 'events.jsonl'
         history = copy.deepcopy(payload['messages'])
         images = []
+        image_numbers = {}
         for message in history:
             if not isinstance(message.get('content'), list):
                 continue
@@ -539,20 +545,67 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
                           'data:image/webp;base64': '.webp', 'data:image/gif;base64': '.gif'}.get(header)
                 if not separator or suffix is None:
                     raise LLMRequestError('codex_cli_requires_inline_images', rejected=True)
-                path = folder / f'image-{len(images) + 1}{suffix}'
                 try:
-                    path.write_bytes(base64.b64decode(encoded, validate=True))
+                    data = base64.b64decode(encoded, validate=True)
                 except ValueError as exc:
                     raise LLMRequestError('codex_cli_invalid_image', rejected=True) from exc
-                images.append(path)
+                identity = (suffix, hashlib.sha256(data).hexdigest())
+                number = image_numbers.get(identity)
+                if number is None:
+                    number = len(images) + 1
+                    image_numbers[identity] = number
+                    path = folder / f'image-{number}{suffix}'
+                    path.write_bytes(data)
+                    images.append(path)
+                path = images[number - 1]
                 block.clear()
-                block.update(type='text', text=f'[Attached image {len(images)}: {path.name}]')
+                block.update(type='text', text=f'[Attached image {number}: {path.name}]')
         schema = {'type': 'object', 'properties': {
             'content': {'type': 'string'},
             'tool_calls': {'type': 'array', 'items': {'type': 'object', 'properties': {
                 'id': {'type': 'string'}, 'name': {'type': 'string'}, 'arguments': {'type': 'string'}},
                 'required': ['id', 'name', 'arguments'], 'additionalProperties': False}}},
             'required': ['content', 'tool_calls'], 'additionalProperties': False}
+        if payload.get('tools'):
+            def strict_arguments(value):
+                value = {key: item for key, item in value.items() if key!='default'}
+                if value.get('type')=='object':
+                    required = value.get('required', [])
+                    value['properties'] = {key: strict_arguments(item) if key in required else
+                        {'anyOf': [strict_arguments(item), {'type': 'null'}]}
+                        for key, item in value.get('properties', {}).items()}
+                    value.update(required=list(value['properties']), additionalProperties=False)
+                if 'items' in value:
+                    value['items'] = strict_arguments(value['items'])
+                for key in ('anyOf', 'oneOf'):
+                    if key in value:
+                        value[key] = [strict_arguments(item) for item in value[key]]
+                return value
+            choices = []
+            for entry in payload['tools']:
+                function = entry['function']
+                parameters = copy.deepcopy(function['parameters'])
+                # Bind source references before decoding; the host still verifies
+                # them against files. A read_frame expected SHA names its PNG.
+                for name in ('source_sha256','expected_sha256'):
+                    if (payload.get('candidate_source_sha256') and name in parameters.get('properties', {})
+                            and (name=='source_sha256' or function['name'] in {'write_source','write_slots','patch_source'})):
+                        parameters['properties'][name]['enum'] = [payload['candidate_source_sha256']]
+                        if name not in parameters.setdefault('required', []):
+                            parameters['required'].append(name)
+                choices.append({'type': 'object', 'properties': {
+                    'id': {'type': 'string'}, 'name': {'type': 'string', 'enum': [function['name']]},
+                    'arguments': strict_arguments(parameters)},
+                    'required': ['id', 'name', 'arguments'], 'additionalProperties': False})
+            schema['properties']['tool_calls']['items'] = {'anyOf': choices}
+            if scope.get('agent_work_dir'):
+                # The harness ends after a durable submit receipt, before another
+                # model turn. Until then each turn needs a virtual host-tool call.
+                single = {**schema['properties']['tool_calls'], 'minItems': 1, 'maxItems': 1}
+                readers = [choice for choice in choices if choice['properties']['name']['enum'][0]
+                           in {'read_source','read_evidence','read_frame','check_source'}]
+                schema['properties']['tool_calls'] = ({'anyOf': [single,
+                    {'type':'array','minItems':1,'items':{'anyOf':readers}}]} if readers else single)
         _write_json(schema_path, schema)
         task = {key: value for key, value in payload.items()
                 if key not in {'messages', 'codex_command', 'codex_overrides'}}
@@ -560,13 +613,22 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
         prompt_path.write_text(
             'Act as the model transport for ManiMind. Complete exactly ONE assistant turn in the conversation below. '
             'Respect its system/developer instructions and full message/tool-result history. '
-            'Do not use native Codex tools, read files, run commands, or change production state. '
+            'Native Codex execution is disabled. Request all production actions through the ManiMind JSON envelope. '
             'Return the required JSON envelope: content contains the requested answer verbatim '
             '(including JSON text when response_format requires JSON); tool_calls contains only requests '
-            'for the listed ManiMind tools, with unique IDs and arguments encoded as JSON strings. '
+            'for the listed ManiMind tools, with unique IDs and arguments as JSON OBJECTS matching their schemas. '
+            'Do not encode the arguments object as a JSON string. Use null for unused optional arguments. '
             'The host executes those tools and supplies their results in a later invocation. '
+            'The tools in task.tools ARE available through this JSON envelope even though native Codex tools are disabled. '
+            'Their read/write/render functions are executable host requests; do not refuse them for lacking native interfaces. '
+            'Return one tool call at a time, except independent read-only calls may share a batch. '
+            'Use empty content when requesting tools; historical claims that the host tools are unavailable are mistaken. '
+            'A source hash fixed by the schema is the current candidate reference; return its allowed value exactly. '
+            'For example, to render return {"content":"","tool_calls":[{"id":"render-1","name":"render_candidate",'
+            '"arguments":{"source_sha256":"the current SHA from the tool result"}}]}. '
+            'Request submit_candidate the same way once its receipt allows submission; do not claim the host tools are missing. '
             'Use an empty tool_calls array when answering without tools. '
-            'Attached images occur in the order of the image markers in messages.\n'
+            'Images are attached once in numbered order; repeated image markers refer to the same attachment.\n'
             + json.dumps(task, ensure_ascii=False, allow_nan=False), encoding='utf-8')
         command = [*(route.codex_command or ('codex',)), 'exec', '--json', '--ephemeral',
                    '--color', 'never', '--sandbox', 'read-only', '--skip-git-repo-check',
@@ -584,27 +646,51 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
         for path in images:
             command += ['--image', str(path)]
         command.append('-')
+        # Native CLI clients do not inherit Windows registry proxy settings.
+        # Match urllib's existing proxy discovery without changing global state.
+        environment = os.environ.copy()
+        for scheme, proxy in request.getproxies().items():
+            name = scheme.upper() + '_PROXY'
+            if scheme in {'http','https'} and name not in environment and name.lower() not in environment:
+                environment[name] = proxy
         try:
             result = run_logged_process(command, stdin_path=prompt_path, cwd=folder,
-                                        log_path=log_path, timeout=route.timeout_seconds)
+                                        log_path=log_path, timeout=route.timeout_seconds, env=environment)
         except OSError as exc:
             raise LLMRequestError('codex_cli_start_failed:' + redact_log(str(exc)), rejected=True) from exc
         except subprocess.TimeoutExpired as exc:
             raise LLMRequestError('codex_cli_timeout') from exc
-        if result.returncode:
-            startup_rejected = result.stdout.lstrip().startswith(('Error loading config.toml:', 'error: unexpected argument'))
-            raise LLMRequestError(f'codex_cli_exit_{result.returncode}:' + redact_log(result.stdout[-1500:]),
-                                  rejected=startup_rejected)
-        completed, thread_id = None, None
-        for line in log_path.read_text(encoding='utf-8').splitlines():
+        completed, failed, thread_id, output_seen = None, None, None, False
+        events = log_path.read_text(encoding='utf-8') if log_path.exists() else result.stdout
+        for line in events.splitlines():
             try:
                 event = json.loads(line)
             except ValueError:
+                continue
+            if not isinstance(event, dict):
                 continue
             if event.get('type') == 'thread.started':
                 thread_id = event.get('thread_id')
             if event.get('type') == 'turn.completed':
                 completed = event
+            if event.get('type') == 'turn.failed':
+                failed = event
+            if event.get('type') in {'item.started','item.updated','item.completed'}:
+                output_seen |= (event.get('item') or {}).get('type') != 'error'
+        # Only a terminal capacity rejection with no generated output is safe to
+        # retry. A matching log fragment or partial/completed answer is not proof.
+        if (failed and completed is None and not output_seen
+                and (not output_path.exists() or output_path.stat().st_size == 0)
+                and (failed.get('error') or {}).get('message','').startswith('Selected model is at capacity.')):
+            raise LLMRequestError('codex_cli_model_at_capacity:所选模型暂时满载，请稍后继续。',
+                rejected=True, retryable=True,
+                metadata={'codex_evidence':{'events':str(log_path),'response':str(output_path)}})
+        if result.returncode:
+            startup_rejected = result.stdout.lstrip().startswith(('Error loading config.toml:', 'error: unexpected argument'))
+            cause = ((failed or {}).get('error') or {}).get('message') or result.stdout[-1500:]
+            raise LLMRequestError(f'codex_cli_exit_{result.returncode}:' + redact_log(cause),
+                                  rejected=startup_rejected,
+                                  metadata={'codex_evidence':{'events':str(log_path),'response':str(output_path)}})
         if completed is None:
             raise LLMRequestError('codex_cli_completion_unknown')
         usage = dict(completed.get('usage') or {})
@@ -618,7 +704,9 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
             if not isinstance(envelope['content'], str) or not isinstance(envelope['tool_calls'], list):
                 raise ValueError('invalid_envelope')
             calls = [{'id': call['id'], 'type': 'function', 'function': {
-                'name': call['name'], 'arguments': call['arguments']}} for call in envelope['tool_calls']]
+                'name': call['name'], 'arguments': json.dumps({key:value for key,value in call['arguments'].items()
+                    if value is not None}, ensure_ascii=False) if isinstance(call['arguments'],dict)
+                    else call['arguments']}} for call in envelope['tool_calls']]
             response['choices'] = [{'message': {'content': envelope['content'], 'tool_calls': calls}}]
         except (OSError, ValueError, KeyError, TypeError, LLMRequestError):
             # Return before parsing so the completed turn's actual usage is durable.
@@ -744,6 +832,9 @@ def _chat_completions_request(
     }
     if response_format == "json_object":
         payload["response_format"] = {"type": "json_object"}
+        # JSON-mode providers require the output format in the messages too.
+        if 'json' not in (instructions+'\n'+prompt).lower():
+            payload['messages'][0]['content'] += '\nReturn exactly one valid JSON object.'
     from .execution_control import current_task
     resources = current_task()['profile']
     if resources['output_tokens'] is not None:

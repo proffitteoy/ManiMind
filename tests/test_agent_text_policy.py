@@ -96,6 +96,19 @@ def test_request_admission_skill_is_replaced_by_its_real_sqlite_behavior_check(t
     assert result['cache_reuses'] == 4 and result['network_requests'] == 0
 
 
+@pytest.mark.parametrize('narration_only',[False,True])
+def test_script_reviewer_receives_the_executable_audit_contract(tmp_path,narration_only):
+    import inspect
+    from manimind.prompt_system import build_prompt_bundle, script_audit_recipe
+    from manimind.production_quality import require_script_audit, require_narrative_audit
+    from manimind.models import PipelineStage
+    from test_context_assembly import _demo_plan
+    bundle=build_prompt_bundle(plan=_demo_plan(tmp_path),session_id='audit-contract',role_id='reviewer',
+        stage=PipelineStage.PLAN,recipe=script_audit_recipe(narration_only=narration_only),payload={})
+    assert inspect.getsource(require_script_audit) in bundle.system_prompt
+    assert inspect.getsource(require_narrative_audit) in bundle.system_prompt
+
+
 def test_all_recipe_factories_and_audio_contracts_work_without_markdown_instructions(tmp_path, monkeypatch):
     from manimind import prompt_system
     from manimind.models import PipelineStage

@@ -275,9 +275,18 @@ def run_dispatch_stage(
                 )
             except Exception as exc:
                 from ..execution_control import RequestBlocked
+                from ..agent_harness import CandidateRejected
+                from ..llm_client import LLMRequestError
                 exc.failure_context=entry['progress_context']
                 error_by_task_id[task.id]=exc
-                if isinstance(exc, RequestBlocked):
+                cause = exc
+                seen = set()
+                while cause is not None and id(cause) not in seen:
+                    seen.add(id(cause))
+                    if isinstance(cause, (RequestBlocked, CandidateRejected, LLMRequestError)):
+                        break
+                    cause = cause.__cause__ or cause.__context__
+                if cause is not None and isinstance(cause, (RequestBlocked, CandidateRejected, LLMRequestError)):
                     progress_event('task',task.id,'镜头制作',state='failed',detail=str(exc))
                     blocking_error = blocking_error or exc
                     stop_dispatch.set()

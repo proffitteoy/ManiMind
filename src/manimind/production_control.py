@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 
@@ -796,6 +797,30 @@ def require_prior_approvals(plan, state: dict) -> None:
                 raise RuntimeError('approved_sample_changed:'+sid)
 
 
+def revalidate_batch_coverage(plan, state: dict) -> None:
+    """Recover missing technical checks for completed media; never grant human approval."""
+    covered = {sid for a in state['approvals'] if a['checkpoint'] in {'batch','storyboard'}
+               for sid in a.get('targets',[]) if sid not in a.get('revoked_samples',[])}
+    missing = [s.id for s in plan.segments if s.id not in covered]
+    if not missing:
+        return
+    if not automatic_checkpoint('batch'):
+        raise RuntimeError('batch_approval_coverage_required')
+    require_prior_approvals(plan,state)
+    checks = []
+    for sid in missing:
+        tasks = [t for t in plan.execution_tasks if t.stage==PipelineStage.DISPATCH and t.id.startswith('render.'+sid+'.')]
+        if len(tasks)!=1 or tasks[0].status!=TaskStatus.COMPLETED or not _media_valid(plan,tasks[0].id):
+            raise RuntimeError('batch_media_validation_required:'+sid)
+        checks.append({'checkpoint':'batch','targets':[sid],
+                       'binding':checkpoint_binding(plan,'batch',[sid],state),
+                       'session_id':state['session_id'],'authority':'automated_checks',
+                       'validated_at':now(),'reason':'completed_media_revalidated',
+                       'version_refs':{key:ref for key,ref in state.get('versions',{}).items()
+                                       if key in {'script','spoken','audio','storyboard','preview'}}})
+    state['approvals'].extend(checks)
+
+
 def require_delivery_approval(plan) -> None:
     state = load_control(plan)
     required = set(CHECKPOINTS) - {'facts','batch'}
@@ -907,8 +932,7 @@ def prepare_dispatch(plan, state):
     """Freeze the current batch before any worker or caption thread starts."""
     action = state['action']
     state['batch_size'] = worker_limit('MANIMIND_BATCH_SIZE')
-    targets = state.get('targets') or (_pending_segments(plan) if review_mode()=='essential'
-                                      else _pending_segments(plan)[:state['batch_size']])
+    targets = state.get('targets') or _pending_segments(plan)[:state['batch_size']]
     # Keep the original exact targets frozen before starting either producer.
     state['active_work'] = work_list(plan,action,targets)
     plan.production_context.update(state)
@@ -980,10 +1004,19 @@ def rework_preview(plan, checkpoint: str, segment_id: str | None = None, shot_id
     if repairs is not None:
         if (not visual or segment_id or shot_id or not isinstance(repairs,list) or not repairs
                 or any(not isinstance(row,dict) or (row.get('kind') != 'title_only' and
-                       (set(row)!={'shot_id','reason'} or not isinstance(row['shot_id'],str)
+                       (set(row)!=({'kind','shot_id','reason'} if row.get('kind')=='timing_only' else {'shot_id','reason'}) or not isinstance(row['shot_id'],str)
                         or not isinstance(row['reason'],str) or not row['reason'].strip())) for row in repairs)):
             raise ValueError('visual_repairs_required:shot_id_and_reason_per_target')
+        from .production_assets import shot_view
+        timing_shots = (shot_view(plan,board.get('shots', []))
+                        if any(row.get('kind')=='timing_only' for row in repairs) else [])
         for repair in repairs:
+            if repair.get('kind') == 'timing_only':
+                shot = next((row for row in timing_shots if row.get('shot_id')==repair['shot_id']), {})
+                duration = shot.get('duration_seconds')
+                if (shot.get('renderer')!='manim' or type(duration) not in (int,float)
+                        or not math.isfinite(duration) or duration<=0):
+                    raise ValueError('timing_only_requires_measured_manim_shot')
             if repair.get('kind') == 'title_only':
                 from .swiss_production import title_only_slots
                 source = Path(plan.runtime_layout.output_dir)/'html'/str(repair.get('shot_id', ''))/str(repair.get('shot_id', ''))/'slots.json'
@@ -1134,8 +1167,23 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
             approval['binding']=checkpoint_binding(plan,'storyboard')
             approval['sample_bindings']={sid:checkpoint_binding(plan,'batch',[sid]) for sid in state.get('targets',[])}
         for feedback in state['feedback']:
+            if feedback.get('resolved'):
+                continue
             if (feedback['checkpoint']==checkpoint
                 or (checkpoint=='batch' and feedback.get('segment_id') in state.get('targets',[]))):
+                if checkpoint=='batch' and feedback['checkpoint']=='batch':
+                    requested = feedback.get('shot_targets')
+                    if requested is None and feedback.get('path'):
+                        path = Path(feedback['path']).resolve()
+                        root = Path(plan.runtime_layout.session_context_root).resolve()
+                        if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest()!=feedback['sha256']:
+                            raise ValueError('feedback_reference_changed')
+                        requested = json.loads(path.read_text(encoding='utf-8')).get('shot_targets')
+                    if requested:
+                        finished = set(feedback.get('resolved_shot_targets',[])) | set(state.get('targets',[]))
+                        feedback['resolved_shot_targets'] = [sid for sid in requested if sid in finished]
+                        feedback['resolved'] = len(feedback['resolved_shot_targets'])==len(requested)
+                        continue
                 feedback['resolved']=True
         state.update(status='ready',action=state['next_action'],active_work=None,shot_id=None)
         if checkpoint in {'batch','storyboard'}:
@@ -1143,7 +1191,7 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
             sync_routes(plan)
             state['batch_size'] = worker_limit('MANIMIND_BATCH_SIZE')
             pending = _pending_segments(plan)
-            targets = pending if review_mode()=='essential' else pending[:state['batch_size']]
+            targets = pending[:state['batch_size']]
             state['targets'] = targets
             state['action'] = 'batch' if targets else 'captions'
         if checkpoint == 'final':
@@ -1194,6 +1242,7 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
         _write_json(path,record);_write_json(folder/'latest.json',record)
         state['feedback'].append({'checkpoint':checkpoint,'target':target,'segment_id':segment_id,
                                   'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
+                                  **({'shot_targets':targets} if checkpoint in {'batch','final'} else {}),
                                   **({'authority':'independent_review'} if _automatic else {}),
                                   'resolved':False,'at':record['at']})
         action = checkpoint if checkpoint in {'facts','narrative','script','audio','storyboard'} else 'repair'

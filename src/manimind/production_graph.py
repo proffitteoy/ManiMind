@@ -136,6 +136,7 @@ def execute_stage(plan, state):
         state.update(status='ready',action='final',active_work=None)
         return
     if action == 'final':
+        control.revalidate_batch_coverage(plan,state)
         # Historical queued final nodes still prepare the caption part.
         from .caption_track import render_caption_track
         render_caption_track(plan,session_id)
@@ -146,6 +147,7 @@ def execute_stage(plan, state):
         state['preview']['input_binding'] = control.checkpoint_binding(plan, 'final', control=state)
         return control.wait_for_review(plan,state,'final','delivery')
     if action == 'delivery':
+        control.revalidate_batch_coverage(plan,state)
         state['delivery'] = package.run_delivery_stage(plan,session_id)
         state.update(status='complete',action='delivery',active_work=None)
         return

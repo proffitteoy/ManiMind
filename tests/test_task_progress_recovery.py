@@ -70,10 +70,10 @@ def test_api_task_list_rebuild_preserves_progress_without_writing_graph(plan, mo
     seed_checkpoint(plan, [task.to_dict()])
     build = common.build_plan_from_manifest_payload
     built = []
+    monkeypatch.setattr('manimind.workflow.build_runtime_layout', lambda _: deepcopy(plan.runtime_layout))
 
     def build_in_temporary_layout(payload):
         result = build(payload)
-        result.runtime_layout = deepcopy(plan.runtime_layout)
         built.append(result)
         return result
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+from html.parser import HTMLParser
 import json
 import math
 from pathlib import Path
@@ -80,10 +81,36 @@ def skill_context(chart_type: str | None = None) -> dict:
     context = {'source': source,
                'font_paths': {p.stem: str(p.resolve()) for p in sorted((SKILL/'fonts').glob('*.ttf'))},
                'references': {'component_css': component_css},
-               'available_chart_types': CHART_TYPES, 'available_compositions':COMPOSITIONS}
+               'available_chart_types': CHART_TYPES, 'available_compositions':COMPOSITIONS,
+               'slot_contract': {
+                   'fields': {'css': '非空、仅以 #shot-content 后代选择器作用于内容的 CSS',
+                              'markup': 'HTML 片段内必须有真实元素 id="head" 与 id="chart"；不是 JSON 顶层键',
+                              'cue_code': '非空 JS；使用母版 on/tws 与局部 $/$$，不改写全局引擎或注册 timeline'},
+                   'cue_api': {'schedule': 'on(time_ms, () => { /* 当前镜头动作 */ });',
+                               'tween': 'tws.push({t:start_ms,d:duration_ms,f:p=>{/* p 从0到1 */},e:eo});',
+                               'easing': 'eo、ei、eio 由母版提供；时间单位都是毫秒。',
+                               'selectors': '$ 和 $$ 只在 #shot-content 内查询。',
+                               'forbidden': 'window/globalThis/document/performance/eval/Function/fetch/setTimeout/setInterval/requestAnimationFrame/tick/DUR/t0/paused/cues/__timelines；不得输出 script/style/html/head/body 标签。'},
+                   'required_markup': '<div id="head"></div><div id="chart">当前镜头图形</div>',
+                   'composition': 'chart 元素及其内部组件须满足当前 swiss_shot.composition 的 required 类名',
+                   'tools': '优先 write_slots(css, markup, cue_code)；局部修改用 patch_source(field="markup"/"css"/"cue_code", old, new)，不自行编码 JSON。'}}
     if chart_type and chart_type not in CHART_TYPES:
         raise ValueError('swiss_unknown_chart_type')
     return context
+
+
+def shot_plan_contract() -> dict:
+    fields=('shot_id','segment_id','start_seconds','end_seconds','chart_type','page_class',
+            'composition','title','selection_reason','source','narration_quote','visual_action')
+    properties={name:{'type':'string','minLength':1} for name in fields}
+    properties.update(start_seconds={'type':'number','minimum':0},end_seconds={'type':'number','minimum':0},
+        chart_type={'type':'string','enum':list(CHART_TYPES)},
+        page_class={'type':'string','enum':['A','B']},composition={'type':'string','enum':list(COMPOSITIONS)})
+    return {'type':'object','required':['swiss_shots'],'properties':{'swiss_shots':{
+        'type':'array','minItems':1,'items':{'type':'object','required':list(fields),'properties':properties}}},
+        'description':'每镜逐字使用输入 entries.segment_id，使用片段内秒数，从0连续覆盖实测时长；'
+            '每镜最长45秒，片段不少于15秒时每镜至少15秒。narration_quote 必须逐字取自当前 entry.narration，'
+            '保留原始 LaTeX。source 说明当前讲稿或输入已有证据，不捏造来源。不得改写正文或声音。'}
 
 
 def validate_shot_plan(shots: list[dict], entries: list[dict], *, normalize=False) -> list[dict]:
@@ -91,7 +118,18 @@ def validate_shot_plan(shots: list[dict], entries: list[dict], *, normalize=Fals
 
     Archived plans and media receipts must already use canonical coordinates.
     """
+    contract=shot_plan_contract()
+    required=contract['properties']['swiss_shots']['items']['required']
     def fail(code, **detail):
+        missing=[]
+        for index,row in enumerate(shots if isinstance(shots,list) else []):
+            if isinstance(row,dict):
+                fields=[name for name in required if row.get(name) is None
+                        or isinstance(row.get(name),str) and not row[name].strip()]
+                if fields:
+                    missing.append({'index':index,'shot_id':row.get('shot_id'),
+                                    'segment_id':row.get('segment_id'),'fields':fields})
+        detail.update(output_contract=contract,missing_fields_by_shot=missing)
         raise ValueError(code+':'+json.dumps(detail, ensure_ascii=False))
 
     if not isinstance(shots, list) or not shots or any(not isinstance(s, dict) for s in shots):
@@ -181,22 +219,60 @@ def compose_shot(slots: dict, shot: dict) -> str:
         cleaned = re.sub(r'xmlns="http://www.w3.org/2000/svg"', '', markup)
         if re.search(r'</?(?:script|style|html|head|body|iframe|link)\b|\bon\w+\s*=|(?:https?:)?//', cleaned, re.I):
             raise ValueError('swiss_markup_outside_slot')
-    if not all(re.search(rf'id=[\"\']{key}[\"\']', markup) for key in ('head', 'chart')):
-        raise ValueError('swiss_head_and_chart_required')
+    elements = []
+    parser = HTMLParser()
+    markup_lines = markup.splitlines(keepends=True)
+    def collect_element(tag, attrs):
+        line, column = parser.getpos()
+        offset = sum(map(len, markup_lines[:line-1])) + column
+        element = parser.get_starttag_text()
+        elements.append({'element': element, 'actual': dict(attrs).get('id'),
+                         'field_offset': offset, 'field_end_offset': offset+len(element),
+                         'field_line': line})
+    parser.handle_starttag = parser.handle_startendtag = collect_element
+    parser.feed(markup)
+    required = {key: next((node for node in elements if node['actual']==key), None)
+                for key in ('head', 'chart')}
+    missing = [key for key, node in required.items() if node is None]
+    if missing:
+        issues = []
+        for key in missing:
+            near = next((node for node in elements if node['actual'] and
+                         node['actual'].endswith(('-'+key, '_'+key))), None)
+            issues.append({'field': 'markup', 'json_path': '$.markup', 'selector': '#'+key,
+                           'attribute': 'id', 'expected': key,
+                           **(near or {'element': None, 'actual': None})})
+        error = ValueError('swiss_head_and_chart_required')
+        error.quality_diagnostic = {'stage': 'source_check', 'field': 'markup', 'json_path': '$.markup',
+            'missing_ids': missing, 'received_ids': [node['actual'] for node in elements if node['actual']],
+            'misplaced_top_level_fields': [key for key in ('head', 'chart') if key in slots],
+            'issues': issues,
+            'next_step': '仅修改 $.markup 字符串内对应 HTML 元素的 id，使其分别为 head 和 chart；'
+                         'JSON 顶层 head/chart 键不能满足校验。用当前 SHA 做唯一片段补丁；每次补丁会立即复验。'}
+        raise error
     layer = re.sub(r'<!--[\s\S]*?-->', '', markup)
-    chart = re.search(r'<[^>]+\bid=[\"\']chart[\"\'][^>]*>', layer)
+    chart = required['chart']
     composition = shot.get('composition')
     if not isinstance(composition,str) or composition not in COMPOSITIONS:
         raise ValueError('swiss_composition_required')
     classes = {name for value in re.findall(r'\bclass=[\"\']([^\"\']*)[\"\']',layer) for name in value.split()}
     if composition=='card':
-        inner = re.match(r'\s*(<[^>]+>)', layer[chart.end():]) if chart else None
-        if (not chart or not re.search(r'class=[\"\'][^\"\']*\bcardFrame\b', chart[0])
+        inner = re.match(r'\s*(<[^>]+>)', re.sub(r'<!--[\s\S]*?-->', '', markup[chart['field_end_offset']:]))
+        if (not re.search(r'class=[\"\'][^\"\']*\bcardFrame\b', chart['element'])
                 or not inner or not re.search(r'class=[\"\'][^\"\']*\bcardInner\b', inner[1])):
             raise ValueError('card_wall_components_required')
     elif not set(COMPOSITIONS[composition]['required']) <= classes:
-        raise ValueError('swiss_composition_components_required:'+composition)
-    elif chart and re.search(r'class=[\"\'][^\"\']*\bcardFrame\b',chart[0]):
+        expected = list(COMPOSITIONS[composition]['required'])
+        error = ValueError('swiss_composition_components_required:'+composition)
+        error.quality_diagnostic = {'stage':'source_check','field':'markup','json_path':'$.markup',
+            'composition':composition,'missing_classes':sorted(set(expected)-classes),
+            'issues':[{'field':'markup','json_path':'$.markup','element':chart['element'],
+                       'actual':sorted(classes),'expected':expected,
+                       'field_offset':chart['field_offset'],'field_end_offset':chart['field_end_offset']}],
+            'next_step':'保留当前组合与内容，在 $.markup 中使用所列组合组件类与对应结构；'
+                        '一次补齐全部 missing_classes，使用当前 SHA 做一个最小补丁。'}
+        raise error
+    elif re.search(r'class=[\"\'][^\"\']*\bcardFrame\b',chart['element']):
         raise ValueError('swiss_composition_outer_frame_forbidden:'+composition)
     if re.search(r':root|(?:^|[,}\s])(?:body|html)\b|#(?:stage|cam|hud|introZ|chap|src)\b|@|</|url\(', css, re.I):
         raise ValueError('swiss_css_changes_chassis')
@@ -207,16 +283,32 @@ def compose_shot(slots: dict, shot: dict) -> str:
     if '</' in cues or re.search(r'\b(?:window|globalThis|document|performance|eval|Function|fetch|setTimeout|setInterval|requestAnimationFrame|tick|DUR|t0|paused|cues)\b|__timelines', code):
         raise ValueError('swiss_cue_changes_chassis')
     # All generated CSS selectors must stay inside the editable layer.
-    for selector in re.findall(r'(?:^|})([^{}]+)\{', css):
-        if any(not s.strip().startswith('#shot-content ') for s in selector.split(',')):
-            raise ValueError('swiss_css_must_be_scoped')
+    issues = []
+    for match in re.finditer(r'(?:^|})([^{}]+)\{', css):
+        offset = match.start(1)
+        for part in match[1].split(','):
+            selector = part.strip()
+            begin = offset+len(part)-len(part.lstrip())
+            if not selector.startswith('#shot-content '):
+                issues.append({'field':'css','json_path':'$.css','selector':selector,
+                    'actual':selector,'expected':'#shot-content '+selector,
+                    'field_offset':begin,'field_end_offset':begin+len(selector),
+                    'field_line':css.count('\n',0,begin)+1})
+            offset += len(part)+1
+    if issues:
+        error = ValueError('swiss_css_must_be_scoped')
+        error.quality_diagnostic = {'stage':'source_check','field':'css','json_path':'$.css',
+            'issue_count':len(issues),'issues':issues,
+            'next_step':'仅修改 $.css 中列出的选择器，使每个以 #shot-content 空格开头；'
+                        '用 read_source(field="css") 读取并以当前 SHA 做唯一片段补丁。'}
+        raise error
     if re.search(r'\bid=[\"\'](?:stage|cam|hud|introZ|chap|src|shot-content)[\"\']', markup):
         raise ValueError('swiss_reserved_id')
     # Retain old nodes for existing cue selectors, but give the real heading one
     # owner. Worker-specific classes, letter reveals or dark text cannot hide it.
-    heading = re.search(r'<[^>]+\bid=[\"\']head[\"\'][^>]*>', markup)
+    heading = required['head']
     title = '<div data-manimind-title role="heading" aria-level="2">'+html.escape(shot['title'])+'</div>'
-    markup = markup[:heading.end()]+title+markup[heading.end():]
+    markup = markup[:heading['field_end_offset']]+title+markup[heading['field_end_offset']:]
     document = (SKILL/'assets/template.html').read_text(encoding='utf-8-sig')
     # 保留所选卡片墙的原始CSS和底盘，只替换原片内容和专用cue。
     document = re.sub(r'<link\b[^>]*>', '', document)
@@ -322,7 +414,11 @@ def require_swiss_evidence(entry: dict) -> None:
         duration = shot['end_seconds']-shot['start_seconds']
         tolerance=max(.08,1/report.get('fps',30)+.001)
         if len(set(times)) < 4 or any(not any(abs(t-duration*f) <= tolerance for t in times) for f in KEY_FRACTIONS):
-            raise ValueError('swiss_four_key_frames_required')
+            error=ValueError('swiss_four_key_frames_required')
+            error.quality_diagnostic={'stage':'qa_sampling','shot_id':shot['shot_id'],
+                'expected_frame_times':[duration*f for f in KEY_FRACTIONS],
+                'actual_frame_times':times,'tolerance_seconds':tolerance}
+            raise error
 
 
 def require_swiss_review(checks: list[dict], evidence: list[dict]) -> None:

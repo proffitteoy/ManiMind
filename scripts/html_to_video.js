@@ -123,7 +123,10 @@ async function captureFrames(page, opts, errors, report) {
   if (!Number.isFinite(duration) || duration <= 0) throw new Error('Invalid timeline duration');
   const frameTimes = opts.sampleFractions
     ? opts.sampleFractions.map(f => duration * f)
-    : Array.from({length: Math.ceil(duration * opts.fps)}, (_, i) => i / opts.fps);
+    // Floating-point multiplication can round an integral frame count upward
+    // (16.1 * 30 = 483.00000000000006). Exclude only times at the endpoint.
+    : Array.from({length: Math.ceil(duration * opts.fps)}, (_, i) => i / opts.fps)
+      .filter(time => time < duration);
   const totalFrames = frameTimes.length;
   if (!totalFrames || frameTimes.some(t => !Number.isFinite(t) || t < 0 || t >= duration)) {
     throw new Error('Invalid sample frame range');

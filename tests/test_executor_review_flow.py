@@ -916,6 +916,34 @@ def test_dispatch_failure_keeps_successful_evidence(prepared_review, monkeypatch
     assert any(item["metadata"].get("dispatch_decision") == "failed" for item in evidence)
 
 
+@pytest.mark.parametrize('wrapped',[False,True])
+def test_exhausted_worker_stops_new_dispatch_instead_of_spending_on_the_whole_batch(prepared_review, monkeypatch, wrapped):
+    from types import SimpleNamespace
+    from manimind.agent_harness import CandidateRejected
+    from manimind import agent_harness, worker_adapters
+    from manimind.artifact_store import output_path_for_key
+    seen=[]
+    failure=CandidateRejected('agent_content_repair_limit:swiss_head_and_chart_required')
+    def exhausted(**kwargs):
+        raise failure
+    monkeypatch.setattr(agent_harness,'run_worker_agent',exhausted)
+    def fail(**kwargs):
+        seen.append(kwargs['task'].id)
+        if wrapped:
+            return worker_adapters._generate_worker_candidate(cfg=None,role_id=kwargs['task'].owner_role,
+                bundle=SimpleNamespace(system_prompt='fixture',user_prompt='fixture'),validate=lambda _:None,
+                checked={},artifacts=lambda:[],source_check=None)
+        raise failure
+    monkeypatch.setattr(dispatch_stage,'render_with_worker',fail)
+    monkeypatch.setattr(dispatch_stage,'bounded_map',lambda fn,items,**kwargs:[fn(item) for item in items])
+    with pytest.raises((CandidateRejected,worker_adapters.WorkerExecutionError)) as caught:
+        dispatch_stage.run_dispatch_stage(plan=prepared_review,session_id='session-1',call_role=role_executor.call_json_role)
+    assert (caught.value.__cause__ is failure if wrapped else caught.value is failure) and len(seen)==1
+    path=output_path_for_key(prepared_review,'session-1',f'{prepared_review.project_id}.review.evidence')
+    rows=json.loads(path.read_text(encoding='utf-8'))['render_evidence']
+    assert any(row['metadata'].get('blocked_reason')=='dispatch_stopped_after_blocked_request' for row in rows)
+
+
 def test_dispatch_uses_the_supplied_role_engine_for_legacy_shot_planning(prepared_review, monkeypatch):
 
     original = role_executor.call_json_role

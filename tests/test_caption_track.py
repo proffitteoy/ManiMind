@@ -90,6 +90,22 @@ def test_generated_scene_keeps_prose_as_data():
     assert json.loads(ast.literal_eval(assignment.value.args[0]))['entries'][0]['text']==text
 
 
+@pytest.mark.parametrize('text',['   ','\n\n','\t \n'])
+def test_generated_scene_keeps_whitespace_runs_as_layout_without_shaping_empty_text(text):
+    import re
+    tree=ast.parse(captions.caption_scene_source(captions.caption_plan(*inputs())))
+    scene=next(node for node in tree.body if isinstance(node,ast.ClassDef))
+    construct=next(node for node in scene.body if isinstance(node,ast.FunctionDef) and node.name=='construct')
+    make=next(node for node in construct.body if isinstance(node,ast.FunctionDef) and node.name=='make_caption')
+    def reject_empty_shaping(*args,**kwargs):
+        pytest.fail('whitespace-only text must remain layout advances, without calling Manim Text')
+    namespace={'re':re,'DATA':captions.caption_plan(*inputs()),'WORD_PATTERN':captions._WORD_PATTERN,
+        '_caption_wrap':captions._caption_wrap,'config':SimpleNamespace(frame_width=16,frame_height=2.4),
+        'VGroup':lambda *items:list(items),'Text':reject_empty_shaping}
+    exec(compile(ast.Module(body=[make],type_ignores=[]),'caption-make-test','exec'),namespace)
+    assert namespace['make_caption'](text,[{'text':text}])==[]
+
+
 def test_changed_track_bytes_or_inputs_cannot_reuse_receipt(tmp_path,monkeypatch):
     root=tmp_path/'outputs';root.mkdir()
     track=root/'captions.mov';track.write_bytes(b'original caption movie')
@@ -199,6 +215,29 @@ def test_asr_captions_keep_written_math_and_english_tokens_whole(tmp_path):
     assert ''.join(chunks)==text
     assert all(any(token in chunk for chunk in chunks) for token in ('$x^2$','Transformer','3.14%'))
     assert all('squared' not in chunk for chunk in chunks)
+
+
+def test_markdown_spacing_does_not_exhaust_the_measured_caption_cut_budget(tmp_path):
+    from manimind.manuscript import math_spans
+    formula='$$\n'+r'\boxed{\dim\ker\Delta_k=\beta_k.}'+'\n$$'
+    text='\n\n'+formula+'\n\n'+r'其中，$\beta_k$ 是第 $k$ 阶 Betti 数。按照惯例，零阶 Betti 数记录连通分支的数量，一阶 Betti 数记录独立的一维洞的数量。'
+    readings=['拉普拉斯算子下标 k 的核的维数等于贝塔下标 k。','贝塔下标 k','k']
+    replacements=[{'start_char':span['start_char'],'end_char':span['end_char'],
+        'written':text[span['start_char']:span['end_char']],'spoken':reading,'kind':'mathematics'}
+        for span,reading in zip(math_spans(text,strict=True),readings)]
+    actual='拉普拉斯算子下标k的上标ij的核的为数等于β下标k其中β下标k是dk接Betty数按照惯例临阶拜提树记录联通分支的数量一阶拜提树记录独立的一维洞的数量'
+    plan,script=measured_inputs(tmp_path,text,replacements=replacements,tokens=list(actual))
+    before={p:p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+    view=captions.caption_timeline(plan,script)
+    span=view['segments']['s1']
+    assert not span['confirmed'] and span['timing_authority']=='verified_asr'
+    assert ''.join(row['text'] for row in span['sentences'])==text
+    assert len(span['sentences'])>1 and any(formula in row['text'] for row in span['sentences'])
+    assert all(row['source']=='asr_boundary' for row in span['sentences'])
+    for row in span['sentences']:
+        assert any(abs(row['start_seconds']-(i*.2+.1))<1/16000 for i in range(len(actual)))
+        assert any(abs(row['end_seconds']-(i*.2+.2))<1/16000 for i in range(len(actual)))
+    assert {p:p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}==before
 
 
 def test_dense_multiline_formula_uses_its_measured_reading_without_a_source_length_cut(tmp_path):

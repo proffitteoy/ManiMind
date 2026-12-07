@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from functools import wraps
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -56,7 +57,7 @@ def _inspect_video(path, shared_context, *, include_storyboard_events=True, **kw
         events = [duration*beat['end_fraction'] for beat in board.get('visual_beats', [])
                   if isinstance(beat.get('end_fraction'), (int,float)) and 0<=beat['end_fraction']<=1]
         if events:
-            kwargs['key_times'] = sorted(set(events))
+            kwargs['key_times'] = sorted(set([*kwargs.get('key_times', []), *events]))
     with render_measurement(phase='qa'):
         with scheduler.slot('qa', str(path)) if scheduler else nullcontext():
             quality = inspect_video(path, **kwargs)
@@ -1098,6 +1099,17 @@ class ManimWorkerAdapter:
                     shutil.copyfile(frozen_video,output_mp4)
                 checked.update(render_key=render_key, render_reused=reused)
                 checked['quality'] = _inspect_video(frozen_video,shared_context)
+                expected = _storyboard_entry(shared_context,segment.id).get('duration_seconds')
+                actual = checked['quality'].get('duration_seconds')
+                if expected is not None and actual is not None:
+                    if not math.isfinite(actual) or actual<=0 or abs(actual-expected)>1:
+                        error=WorkerExecutionError(f'manim_duration_mismatch:actual={actual}:expected={expected}:tolerance=1')
+                        error.quality_diagnostic={'stage':'manim_render','issues':[{
+                            'reason':'locked_audio_duration_mismatch',
+                            'metrics':{'actual_seconds':actual,'expected_seconds':expected,'tolerance_seconds':1}}],
+                            'next_step':'仅修正当前场景的播放和等待安排，使总时长匹配锁定音轨区间；'
+                                        '保留图形、文字与实测cue时间，不修改录音或用后期变速跳过校验。'}
+                        raise error
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
                 from .failure import failure_feedback
                 feedback = failure_feedback(exc)

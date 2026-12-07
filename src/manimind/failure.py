@@ -63,9 +63,11 @@ def failure_feedback(error: Exception) -> dict[str, Any]:
 def worker_failure_category(feedback: dict, tool_name: str) -> str:
     """Separate known execution failures from candidate defects before any summary is shortened."""
     if feedback.get('category'):return feedback['category']
-    if tool_name=='read_evidence':return 'evidence_access'
     if feedback.get('message','').startswith(('candidate_source_changed_or_missing','source_edit_requires_its_own_tool_batch')):
         return 'source_conflict'
+    if tool_name=='read_evidence' or (tool_name=='read_frame' and feedback.get('message','').startswith(
+            ('frame_not_registered','frame_index_not_registered','frame_reference_conflict'))):
+        return 'evidence_access'
     diagnostics=feedback.get('quality_diagnostics',[])
     stages={feedback.get('stage'),*[row.get('stage') for row in diagnostics]}
     if tool_name in {'write_source','patch_source','check_source'} or 'source_check' in stages:return 'source_repair'
@@ -74,6 +76,8 @@ def worker_failure_category(feedback: dict, tool_name: str) -> str:
     source_types={'SyntaxError','NameError','TypeError','AttributeError','AssertionError','IndexError','KeyError'}
     if (source_types.intersection(feedback.get('cause_types',[])) or any(token in detail for token in (
             'syntaxerror:','nameerror:','typeerror:','attributeerror:','assertionerror:','indexerror:','keyerror:',
+            'cannot read properties of undefined','cannot read properties of null',
+            'cannot set properties of undefined','cannot set properties of null',
             'latex error','undefined control sequence','pageerror:','console:','error initializing filter'))):
         return 'source_repair'
     if stages.intersection({'preflight','visual_quality'}):return 'media_quality'
@@ -111,7 +115,7 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
         return FailureCategory.REQUEST_LIMIT
     if 'http_401' in lowered or 'http_403' in lowered:
         return FailureCategory.REQUEST_AUTH
-    if 'http_429' in lowered:
+    if 'http_429' in lowered or 'codex_cli_model_at_capacity' in lowered:
         return FailureCategory.RATE_LIMITED
     if 'output_truncated' in lowered:
         return FailureCategory.OUTPUT_TRUNCATED
@@ -184,6 +188,8 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
     }
     stopped=isinstance(reason,KeyboardInterrupt) or 'stop_requested' in text or 'execution_stop' in text
     message='已停止本轮执行，合格缓存和检查点已保留。' if stopped else messages.get(category,'这一部分未完成，已保存诊断和可复用结果。')
+    if 'codex_cli_model_at_capacity' in text:
+        message='所选模型暂时满载，已有产物和请求记录保留；稍后输入“继续”可重试。'
     local_timeout=(category==FailureCategory.TIMEOUT and 'codex_cli_timeout' not in text
                    and any(row['type']=='TimeoutExpired' for row in chain))
     if local_timeout:message='本地工具执行超时，候选与已有产物保留，由执行 Agent 核对工具诊断并恢复。'

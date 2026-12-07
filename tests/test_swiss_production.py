@@ -61,12 +61,88 @@ def test_planned_filter_scene_cannot_silently_become_another_card():
         compose_shot(swiss_slots(),shot)
 
 
+def test_missing_composition_components_are_all_reported_in_the_markup_field():
+    shot=shot_plan_reply([entry(6)])['swiss_shots'][0]
+    shot['composition']='wall'
+    with pytest.raises(ValueError,match='composition_components_required:wall') as caught:
+        compose_shot(swiss_slots(),shot)
+    diagnostic=caught.value.quality_diagnostic
+    assert diagnostic['field']=='markup' and diagnostic['json_path']=='$.markup'
+    assert diagnostic['missing_classes']==['sc','slot','tpl-wall']
+    assert set(diagnostic['issues'][0]['expected'])=={'tpl-wall','slot','sc'}
+
+
+def test_required_ids_report_the_markup_elements_instead_of_top_level_keys():
+    slots = swiss_slots()
+    slots['markup'] = slots['markup'].replace('id="head"', 'id="shot-head"').replace('id="chart"', 'id="shot-chart"')
+    slots.update(head=1, chart=1)
+    with pytest.raises(ValueError, match='swiss_head_and_chart_required') as caught:
+        compose_shot(slots, shot_plan_reply([entry(18)])['swiss_shots'][0])
+    diagnostic = caught.value.quality_diagnostic
+    assert diagnostic['json_path']=='$.markup' and diagnostic['missing_ids']==['head','chart']
+    assert diagnostic['misplaced_top_level_fields']==['head','chart']
+    for issue, expected in zip(diagnostic['issues'], ('head','chart')):
+        assert issue['field']=='markup' and issue['attribute']=='id'
+        assert issue['actual']=='shot-'+expected and issue['expected']==expected
+        assert slots['markup'][issue['field_offset']:issue['field_end_offset']]==issue['element']
+
+
+def test_css_scope_diagnostic_locates_every_unscoped_selector_without_editing_it():
+    slots=swiss_slots()
+    slots['css']+='\n.left,.right {opacity:1}\n#shot-content .good{opacity:1}\n.tail{opacity:1}'
+    before=copy.deepcopy(slots)
+    with pytest.raises(ValueError,match='swiss_css_must_be_scoped') as caught:
+        compose_shot(slots,shot_plan_reply([entry(18)])['swiss_shots'][0])
+    diagnostic=caught.value.quality_diagnostic
+    assert diagnostic['field']=='css' and diagnostic['json_path']=='$.css'
+    assert [issue['actual'] for issue in diagnostic['issues']]==['.left','.right','.tail']
+    for issue in diagnostic['issues']:
+        assert slots['css'][issue['field_offset']:issue['field_end_offset']]==issue['actual']
+        assert issue['expected']=='#shot-content '+issue['actual']
+    assert slots==before
+
+
+@pytest.mark.parametrize('fake', ['<!-- <div id="head"></div> -->', '<div data-id="head"></div>'])
+def test_required_ids_must_belong_to_real_html_elements(fake):
+    slots = swiss_slots()
+    slots['markup'] = slots['markup'].replace('id="head"', 'id="other"')+fake
+    with pytest.raises(ValueError, match='swiss_head_and_chart_required') as caught:
+        compose_shot(slots, shot_plan_reply([entry(18)])['swiss_shots'][0])
+    assert caught.value.quality_diagnostic['missing_ids']==['head']
+
+
+def test_required_element_locations_survive_comments_and_attribute_whitespace():
+    slots = swiss_slots()
+    slots['markup'] = '<!-- title -->\n'+slots['markup'].replace('id="head"', 'id = "head"').replace('id="chart"', "id = 'chart'")
+    page = compose_shot(slots, shot_plan_reply([entry(18)])['swiss_shots'][0])
+    assert 'data-manimind-title' in page
+
+
 def test_shot_plan_requires_an_explicit_composition():
     row=entry(6)
     shots=shot_plan_reply([row])['swiss_shots']
     shots[0].pop('composition',None)
     with pytest.raises(ValueError,match='composition_required'):
         validate_shot_plan(shots,[row])
+
+
+def test_shot_plan_failure_lists_all_missing_fields_and_the_complete_output_contract():
+    row=entry(90)
+    shots=shot_plan_reply([row])['swiss_shots']
+    for shot in shots:
+        for field in ('page_class','selection_reason','source','narration_quote','visual_action'):
+            shot.pop(field)
+    before=copy.deepcopy(shots)
+    with pytest.raises(ValueError,match='swiss_chart_selection_required') as caught:
+        validate_shot_plan(shots,[row])
+    detail=json.loads(str(caught.value).split(':',1)[1])
+    missing=detail['missing_fields_by_shot']
+    assert len(missing)==len(shots)
+    assert all(set(item['fields'])=={'page_class','selection_reason','source','narration_quote','visual_action'} for item in missing)
+    schema=detail['output_contract']['properties']['swiss_shots']['items']
+    assert {'segment_id','page_class','selection_reason','source','narration_quote','visual_action'}<=set(schema['required'])
+    assert schema['properties']['page_class']['enum']==['A','B']
+    assert shots==before
 
 
 def test_skill_loads_full_workflow_and_selected_type_without_reading_gallery():
@@ -80,6 +156,9 @@ def test_skill_loads_full_workflow_and_selected_type_without_reading_gallery():
         assert f'#shot-content .lib-{component}' in css
     assert '#stage{' not in css and '<script>' not in css
     assert context['source']['style_id'] == 'ai-animation-card-wall-v1'
+    assert 'id="head"' in context['slot_contract']['required_markup']
+    assert 'id="chart"' in context['slot_contract']['required_markup']
+    assert 'write_slots' in context['slot_contract']['tools']
     assert context['source']['template_sha256'] == 'b49a44c2477cf9dcab250ed755bff29d58d4e1a9291017ef50d0d81f284f2067'
     assert len(context['font_paths']) == 3
     # Ten selected motifs and their motion recipe stay bounded; upstream pages are excluded.
