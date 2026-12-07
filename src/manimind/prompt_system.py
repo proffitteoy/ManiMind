@@ -128,10 +128,18 @@ def build_recipe_sections(
             lines.append(json.dumps({'output_schema':schema},ensure_ascii=False))
         elif recipe.response_contract:
             lines.append(recipe.response_contract)
+        if recipe.name in {'narrative-options', 'continuous-script', 'humanizer-editorial', 'script-repair'}:
+            lines.append('production_brief 是用户的创作指令：arrangement_guide 决定主线与解释顺序，'
+                         'focus_points 决定强调项。reference 用于核对相关事实、条件与来源，'
+                         '不把参考论文逐篇串成主线。发现事实冲突时明确指出，保留用户决定内容的权利。')
         if recipe.name=='narrative-options':
             import inspect
             from .context_assembly import validate_narrative_options
             lines.append(inspect.getsource(validate_narrative_options))
+        if recipe.name=='script-preflight':
+            import inspect
+            from .production_quality import require_script_audit, require_narrative_audit
+            lines.extend(inspect.getsource(fn) for fn in (require_script_audit, require_narrative_audit))
         if recipe.name in {'coordinator-storyboard','approved-visual-plan','audio-visual-plan',
                            'swiss-shot-plan','visual-preparation'}:
             import ast

@@ -743,6 +743,29 @@ def config():
     return LLMRuntimeConfig(route,route,route)
 
 
+@pytest.mark.parametrize('instruction_index',[0,1],ids=['prosody','prosody-audit'])
+def test_json_mode_prosody_requests_explicitly_request_json(plan,monkeypatch,instruction_index):
+    import io
+    from urllib.error import HTTPError
+    from manimind.prompt_system import narration_prosody_instructions
+    instructions=narration_prosody_instructions()[instruction_index]
+    captured=[]
+    def send(req,timeout):
+        payload=json.loads(req.data)
+        captured.append(payload)
+        assert payload['response_format']=={'type':'json_object'}
+        if not any('json' in message['content'].lower() for message in payload['messages']):
+            raise HTTPError(req.full_url,400,'Bad Request',{},io.BytesIO(
+                b'{"error":{"message":"Prompt must contain the word json to use json_object"}}'))
+        return Response({'choices':[{'message':{'content':'{"ok":true}'}}]})
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
+    with scope(plan):
+        result,_=generate_json_for_role(cfg=config(),role_id='coordinator' if instruction_index==0 else 'reviewer',
+            instructions=instructions,prompt='{"sentence":"保持正文，只处理断句。"}')
+    assert result=={'ok':True} and len(captured)==1
+    assert captured[0]['messages'][0]['content'].startswith(instructions)
+
+
 class Response:
     headers={}
     def __init__(self,payload):self.payload=payload

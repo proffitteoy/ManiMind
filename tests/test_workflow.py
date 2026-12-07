@@ -41,6 +41,28 @@ def test_creative_brief_roundtrips_through_the_existing_manifest_builder(manifes
     assert 'creative_brief' not in SourceBundle().to_dict()
 
 
+def test_manifest_readable_output_folder_keeps_project_state_id(manifest_payload, tmp_path, monkeypatch):
+    from manimind import workflow
+    from manimind.bootstrap import build_runtime_layout
+
+    monkeypatch.setattr(workflow, 'build_runtime_layout', lambda project: build_runtime_layout(project, root=tmp_path))
+    default = build_project_plan_from_manifest(manifest_payload)
+    manifest_payload['runtime_layout'] = {'output_dir': '2026-12-05_拉普拉斯算子'}
+    plan = build_project_plan_from_manifest(manifest_payload)
+    assert plan.runtime_layout.output_dir == str(tmp_path / 'outputs' / '2026-12-05_拉普拉斯算子')
+    assert plan.project_id == default.project_id
+    assert plan.runtime_layout.project_context_dir == default.runtime_layout.project_context_dir
+    assert build_project_plan_from_manifest(plan.to_dict()).runtime_layout == plan.runtime_layout
+    assert not (tmp_path / 'outputs').exists()
+
+
+@pytest.mark.parametrize('output_dir', ['', 42, '../elsewhere', 'nested/project'])
+def test_manifest_output_folder_cannot_escape_outputs(manifest_payload, output_dir):
+    manifest_payload['runtime_layout'] = {'output_dir': output_dir}
+    with pytest.raises(ValueError, match='invalid_output_dir'):
+        build_project_plan_from_manifest(manifest_payload)
+
+
 @pytest.mark.parametrize('brief', [None, [], {'central_question': '问题'},
     {'central_question': ' ', 'communication_goal': '目标'}])
 def test_invalid_creative_brief_is_rejected_before_production(brief):

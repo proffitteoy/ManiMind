@@ -240,6 +240,8 @@ def run_narrative_stage(*, plan, session_id, cfg, prompt_cache):
     from ..production_quality import source_fingerprint
     inputs = source_fingerprint(plan)
     context = load_summarize_context(plan, session_id)
+    from ..ingest import production_brief
+    context['production_brief'] = production_brief(load_source_context(plan)['docs'])
     options, _ = role_executor.call_json_role(cfg=cfg, plan=plan, session_id=session_id, role_id='planner',
         stage=PipelineStage.PLAN, task_id='plan.research_brief', recipe=narrative_options_recipe(),
         payload={'project_id': plan.project_id, 'creative_brief': plan.source_bundle.creative_brief,

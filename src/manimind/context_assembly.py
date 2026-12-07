@@ -142,6 +142,8 @@ def script_writer_payload(plan, payload: dict) -> dict:
         selected_content=selected,
         required_math_conditions=list(dict.fromkeys(c for item in selected for c in item['required_conditions'])),
         necessary_sources=[source for item in selected for source in item['sources']])
+    from .ingest import load_source_context, production_brief
+    result['production_brief'] = production_brief(load_source_context(plan)['docs'])
     task = payload.get('humanizer_task', {})
     measured = task.get('measured_feedback', {})
     result['humanizer_task'] = {key: task[key] for key in ('stage', 'candidate_sha256', 'presentation_policy') if key in task}

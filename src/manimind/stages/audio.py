@@ -32,7 +32,9 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
     source,source_sha=payload['full_narration'],payload['source_sha256']
     boundaries,source_spans=payload['paragraph_boundaries'],payload['source_spans']
     markup = payload['markup_replacements']
-    math_keys = {(s['start_char'],s['end_char'],s['written']) for s in payload['math_spans']}
+    math_formulas = {(s['start_char'],s['end_char'],s['written']):s['formula'].strip()
+                     for s in payload['math_spans']}
+    math_keys = set(math_formulas)
     chinese=payload['speech_policy']['math_language']=='zh-CN'
     span_keys={(s['start_char'],s['end_char'],s['written']) for s in source_spans}
     policy_sha = digest([5,instruction,review_instruction,payload])
@@ -81,7 +83,7 @@ def prepare_spoken_narration(plan, session_id: str, outline: list[dict], cfg=Non
                     'received_spoken':item['spoken']},ensure_ascii=False))
             terms[item['written']]=item['spoken']
             if chinese and item['kind']!='english':
-                identity=unicodedata.normalize('NFKC',item['written'])
+                identity=unicodedata.normalize('NFKC',math_formulas.get((start,end,item['written']),item['written']))
                 if (not re.search(r'[\u3400-\u9fff]',item['spoken'])
                         and not (re.fullmatch(r'[A-Za-z]',identity) and item['spoken']==identity)):
                     raise ValueError('spoken_reading_chinese_required:'+item['written'])

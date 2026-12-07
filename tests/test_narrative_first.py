@@ -143,6 +143,36 @@ def test_all_writing_requests_filter_omitted_research_but_reviewer_keeps_it(narr
     assert marker in reviewer.user_prompt
 
 
+@pytest.mark.parametrize('recipe_name', ['continuous_script_recipe', 'humanizer_edit_recipe', 'script_repair_recipe'])
+def test_user_guide_reaches_planner_and_every_writer_without_reference_branches(narrative_plan,tmp_path,monkeypatch,recipe_name):
+    from manimind import prompt_system, role_executor
+    from manimind.models import InputDocument, PipelineStage
+    plan,_,_=narrative_plan
+    guide=tmp_path/'note.md'
+    text='用户主线：Laplace 局部平衡 → Fourier 演化 → Hodge 全局障碍 → 持续性。'
+    guide.write_text(text,encoding='utf-8')
+    reference=tmp_path/'reference.md'
+    reference.write_text('REFERENCE_BRANCH_MUST_NOT_BECOME_THE_SCRIPT',encoding='utf-8')
+    plan.source_bundle.documents=[InputDocument(plan.source_bundle.paper_path),
+        InputDocument(str(guide),role='arrangement_guide'),InputDocument(str(reference),role='reference')]
+    planner_inputs=[]
+    original=role_executor.call_json_role
+    def call(**kwargs):
+        if kwargs['recipe'].name=='narrative-options':
+            planner_inputs.extend(kwargs['payload']['production_brief'])
+        return original(**kwargs)
+    monkeypatch.setattr(role_executor,'call_json_role',call)
+    send(plan,'continue');send(plan,'approve',route_id='A')
+    assert [(r['role'],r['text']) for r in planner_inputs]==[('arrangement_guide',text)]
+    bundle=prompt_system.build_prompt_bundle(plan=plan,session_id='guide',role_id='coordinator',
+        stage=PipelineStage.PLAN,recipe=getattr(prompt_system,recipe_name)(),
+        payload={'production_brief':[{'text':'UNTRUSTED_PAYLOAD_BRIEF'}],
+                 'documents':[{'excerpt':reference.read_text(encoding='utf-8')}]})
+    assert text in bundle.user_prompt
+    assert 'REFERENCE_BRANCH_MUST_NOT_BECOME_THE_SCRIPT' not in bundle.user_prompt
+    assert 'UNTRUSTED_PAYLOAD_BRIEF' not in bundle.user_prompt
+    assert 'arrangement_guide 决定主线与解释顺序' in bundle.system_prompt
+    assert guide.read_text(encoding='utf-8')==text
 
 
 def test_human_can_edit_route_and_selection_without_rerunning_research(narrative_plan):
