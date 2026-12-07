@@ -14,8 +14,19 @@ Copy [configs/pipeline.example.json](../configs/pipeline.example.json) to a new
 manifest and choose a new `project_id`. Reusing an ID reopens that project's
 state. Use ASCII letters, digits, `_` and `-` for IDs.
 
+Keep private inputs in `inputs/YYYY-MM-DD_topic/`, one folder per video.
+To use the same readable name for its output folder, set
+`"runtime_layout": {"output_dir": "2026-12-05_拉普拉斯算子"}` in the manifest.
+This selects a direct child of `outputs/` without changing the project ID,
+checkpoints or request ledger. Without this setting, the output folder uses the ID.
+
 Set `source_bundle.documents` to your files. `raw_material` supplies source
-content; `focus_points` supplies the desired emphasis. Paths are relative to the
+content; `focus_points` supplies the desired emphasis, `arrangement_guide` supplies
+the user's main line and explanation order, and `reference` supplies supporting
+evidence. Narrative planning, writing, editorial work and repairs receive the
+current user brief separately from reference excerpts. A note intended to lead
+the video should be marked `arrangement_guide`; placing it beside PDFs does not
+by itself assign that role. Paths are relative to the
 repository working directory. UTF-8 Markdown and plain text are supported;
 PDF text extraction requires `.[pdf]`. Scans need separately prepared text.
 See [PDF ingestion limits](../src/manimind/ingest.py).
@@ -66,6 +77,9 @@ Speech is a separate derived view. The program removes heading/list markers,
 emphasis and link destinations while retaining the heading text, prose, link
 labels and code contents. Each complete formula receives one pronunciation
 replacement and an independent audit using `speech_policy.math_language`.
+For Chinese math speech, a single Latin variable such as `$k$` keeps the exact
+letter `k` after removing the display delimiters; compound expressions still
+require Chinese readings for their mathematical operations and relations.
 Presentation syntax is never permission for a model to delete prose or skip a
 formula. Keep screen-only production directions outside the narration.
 
@@ -121,6 +135,9 @@ the primary base URL and wire API unless overridden. The review key falls back
 to `OPENAI_API_KEY`; the worker key must be supplied explicitly. Separate routes
 can use `MANIMIND_REVIEW_MODEL_BASE_URL`, `MANIMIND_REVIEW_API_KEY`,
 `MANIMIND_REVIEW_MODEL_WIRE_API` and the corresponding `MANIMIND_WORKER_*` fields.
+Chat Completions JSON mode also requires JSON to be requested in the messages.
+The client adds an explicit JSON-object instruction when neither message
+already mentions JSON, including narration prosody and its independent audit.
 
 Alternatively, install Codex CLI and complete `codex login`, then choose
 `codex_cli` independently for the primary, review and worker wire APIs. CLI routes
@@ -135,6 +152,36 @@ approval control. Its requests use the same durable ledger and unknown-result
 protection as API requests. Explicit per-response output-token caps block CLI
 before sending because `exec` cannot enforce them. Details and evidence paths
 are in the [architecture](../src/manimind/llm_client.py).
+An explicit CLI `turn.failed` capacity rejection with no generated output is
+recorded as rejected and uses the existing bounded retry. Partial answers,
+disconnects and unconfirmed failures retain the unknown-result protection.
+CLI source-hash arguments are constrained to the current candidate SHA and
+refreshed after edits; frame-image hashes retain their separate meaning. After
+a new CLI shot passes inspection, the harness commits that technical candidate
+without another model turn. Explicit user rework keeps its separate submit step,
+and final human approval remains required.
+
+CLI tool arguments use the host tools' JSON object schemas; the host performs
+wire encoding. HTML workers can call `write_slots(css, markup, cue_code)` and
+read or patch decoded slot text with `field="markup"`, `"css"` or `"cue_code"`.
+Each edit still requires the current source SHA, a unique patch match, and
+immediate validation. An exhausted worker stops further batch dispatch while
+retaining completed evidence, so the same contract failure is not repeated
+across every remaining shot.
+Registered keyframes also expose `frame_index`: `read_frame` can resolve the
+path and hash from this number while still checking the current source and
+image evidence. A mistyped frame reference does not consume source-repair rounds.
+Repeated identical CLI images share one attachment while retaining every history
+reference. After a new shot passes technical checks, its source is held for frame
+inspection and submission; further visual edits require explicit user rework.
+`MANIMIND_BATCH_SIZE` also applies in essential review mode. With a value of `1`,
+each shot is committed before the next starts, without adding a human checkpoint.
+The CLI schema permits one state-changing tool call per turn; independent reads
+can still be batched. Component diagnostics list every missing class in the
+affected markup field, and CSS diagnostics locate each unscoped selector.
+HTML frame sampling excludes the timeline endpoint even when floating-point
+rounding puts the nominal frame count just above an integer; a genuine partial
+last frame is retained. Explicit preflight fractions must still stay below `1`.
 
 Set these explicitly: the current code's compatibility defaults target a
 third-party endpoint and particular model IDs. A copied `.env` with blank keys
@@ -169,6 +216,12 @@ creates a separate project environment. Select it with
 `MANIMIND_MANIM_BACKEND=manimgl` and, if needed, `MANIMIND_MANIMGL_PATH`.
 CE imports `manim`; GL imports `manimlib`. Switching does not translate existing
 scene code. The transparent caption stage still needs Manim CE.
+
+For separate dated production folders, set optional
+`runtime_layout.output_dir` in the manifest, for example
+`{"output_dir":"2026-12-07_勾股定理"}`. The directory must be a direct child
+of `outputs/`; the immutable `project_id`, runtime state and request ledger keep
+their existing identity. Omitting this setting uses the project ID as before.
 
 ## 4. Choose narration and independent ASR
 
@@ -222,6 +275,16 @@ untimed drafts are references for later work. Local ASR starts after TTS exits;
 browser, Manim, FFmpeg and media checks share one local slot by default. Formal
 storyboarding still requires measured audio and full-take listening. The former
 `MANIMIND_STREAM_AUDIO` prefix-ASR/render mode is retired for new recordings.
+
+Shot component quotes must be exact substrings of the written Markdown covered
+by that shot, including the original LaTeX spelling. Failed component or math
+contracts are reported together with each affected shot's exact text and ranges
+to the existing planner repair loop. This feedback preserves the manuscript,
+recording and valid shot bindings; it does not rewrite quotes or waive checks.
+HTML shot planning receives the complete output contract before its first
+request, including IDs, local times, chart/page/composition choices and source
+quotes. A rejected response lists every shot's missing fields together with
+that contract, while keeping the timing and exact-quote checks in force.
 
 Setup and file checks do not validate a completed recording. See [本地声音路径](../src/manimind/tts.py).
 
@@ -288,11 +351,19 @@ start generation. These commands help inspect or advance a project:
 Use `--help` on a subcommand for its options. CLI approval / return commands must
 match the current checkpoint and version; do not fabricate approvals in JSON.
 `finalize` continues delivery after final approval and reuses the locked WAV.
-Its old `--tts-provider` option is retired; it cannot switch or regenerate audio.
+In the default automatic batch mode, final preparation and delivery revalidate
+completed media that lack a saved technical batch check. Source/media integrity
+and existing approvals must pass; this records only automatic technical checks
+and preserves the user's final approval. Stepwise review still requires its
+batch decisions.
+The old `finalize --tts-provider` option is retired; it cannot switch or regenerate audio.
 
 Captions and final delivery require valid measured timing bound to the current
 WAV. Human-confirmed sentence boundaries take precedence; verified ASR word
 boundaries can also supply caption timing without recording a human confirmation.
+Markdown whitespace does not consume the visible-text caption cut budget; cuts
+still require the same verified ASR word boundaries and content correspondence.
+Whitespace-only runs remain layout advances without shaping an empty glyph run.
 If alignment is incomplete, keep the recording and fix the timing; never
 estimate subtitle timestamps from text length. When analysis is unavailable,
 ordinary continuation retains its diagnostics; use explicit `production-realign`
@@ -322,6 +393,17 @@ Use actual shot IDs from your project's storyboard. Targeted repairs retain the
 recording, captions and unaffected shots. Optional transitions use existing
 measured pauses without shifting audio or captions; see the
 [repair and transition workflow](../src/manimind/production_control.py).
+Manim workers validate measured clip duration inside the candidate repair loop,
+using the same one-second tolerance as composition. A mismatch returns actual
+and expected seconds for a timing-only source repair before committing media.
+For a measured Manim shot, a return entry can explicitly use
+`{"kind":"timing_only","shot_id":"s05","reason":"Match the locked recording duration; preserve content."}`.
+After the measured duration and required frame checks pass, Codex CLI timing
+repairs commit the technical candidate without an extra model submission turn.
+Ordinary visual repairs can still inspect before editing; final viewing remains
+the user's decision.
+Multi-shot batch feedback stays active until every requested shot has completed;
+finishing the first batch does not clear instructions for the remaining shots.
 
 ## 6. Terminal workbench and optional API
 
@@ -359,11 +441,15 @@ The local API has production controls; keep it bound to loopback for this setup.
 | Symptom | Check |
 | --- | --- |
 | Missing model key or unexpected provider | Export all model routes in the launching process; Python does not read `.env` |
+| Codex CLI connection failure / SSE idle timeout | The CLI child receives discovered system HTTP/HTTPS proxies, including Windows proxy settings, while explicit proxy environment variables take priority. A terminal failure reports its actual message and retains transport evidence; an unknown result still requires reconciliation before retry. |
 | Empty or damaged PDF text | Inspect the original, supply prepared text for scans, and report missing coverage |
+| `PDF 转义兼容提示` | pypdf recovered nonstandard escape sequences. Repeated messages are counted per PDF extraction; other warnings and extraction failures remain visible. Check the extracted text against the source where needed. |
 | Missing browser / FFmpeg / Manim | Set executable paths and inspect `doctor`; a Python install does not install these system tools |
 | Audio cannot advance | Check full-take completion, independent ASR diagnostics, listening confirmation and measured timing separately |
 | Stale approval or changed inputs | Read current status and review the new version; do not clear the ledger or reuse an old approval |
+| `audit_unique_typed_checks_required` | Script reviewers receive the executable audit contract. Each `evidence_checks` entry needs a unique `name`, a `status` of `ok`, `block` or `missing`, and evidence. Editorial `type` checks do not replace these fields; a return recommendation still requires revision. |
 | Unknown API outcome | Inspect the request evidence and reconcile it before another send; a timeout does not prove the provider did no work |
+| `swiss_head_and_chart_required` | The required IDs belong to HTML elements inside `$.markup`. Worker diagnostics identify the element, current and expected ID, and its exact range in the saved JSON source. Top-level `head` / `chart` keys do not satisfy this check. Each source patch immediately reruns validation. |
 
 In the plain terminal, enter `帮助` for available commands, `请求列表` to list
 unresolved requests, `请求详情 16` to inspect the recorded transport evidence,

@@ -71,11 +71,11 @@ The current excerpt comes from the December 1, 2026 delivery of
 `speech-topology-20261130`, at **00:52.260–01:12.340**: moving samples on a sine
 wave trace a circle. It preserves the production animation, captions and
 narration, without new synthesis or a speed change. The local source is
-`outputs/speech-topology-20261130/final-with-captions.mp4`; it is not required
+`outputs/2026-11-30_从拓扑角度理解语音智能/workspace/final-with-captions.mp4`; it is not required
 to clone or use the project. To regenerate from that source, with FFmpeg on PATH:
 
 ```bash
-ffmpeg -ss 52.26 -i outputs/speech-topology-20261130/final-with-captions.mp4 -t 20.08 -map 0:v:0 -map 0:a:0 -vf "scale=960:-2" -c:v libx264 -preset slow -crf 23 -pix_fmt yuv420p -c:a aac -b:a 96k -movflags +faststart -map_metadata -1 -y docs/assets/delay-embedding.mp4
+ffmpeg -ss 52.26 -i "outputs/2026-11-30_从拓扑角度理解语音智能/workspace/final-with-captions.mp4" -t 20.08 -map 0:v:0 -map 0:a:0 -vf "scale=960:-2" -c:v libx264 -preset slow -crf 23 -pix_fmt yuv420p -c:a aac -b:a 96k -movflags +faststart -map_metadata -1 -y docs/assets/delay-embedding.mp4
 ffmpeg -i docs/assets/delay-embedding.mp4 -filter_complex "fps=10,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a" -loop 0 -y docs/assets/delay-embedding.gif
 ```
 
