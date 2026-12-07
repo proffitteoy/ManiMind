@@ -86,6 +86,9 @@ def _render_environment_key(backend, *, quality=None, executable=None, details=F
     if backend in {'html', 'svg'}:
         files += [root/'scripts/html_to_video.js', skill/'assets/template.html', skill/'export-bridge.js',
                   root/'package-lock.json']
+        if backend=='html':
+            files += [root/'configs/visual-style.json',skill/'references/components.css',
+                      Path(__file__).with_name('swiss_production.py')]
     else:
         files += [Path(os.environ.get('MANIMIND_MANIMGL_CONFIG', str(root/'manimgl.yml'))), root/'manim.cfg']
         if executable:
@@ -109,12 +112,16 @@ def _render_environment_key(backend, *, quality=None, executable=None, details=F
         'files': {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()},
         'tools': identities, 'fps': os.environ.get('MANIMIND_RENDER_FPS', '30') if backend in {'html','svg'} else None,
         'chrome_gpu': os.environ.get('MANIMIND_CHROME_GPU')}
+    if backend=='html':
+        from .swiss_production import CONTRACT_VERSION, COMPILER
+        inputs['compiler'] = {'version':CONTRACT_VERSION,'implementation':COMPILER}
     if details:
         fonts = str((skill/'fonts').resolve())
         assets = {name:value for name,value in inputs['files'].items() if str(Path(name).resolve()).startswith(fonts+os.sep)}
         return {'assets':assets,
                 'parameters':{key:inputs[key] for key in ('backend','quality','canvas','fps','chrome_gpu')},
                 'implementation':{'adapter':inputs['adapter'],'tools':inputs['tools'],
+                    **({'compiler':inputs['compiler']} if 'compiler' in inputs else {}),
                     'files':{name:value for name,value in inputs['files'].items() if name not in assets}}}
     return digest(inputs)
 
@@ -504,7 +511,8 @@ class HtmlWorkerAdapter:
         shared_context: dict[str, Any],
         prompt_cache: Any | None = None,
     ) -> WorkerRunResult:
-        from .swiss_production import compose_shot, skill_context, validate_shot_plan, sha, SKILL, KEY_FRACTIONS
+        from .swiss_production import (compose_shot, skill_context, validate_shot_plan, sha, SKILL,
+                                       KEY_FRACTIONS, CONTRACT_VERSION, compilation_contract)
         out_dir = Path(plan.runtime_layout.output_dir) / "html" / _safe_id(segment.id)
         shot = shared_context.get('_swiss_shot')
         if shot is None:
@@ -539,7 +547,8 @@ class HtmlWorkerAdapter:
             quality_path = video_path.with_suffix('.visual-quality.json')
             quality['report_path'] = str(quality_path.resolve())
             quality_path.write_text(json.dumps(quality, ensure_ascii=False, indent=2), encoding='utf-8')
-            receipt = {'version':1, 'style_id':skill_context()['source']['style_id'],
+            receipt = {'version':CONTRACT_VERSION if all(r.metadata['shot_record'].get('compilation') for r in results) else 1,
+                       'style_id':skill_context()['source']['style_id'],
                        'template_sha256':sha(SKILL/'assets/template.html'),
                        'plan_path':str(plan_path.resolve()), 'plan_sha256':sha(plan_path),
                        'shots':[r.metadata['shot_record'] for r in results]}
@@ -551,8 +560,10 @@ class HtmlWorkerAdapter:
         out_dir.mkdir(parents=True, exist_ok=True)
         from .execution_control import current_task, digest
         cache_path = out_dir/'shot-cache.json'
+        contract = compilation_contract()
         dependency = digest({'request':current_task()['identity'],
             'renderer':current_task().get('render_environment_key'), 'qa':current_task().get('quality_environment_key'),
+            'compilation':digest(contract),
             'style_files':{str(p.relative_to(SKILL)):sha(p) for p in sorted(SKILL.rglob('*')) if p.is_file()}})
         if cache_path.exists():
             cached = json.loads(cache_path.read_text(encoding='utf-8'))
@@ -572,6 +583,9 @@ class HtmlWorkerAdapter:
                 {'attempts':0,'visual_quality':quality,'shot_record':record,'cache_hit':True})
         html_path = out_dir / "index.html"
         shutil.copytree(SKILL/'fonts', out_dir/'fonts', dirs_exist_ok=True)
+        contract_path = out_dir/'compilation-contract.json'
+        from .runtime_store import _write_json
+        _write_json(contract_path, contract)
 
         payload = {
             "project_id": plan.project_id,
@@ -611,7 +625,7 @@ class HtmlWorkerAdapter:
         )
         cfg = None if current_task().get('programmatic_source') is not None else load_llm_runtime_config()
         t0 = time.perf_counter()
-        artifact_files = [str(html_path)] + [str(p) for p in sorted((out_dir/'fonts').iterdir()) if p.is_file()]
+        artifact_files = [str(html_path),str(contract_path)] + [str(p) for p in sorted((out_dir/'fonts').iterdir()) if p.is_file()]
         video_path = out_dir / 'scene.mp4'
         slots_path = out_dir / 'slots.json'
         browser_report = video_path.with_suffix('.render.json')
@@ -626,7 +640,7 @@ class HtmlWorkerAdapter:
             try:
                 slots = json.loads(_strip_markdown_fences(html_text))
                 slots_path.write_text(json.dumps(slots,ensure_ascii=False,indent=2),encoding='utf-8')
-                html_path.write_text(compose_shot(slots,shot),encoding='utf-8')
+                html_path.write_text(compose_shot(slots,shot,contract=contract),encoding='utf-8')
                 scheduling = ({'scheduler':shared_context['render_scheduler'],'task_id':task.id,
                                'priority':segment.estimated_seconds} if shared_context.get('render_scheduler') else {})
                 render_key = digest([sha(html_path), render_environment])
@@ -690,7 +704,7 @@ class HtmlWorkerAdapter:
                 role_id=task.owner_role,
                 bundle=bundle, checked=checked,
                 artifacts=lambda: [*artifact_files, str(video_path), str(slots_path), str(browser_report)],
-                source_check=lambda text: compose_shot(json.loads(_strip_markdown_fences(text)), shot),
+                source_check=lambda text: compose_shot(json.loads(_strip_markdown_fences(text)), shot, contract=contract),
                 validate=validate_html,
             )
         except (LLMRequestError,WorkerExecutionError) as exc:
@@ -752,6 +766,7 @@ class HtmlWorkerAdapter:
         artifact_files.extend(_quality_files(visual_quality))
         artifact_files.extend([str(slots_path),str(browser_report)])
         shot_record = {'shot_id':shot['shot_id'], 'html_path':str(html_path.resolve()),
+                       'compilation':{'version':CONTRACT_VERSION,'path':str(contract_path.resolve()),'sha256':sha(contract_path)},
                        'slots_path':str(slots_path.resolve()), 'video_path':str(video_path.resolve()),
                        'browser_report':str(browser_report.resolve()), 'visual_report':visual_quality['report_path'],
                        'bindings':{str(Path(p).resolve()):sha(Path(p)) for p in artifact_files}}

@@ -9,12 +9,17 @@ import math
 from pathlib import Path
 import re
 
+import tinycss2
+
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = ROOT / 'resources/skills/html-animation'
 CHART_TYPES = [f'builtin:{name}' for name in (
     'counter', 'bars', 'line', 'timeline', 'cycle', 'flow', 'comparison',
     'matrix', 'nested', 'layers', 'geometry', 'scatter')]
 KEY_FRACTIONS = (.02, .5, .75, .96)
+CONTRACT_VERSION = 2
+COMPILER = 'card-wall-slots-v2'
+STYLE_ID = 'ai-animation-card-wall-v1'
 COMPOSITIONS = {
     'card': {'required':('cardFrame','cardInner'), 'use':'单对象的图形与属性，金框只包对象卡'},
     'workbench': {'required':('mini',), 'use':'开放桌面上的多个对象，移动、变换或对比'},
@@ -49,6 +54,98 @@ def _component_css(template: str) -> str:
 
 def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def compilation_contract() -> dict:
+    """Freeze compilation inputs so approved media do not follow live assets."""
+    template = (SKILL/'assets/template.html').read_text(encoding='utf-8-sig')
+    source = skill_context()['source']
+    return {'version': CONTRACT_VERSION, 'compiler': COMPILER, 'style_id': source['style_id'],
+            'template_sha256': source['template_sha256'], 'template': template,
+            'component_css': _component_css(template),
+            'export_bridge': (SKILL/'export-bridge.js').read_text(encoding='utf-8'),
+            'visual_style_text': (ROOT/'configs/visual-style.json').read_text(encoding='utf-8'),
+            'fonts': {p.name:sha(p) for p in sorted((SKILL/'fonts').iterdir()) if p.is_file()}}
+
+
+def _validate_css(css: str, *, legacy=False) -> None:
+    """Parse rules before checking scope; commas inside functions are not lists."""
+    if legacy:
+        # Archived v1 pages were admitted with this exact selector contract.
+        if re.search(r':root|(?:^|[,}\s])(?:body|html)\b|#(?:stage|cam|hud|introZ|chap|src)\b|@|</|url\(', css, re.I):
+            raise ValueError('swiss_css_changes_chassis')
+        if any(not part.strip().startswith('#shot-content ')
+               for match in re.finditer(r'(?:^|})([^{}]+)\{', css) for part in match[1].split(',')):
+            raise ValueError('swiss_css_must_be_scoped')
+        return
+    line_offsets = [0]
+    for line in css.splitlines(keepends=True):
+        line_offsets.append(line_offsets[-1]+len(line))
+    def position(token):
+        return line_offsets[token.source_line-1]+token.source_column-1
+    def check_tokens(tokens, *, selector=False):
+        previous = None
+        for token in tokens:
+            if token.type == 'error':
+                raise ValueError('swiss_css_invalid:'+token.message)
+            if token.type in {'url', 'at-keyword'} or token.type=='function' and token.lower_name=='url':
+                raise ValueError('swiss_css_changes_chassis')
+            if selector and (token.type=='hash' and token.value in {'stage','cam','hud','introZ','chap','src'}
+                    or token.type=='ident' and token.lower_value in {'body','html'}
+                        and not (previous and previous.type=='literal' and previous.value=='.')
+                    or token.type=='ident' and token.lower_value=='root'
+                        and previous and previous.type=='literal' and previous.value==':'):
+                raise ValueError('swiss_css_changes_chassis')
+            if token.type=='function':
+                check_tokens(token.arguments, selector=selector)
+            elif token.type in {'() block','[] block','{} block'}:
+                check_tokens(token.content)
+            if token.type!='comment':
+                previous = token
+    if '</' in css:
+        raise ValueError('swiss_css_changes_chassis')
+    issues = []
+    for rule in tinycss2.parse_stylesheet(css, skip_comments=True, skip_whitespace=True):
+        if rule.type=='error':
+            raise ValueError('swiss_css_invalid:'+rule.message)
+        if rule.type!='qualified-rule':
+            raise ValueError('swiss_css_changes_chassis')
+        check_tokens(rule.prelude, selector=True)
+        for declaration in tinycss2.parse_declaration_list(rule.content, skip_comments=True, skip_whitespace=True):
+            if declaration.type!='declaration':
+                raise ValueError('swiss_css_invalid:declaration_required')
+            check_tokens(declaration.value)
+        parts, part = [], []
+        for token in rule.prelude:
+            if token.type=='literal' and token.value==',':
+                parts.append((part,position(token)))
+                part = []
+            else:
+                part.append(token)
+        brace = position(rule.content[0])-1 if rule.content else css.find('{',position(rule.prelude[-1]))
+        parts.append((part,brace))
+        for tokens, stop in parts:
+            significant = [t for t in tokens if t.type not in {'whitespace','comment'}]
+            first = significant[0] if significant else None
+            index = tokens.index(first) if first is not None else -1
+            tail = significant[1:]
+            scoped = (first is not None and first.type=='hash' and first.value=='shot-content'
+                      and index+1<len(tokens) and tokens[index+1].type=='whitespace'
+                      and tail and not (tail[0].type=='literal' and tail[0].value in {'+','~','|'}))
+            if not scoped:
+                begin = position(first) if first is not None else position(rule)
+                selector = css[begin:stop].rstrip()
+                issues.append({'field':'css','json_path':'$.css','selector':selector,
+                    'actual':selector,'expected':'#shot-content '+selector,
+                    'field_offset':begin,'field_end_offset':begin+len(selector),
+                    'field_line':css.count('\n',0,begin)+1})
+    if issues:
+        error = ValueError('swiss_css_must_be_scoped')
+        error.quality_diagnostic = {'stage':'source_check','field':'css','json_path':'$.css',
+            'issue_count':len(issues),'issues':issues,
+            'next_step':'仅修改 $.css 中列出的选择器，使每个从 #shot-content 的后代开始；'
+                        '用 read_source(field="css") 读取并以当前 SHA 做唯一片段补丁。'}
+        raise error
 
 
 def title_only_slots(repair: dict, parent: bytes) -> str:
@@ -208,29 +305,53 @@ def validate_shot_plan(shots: list[dict], entries: list[dict], *, normalize=Fals
     return shots
 
 
-def compose_shot(slots: dict, shot: dict) -> str:
+def compose_shot(slots: dict, shot: dict, *, contract: dict | None = None,
+                 contract_version: int = CONTRACT_VERSION) -> str:
     """复制固定模板，仅替换标记区；母版/引擎不交给模型重写。"""
     for name in ('css', 'markup', 'cue_code'):
         if not isinstance(slots.get(name), str) or not slots[name].strip():
             raise ValueError(f'swiss_slot_required:{name}')
     css, markup, cues = (slots[k] for k in ('css', 'markup', 'cue_code'))
-    if re.search(r'</?(?:script|style|html|head|body|iframe|link)\b|\bon\w+\s*=|(?:https?:)?//', markup, re.I):
-        # SVG's xmlns is metadata, not a network request.
+    if contract_version not in {1,CONTRACT_VERSION} or contract is not None and (
+            contract_version!=CONTRACT_VERSION or contract.get('version')!=CONTRACT_VERSION or contract.get('compiler')!=COMPILER):
+        raise ValueError('swiss_compilation_version_unsupported')
+    legacy = contract_version==1
+    if legacy:
         cleaned = re.sub(r'xmlns="http://www.w3.org/2000/svg"', '', markup)
         if re.search(r'</?(?:script|style|html|head|body|iframe|link)\b|\bon\w+\s*=|(?:https?:)?//', cleaned, re.I):
             raise ValueError('swiss_markup_outside_slot')
     elements = []
+    stack = []
     parser = HTMLParser()
     markup_lines = markup.splitlines(keepends=True)
-    def collect_element(tag, attrs):
+    def collect_element(tag, attrs, *, closed=False):
+        if not legacy and (tag in {'script','style','html','head','body','iframe','link'} or any(
+                key.startswith('on') or value and re.search(r'(?:https?:)?//', value, re.I)
+                    and not (key=='xmlns' and value=='http://www.w3.org/2000/svg')
+                for key,value in attrs)):
+            raise ValueError('swiss_markup_outside_slot')
         line, column = parser.getpos()
         offset = sum(map(len, markup_lines[:line-1])) + column
         element = parser.get_starttag_text()
         elements.append({'element': element, 'actual': dict(attrs).get('id'),
+                         'classes':(dict(attrs).get('class') or '').split(),
+                         'parent':stack[-1][1] if stack else None,
                          'field_offset': offset, 'field_end_offset': offset+len(element),
                          'field_line': line})
-    parser.handle_starttag = parser.handle_startendtag = collect_element
+        if not closed and tag not in {'area','base','br','col','embed','hr','img','input','meta','param','source','track','wbr'}:
+            stack.append((tag,len(elements)-1))
+    def end_element(tag):
+        if tag in {'script','style','html','head','body','iframe','link'}:
+            raise ValueError('swiss_markup_outside_slot')
+        for index in range(len(stack)-1,-1,-1):
+            if stack[index][0]==tag:
+                del stack[index:]
+                break
+    parser.handle_starttag = collect_element
+    parser.handle_startendtag = lambda tag,attrs:collect_element(tag,attrs,closed=True)
+    parser.handle_endtag = end_element
     parser.feed(markup)
+    parser.close()
     required = {key: next((node for node in elements if node['actual']==key), None)
                 for key in ('head', 'chart')}
     missing = [key for key, node in required.items() if node is None]
@@ -250,16 +371,27 @@ def compose_shot(slots: dict, shot: dict) -> str:
             'next_step': '仅修改 $.markup 字符串内对应 HTML 元素的 id，使其分别为 head 和 chart；'
                          'JSON 顶层 head/chart 键不能满足校验。用当前 SHA 做唯一片段补丁；每次补丁会立即复验。'}
         raise error
-    layer = re.sub(r'<!--[\s\S]*?-->', '', markup)
     chart = required['chart']
     composition = shot.get('composition')
     if not isinstance(composition,str) or composition not in COMPOSITIONS:
         raise ValueError('swiss_composition_required')
-    classes = {name for value in re.findall(r'\bclass=[\"\']([^\"\']*)[\"\']',layer) for name in value.split()}
+    chart_index = elements.index(chart)
+    descendants = {chart_index}
+    for index,node in enumerate(elements):
+        if node['parent'] in descendants:
+            descendants.add(index)
+    classes = ({name for value in re.findall(r'\bclass=[\"\']([^\"\']*)[\"\']',
+                re.sub(r'<!--[\s\S]*?-->', '', markup)) for name in value.split()} if legacy
+               else {name for index in descendants for name in elements[index]['classes']})
     if composition=='card':
-        inner = re.match(r'\s*(<[^>]+>)', re.sub(r'<!--[\s\S]*?-->', '', markup[chart['field_end_offset']:]))
-        if (not re.search(r'class=[\"\'][^\"\']*\bcardFrame\b', chart['element'])
-                or not inner or not re.search(r'class=[\"\'][^\"\']*\bcardInner\b', inner[1])):
+        inner = next((node for node in elements if node['parent']==chart_index), None)
+        if legacy:
+            first = re.match(r'\s*(<[^>]+>)',re.sub(r'<!--[\s\S]*?-->', '', markup[chart['field_end_offset']:]))
+            valid = (re.search(r'class=[\"\'][^\"\']*\bcardFrame\b', chart['element'])
+                     and first and re.search(r'class=[\"\'][^\"\']*\bcardInner\b', first[1]))
+        else:
+            valid = 'cardFrame' in chart['classes'] and inner and 'cardInner' in inner['classes']
+        if not valid:
             raise ValueError('card_wall_components_required')
     elif not set(COMPOSITIONS[composition]['required']) <= classes:
         expected = list(COMPOSITIONS[composition]['required'])
@@ -272,49 +404,29 @@ def compose_shot(slots: dict, shot: dict) -> str:
             'next_step':'保留当前组合与内容，在 $.markup 中使用所列组合组件类与对应结构；'
                         '一次补齐全部 missing_classes，使用当前 SHA 做一个最小补丁。'}
         raise error
-    elif re.search(r'class=[\"\'][^\"\']*\bcardFrame\b',chart['element']):
+    elif (re.search(r'class=[\"\'][^\"\']*\bcardFrame\b',chart['element']) if legacy else 'cardFrame' in chart['classes']):
         raise ValueError('swiss_composition_outer_frame_forbidden:'+composition)
-    if re.search(r':root|(?:^|[,}\s])(?:body|html)\b|#(?:stage|cam|hud|introZ|chap|src)\b|@|</|url\(', css, re.I):
-        raise ValueError('swiss_css_changes_chassis')
+    _validate_css(css, legacy=legacy)
     # 检查JS标识符，而不是标签ID或口播注释里的单词（例如 s1-tick-1）。
     literal = r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`'
     code = re.sub(literal, lambda m:' '.join(re.findall(r'\$\{(.*?)\}',m[0],re.S))
                   if m[0].startswith('`') else ' ', cues)
     if '</' in cues or re.search(r'\b(?:window|globalThis|document|performance|eval|Function|fetch|setTimeout|setInterval|requestAnimationFrame|tick|DUR|t0|paused|cues)\b|__timelines', code):
         raise ValueError('swiss_cue_changes_chassis')
-    # All generated CSS selectors must stay inside the editable layer.
-    issues = []
-    for match in re.finditer(r'(?:^|})([^{}]+)\{', css):
-        offset = match.start(1)
-        for part in match[1].split(','):
-            selector = part.strip()
-            begin = offset+len(part)-len(part.lstrip())
-            if not selector.startswith('#shot-content '):
-                issues.append({'field':'css','json_path':'$.css','selector':selector,
-                    'actual':selector,'expected':'#shot-content '+selector,
-                    'field_offset':begin,'field_end_offset':begin+len(selector),
-                    'field_line':css.count('\n',0,begin)+1})
-            offset += len(part)+1
-    if issues:
-        error = ValueError('swiss_css_must_be_scoped')
-        error.quality_diagnostic = {'stage':'source_check','field':'css','json_path':'$.css',
-            'issue_count':len(issues),'issues':issues,
-            'next_step':'仅修改 $.css 中列出的选择器，使每个以 #shot-content 空格开头；'
-                        '用 read_source(field="css") 读取并以当前 SHA 做唯一片段补丁。'}
-        raise error
-    if re.search(r'\bid=[\"\'](?:stage|cam|hud|introZ|chap|src|shot-content)[\"\']', markup):
+    if (re.search(r'\bid=[\"\'](?:stage|cam|hud|introZ|chap|src|shot-content)[\"\']',markup) if legacy else
+            any(node['actual'] in {'stage','cam','hud','introZ','chap','src','shot-content'} for node in elements)):
         raise ValueError('swiss_reserved_id')
     # Retain old nodes for existing cue selectors, but give the real heading one
     # owner. Worker-specific classes, letter reveals or dark text cannot hide it.
     heading = required['head']
     title = '<div data-manimind-title role="heading" aria-level="2">'+html.escape(shot['title'])+'</div>'
     markup = markup[:heading['field_end_offset']]+title+markup[heading['field_end_offset']:]
-    document = (SKILL/'assets/template.html').read_text(encoding='utf-8-sig')
+    document = contract['template'] if contract is not None else (SKILL/'assets/template.html').read_text(encoding='utf-8-sig')
     # 保留所选卡片墙的原始CSS和底盘，只替换原片内容和专用cue。
     document = re.sub(r'<link\b[^>]*>', '', document)
     document = re.sub(r'<title>.*?</title>', '<title>'+html.escape(shot['title'])+'</title>', document)
     document = document.replace('</head>', '<link rel="stylesheet" href="fonts/fonts.css">'
-                                '<style>'+_component_css(document)+'\n'+css+'</style></head>')
+                                '<style>'+(contract['component_css'] if contract is not None else _component_css(document))+'\n'+css+'</style></head>')
     marker = '  <div id="cam">'
     start = document.index(marker) + len(marker)
     end = document.index('\n  </div>', start)
@@ -329,12 +441,12 @@ def compose_shot(slots: dict, shot: dict) -> str:
     document = re.sub(r'<div class="corner" id="(?:chap|src)">.*?</div>', '', document)
     document = re.sub(r'(<div id="hudrow"><span>).*?(</span>)',
                       lambda m:m[1]+html.escape(shot['title'])+m[2], document)
-    bridge = (SKILL/'export-bridge.js').read_text(encoding='utf-8')
-    profile = json.loads((ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
+    bridge = contract['export_bridge'] if contract is not None else (SKILL/'export-bridge.js').read_text(encoding='utf-8')
+    profile = json.loads(contract['visual_style_text'] if contract is not None else (ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
     bridge = bridge.replace('__MANIMIND_STYLE_PROFILE__', json.dumps(
         {key:profile[key] for key in ('colors','sizes_px')}, ensure_ascii=False))
     document = document.replace('/* ===== [不动] 时间轴引擎 ===== */', bridge+'\n/* ===== [不动] 时间轴引擎 ===== */')
-    contract = """
+    timeline = """
 window.__timelines={scene:{duration:()=>DUR/1000,seek(seconds){
   const target=Math.round(seconds*1000);
   if(target<window.__swissClock)throw Error('Card-wall seek must be monotonic; reload for earlier frames');
@@ -356,7 +468,7 @@ window.__timelines={scene:{duration:()=>DUR/1000,seek(seconds){
         'visibility:visible!important;color:#F7ECD2!important;font-family:"ZCOOL KuaiLe","Microsoft YaHei",sans-serif!important;'
         f'font-size:{profile["sizes_px"]["title"]}px!important;line-height:1.2;letter-spacing:2px;white-space:nowrap'
         '}</style>')
-    return document.replace('</body>', source_style+heading_style+'<script>'+contract+'</script></body>')
+    return document.replace('</body>', source_style+heading_style+'<script>'+timeline+'</script></body>')
 
 
 def require_swiss_evidence(entry: dict) -> None:
@@ -365,12 +477,11 @@ def require_swiss_evidence(entry: dict) -> None:
     if entry.get('worker_role') != 'html_worker' or meta.get('dispatch_decision') == 'skipped_by_plan':
         return
     receipt = meta.get('swiss_production')
-    if not isinstance(receipt, dict) or receipt.get('version') != 1:
+    if not isinstance(receipt, dict) or receipt.get('version') not in {1, CONTRACT_VERSION}:
         raise ValueError('swiss_production_receipt_required')
-    expected_style = skill_context()['source']['style_id']
-    if receipt.get('style_id') != expected_style:
+    if receipt.get('style_id') != STYLE_ID:
         raise ValueError('card_wall_style_receipt_required')
-    if receipt.get('template_sha256') != sha(SKILL/'assets/template.html'):
+    if receipt['version']==1 and receipt.get('template_sha256') != sha(SKILL/'assets/template.html'):
         raise ValueError('swiss_template_changed')
     plan_path = Path(receipt['plan_path'])
     if sha(plan_path) != receipt.get('plan_sha256'):
@@ -381,22 +492,38 @@ def require_swiss_evidence(entry: dict) -> None:
     if [r['shot_id'] for r in records] != [s['shot_id'] for s in planned['shots']]:
         raise ValueError('swiss_shot_evidence_incomplete')
     for shot, record in zip(planned['shots'], records):
-        for font in (SKILL/'fonts').iterdir():
-            if font.is_file():
-                copied = Path(record['html_path']).parent/'fonts'/font.name
-                if record['bindings'].get(str(copied.resolve())) != sha(font):
-                    raise ValueError('card_wall_font_binding_required')
+        contract = None
+        reference = record.get('compilation')
+        if reference is not None:
+            contract_path = Path(reference['path'])
+            if (reference.get('version')!=CONTRACT_VERSION or sha(contract_path)!=reference.get('sha256')
+                    or record['bindings'].get(str(contract_path.resolve()))!=reference['sha256']):
+                raise ValueError('swiss_compilation_contract_changed')
+            contract = json.loads(contract_path.read_text(encoding='utf-8'))
+            if (contract.get('version')!=CONTRACT_VERSION or contract.get('compiler')!=COMPILER
+                    or contract.get('style_id')!=STYLE_ID):
+                raise ValueError('swiss_compilation_version_unsupported')
+            fonts = contract['fonts']
+        elif receipt['version']==CONTRACT_VERSION:
+            raise ValueError('swiss_compilation_contract_required')
+        else:
+            fonts = {p.name:sha(p) for p in (SKILL/'fonts').iterdir() if p.is_file()}
+        for name, digest in fonts.items():
+            copied = Path(record['html_path']).parent/'fonts'/name
+            if Path(name).name!=name or record['bindings'].get(str(copied.resolve()))!=digest:
+                raise ValueError('card_wall_font_binding_required')
         for path, digest in record['bindings'].items():
             if sha(Path(path)) != digest:
                 raise ValueError('swiss_shot_artifact_changed')
         slots = json.loads(Path(record['slots_path']).read_text(encoding='utf-8'))
         actual = Path(record['html_path']).read_text(encoding='utf-8')
-        expected = compose_shot(slots, shot)
+        expected = compose_shot(slots, shot, contract=contract,
+                                contract_version=CONTRACT_VERSION if contract is not None else 1)
         if actual != expected:
             # Earlier exports embedded the complete, verbatim style JSON. The
             # bridge only consumes colors/sizes_px; accept that exact historical
             # serialization while still matching every other template byte.
-            style_text = (ROOT/'configs/visual-style.json').read_text(encoding='utf-8')
+            style_text = contract['visual_style_text'] if contract is not None else (ROOT/'configs/visual-style.json').read_text(encoding='utf-8')
             style = json.loads(style_text)
             marker = 'const exportProfile='+json.dumps(
                 {key:style[key] for key in ('colors','sizes_px')}, ensure_ascii=False)+';'

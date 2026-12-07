@@ -179,6 +179,22 @@ each shot is committed before the next starts, without adding a human checkpoint
 The CLI schema permits one state-changing tool call per turn; independent reads
 can still be batched. Component diagnostics list every missing class in the
 affected markup field, and CSS diagnostics locate each unscoped selector.
+HTML component classes are read as parsed attributes, so whitespace around `=`
+is accepted. CSS rules use `tinycss2`: descendant whitespace may include newlines,
+and commas inside `:is(...)` or attribute strings do not split selector lists.
+Every selector must still target a descendant of `#shot-content`; sibling escapes,
+chassis IDs, imports and external URLs remain rejected. Composition components
+must occur within the chart instead of elsewhere in the page.
+
+New HTML receipts use compilation contract version 2. Each physical shot saves
+`compilation-contract.json` with the template, component CSS, export bridge,
+style settings and font hashes used for that export. Receipt and artifact hashes
+bind this snapshot. Later installed assets do not change validation of that saved
+shot. New generation and render-cache identities include the current compiler
+and asset versions. Version 1 receipts keep their original slot validation and
+byte-exact recomposition, including the existing full-style serialization variant;
+their original live assets must remain available because those receipts predate
+compilation snapshots. An unknown compilation version is rejected explicitly.
 HTML frame sampling excludes the timeline endpoint even when floating-point
 rounding puts the nominal frame count just above an integer; a genuine partial
 last frame is retained. Explicit preflight fractions must still stay below `1`.
