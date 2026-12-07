@@ -311,10 +311,12 @@ def content_slots(value: dict, shot: dict) -> dict:
     if composition not in COMPOSITIONS:
         raise ValueError('swiss_composition_required')
     if 'html' in value:
+        if not isinstance(value['html'],dict):
+            raise ValueError('candidate_html_content_invalid')
         body = {k:v for k,v in value['html'].items() if v is not None}
         if set(body)-{'css','markup','cue_code'} or not isinstance(body.get('markup'),str):
             raise ValueError('candidate_html_content_invalid')
-        css, markup, cues = body.get('css') or '', body['markup'], body.get('cue_code') or ''
+        css, markup, cues = body.get('css',''), body['markup'], body.get('cue_code','')
         parser = HTMLParser()
         def check_content_ids(tag,attrs):
             if any(name=='id' and value in {'head','chart'} for name,value in attrs):
@@ -341,6 +343,8 @@ def content_slots(value: dict, shot: dict) -> dict:
                 raise ValueError('candidate_math_color_invalid')
             return value
         for raw in scene['objects']:
+            if not isinstance(raw,dict):
+                raise ValueError('candidate_math_object_invalid')
             item = {k:v for k,v in raw.items() if v is not None}
             ident, kind = item.get('id'), item.get('kind')
             fields = {'label':{'text','size'},'formula':{'text','size'},'point':{'radius'},
@@ -378,7 +382,10 @@ def content_slots(value: dict, shot: dict) -> dict:
             else:
                 raise ValueError('candidate_math_object_unsupported:'+str(kind))
             nodes.append(f'<g {attrs}>{content}</g>')
-        actions = scene.get('actions') or []
+        actions = scene.get('actions')
+        actions = [] if actions is None else actions
+        if not isinstance(actions,list) or any(not isinstance(raw,dict) for raw in actions):
+            raise ValueError('candidate_math_actions_invalid')
         for raw in sorted(actions,key=lambda row:number(row,'at',0)):
             action = {k:v for k,v in raw.items() if v is not None}
             target, kind = action.get('target'), action.get('kind')

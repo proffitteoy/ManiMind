@@ -35,10 +35,14 @@ def edit_schema():
 
 def prepare_edit(value, previous, *, role, shot=None):
     """Produce source without changing the active candidate or a failed draft."""
+    if not isinstance(value,dict):
+        raise ValueError('candidate_input_invalid')
     value = {k:v for k,v in value.items() if v is not None}
     if len(value)!=1 or not set(value) <= {'source','html','math','patch'}:
         raise ValueError('candidate_input_requires_one_source_html_math_or_patch')
     if 'patch' in value:
+        if not isinstance(value['patch'],dict):
+            raise ValueError('candidate_patch_invalid')
         patch = {k:v for k,v in value['patch'].items() if v is not None}
         if set(patch)-{'old','new','field'}:
             raise ValueError('candidate_patch_fields_unsupported')

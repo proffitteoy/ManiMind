@@ -158,6 +158,14 @@ def test_content_cannot_replace_host_owned_shell_ids(markup):
         content_slots({'html':{'markup':markup}},{'composition':'card'})
 
 
+@pytest.mark.parametrize('value',[[],{'patch':[]},{'html':[]},{'html':{'markup':'a','css':0}},
+                                {'math':{'objects':[[]]}},{'math':{'objects':[],'actions':{}}},
+                                {'math':{'objects':[],'actions':[[]]}}])
+def test_malformed_nested_candidate_input_returns_actionable_validation(value):
+    with pytest.raises(ValueError,match='candidate_.*invalid'):
+        prepare_edit(value,None,role='html_worker',shot={'composition':'card'})
+
+
 def test_compact_initial_payload_keeps_math_conditions_and_omits_fixed_asset_source(plan):
     from manimind.prompt_system import build_prompt_bundle, manim_generate_recipe
     from manimind.models import PipelineStage
