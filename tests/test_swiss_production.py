@@ -362,8 +362,24 @@ def test_independent_shot_normalization_cannot_hide_missing_or_changed_evidence(
 
 
 @pytest.mark.parametrize('tamper', [None, 'color', 'chassis'])
-def test_legacy_full_style_payload_keeps_exact_template_validation(tmp_path,monkeypatch,tamper):
+@pytest.mark.parametrize('old_layout', [False, True])
+@pytest.mark.parametrize('old_metadata', [False, True])
+def test_legacy_full_style_payload_keeps_exact_template_validation(tmp_path,monkeypatch,tamper,old_layout,old_metadata):
     import hashlib
+    from manimind import swiss_production as production
+    original_compose = production.compose_shot
+    metadata = ("// This template has a 1920 x 1080 stage; independent captions use 192 px\n"
+        "// and a 48 px bottom margin. Worker narration must stay above that band.\n"
+        "document.querySelector('#shot-content').dataset.manimindCaptionTop = '840';\n")
+    def current_compose(slots, shot):
+        page = original_compose(slots, shot).replace(
+            '#shot-content #chart{position:absolute;left:64px;top:166px;width:1792px;height:660px}',
+            ':where(#shot-content #chart){position:absolute;inset:0}', 1)
+        if metadata not in page:
+            page = page.replace('document.head.appendChild(exportStyle);\n',
+                                'document.head.appendChild(exportStyle);\n'+metadata, 1)
+        return page
+    monkeypatch.setattr(production, 'compose_shot', current_compose)
     from test_worker_adapters import _plan,_task,_shared_context,_install_text_stub
     from manimind.worker_adapters import HtmlWorkerAdapter
     _install_text_stub(monkeypatch)
@@ -378,6 +394,13 @@ def test_legacy_full_style_payload_keeps_exact_template_validation(tmp_path,monk
     page=html_path.read_text(encoding='utf-8')
     assert page.count(marker)==1
     legacy=page.replace(marker,'const exportProfile='+style_text+';',1)
+    if old_metadata:
+        legacy=legacy.replace("// This template has a 1920 x 1080 stage; independent captions use 192 px\n"
+            "// and a 48 px bottom margin. Worker narration must stay above that band.\n"
+            "document.querySelector('#shot-content').dataset.manimindCaptionTop = '840';\n", '', 1)
+    if old_layout:
+        legacy=legacy.replace(':where(#shot-content #chart){position:absolute;inset:0}',
+            '#shot-content #chart{position:absolute;left:64px;top:166px;width:1792px;height:660px}',1)
     if tamper=='color':
         legacy=legacy.replace('"paper": "#F0E5C8"','"paper": "#000000"',1)
     elif tamper=='chassis':

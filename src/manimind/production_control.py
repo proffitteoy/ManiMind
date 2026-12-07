@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 
@@ -1057,6 +1058,17 @@ def validate_decision(plan,state,answer):
             require_preproduction(_read(plan,'narration.script'),plan)
         if checkpoint=='storyboard' and not state.get('samples_verified') and not answer.get('_automatic'):
             raise ValueError('representative_samples_required')
+        if checkpoint in {'storyboard', 'batch'} and state.get('targets'):
+            board = _read(plan, 'storyboard.master')
+            if board.get('shots'):
+                from .production_assets import shot_view
+                durations = {row['segment_id']: row['duration_seconds'] for row in shot_view(plan, board['shots'])}
+                for entry in _read(plan, 'review.evidence').get('render_evidence', []):
+                    sid = entry.get('segment_id')
+                    actual = entry.get('metadata', {}).get('visual_quality', {}).get('duration_seconds')
+                    if sid in state['targets'] and sid in durations and actual is not None:
+                        if type(actual) not in (int, float) or not math.isfinite(actual) or actual <= 0 or abs(actual-durations[sid]) > 1:
+                            raise ValueError(f'shot_duration_mismatch:{sid}:{actual}:{durations[sid]}:请在画面阶段修正时长后继续')
         if checkpoint=='final':
             from .review_workflow import require_current_review_draft
             require_current_review_draft(plan,state.get('session_id','manual-session'))
