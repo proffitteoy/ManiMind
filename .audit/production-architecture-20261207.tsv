@@ -1,0 +1,7 @@
+ts	phase	decision	why	evidence	result
+2026-12-07T16:48:05+08:00	frame	以用户方案指定的恢复提交建立隔离分支	避免修改主目录已有制作修复和界面工作	f6ac5c934ced3aa2d94b1a428b3c7a4f00a6e0d6	工作区已建立
+2026-12-07T16:48:05+08:00	design	保留现有 Graph 与账本并扩展确定性调度和回执	状态保持唯一所有者且不引入第二套编排框架	docs/production-architecture.md	已记录完成判据与阶段清单
+2026-12-07T16:48:05+08:00	verification	作废未显式绑定 worktree 源码的混合基线	子进程经 editable 安装导入主目录造成指纹变化	build/architecture-verification/baseline.log	NOT VERIFIED
+2026-12-07T16:48:05+08:00	telemetry	分开 exec turn transport 并保留缺失的首 token 与网络发送时刻	外层进程与收到空白字节不能证明供应商已开始输出	tests/test_production_metrics.py	相关既有测试235通过；新增测试5通过
+2026-12-07T16:48:05+08:00	baseline	只读冻结上次真实制作的逻辑账本与事件哈希	避免用 JSONL 行数或累计 trace 重复统计请求和用量	build/architecture-verification/production-baseline.json	1039请求135执行1055工具与已核对报告一致
+2026-12-07T16:48:05+08:00	verification	完整基线暂记不通过且定位固定 Humanizer 依赖路径	console-deps 内另一个版本与基线固定哈希不匹配	build/architecture-verification/baseline-isolated.log	NOT VERIFIED

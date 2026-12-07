@@ -159,6 +159,11 @@ def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation
     def execute():
         token = _task.set(scope)
         from .execution_control import progress_event, progress_scope
+        started = time.perf_counter()
+        terminal = {'kind': 'invocation_finished', 'status': 'failed'}
+        correlation = {'invocation_id': scope['invocation_id'], 'work_id': work_id,
+                       'task_id': scope['identity']['task_id'], 'role_id': role_id}
+        _append_jsonl(folder/'events.jsonl', {'kind':'invocation_started', 'at':now(), **correlation})
         try:
             render_event('worker_started' if (scope.get('work') or {}).get('work_id') else 'task_eligible',
                          backend=role_id.removesuffix('_worker'))
@@ -168,8 +173,10 @@ def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation
                     result = _run(folder, binding, work_id, scope, cfg, role_id, instructions,
                                   prompt, validate, validation, artifacts, repairable, source_check, limit, initial_source)
                     progress_event('task', scope['identity']['task_id'], '镜头工具执行结束', state='completed')
+                    terminal['status'] = 'completed'
                     return result
                 except BaseException as exc:
+                    terminal['error_type'] = type(exc).__name__
                     progress_event('task', scope['identity']['task_id'], '镜头工具执行失败', state='failed', detail=str(exc)[:600])
                     summary = work_request_summary(scope['root'], work_id)
                     exc.metadata = {**getattr(exc, 'metadata', {}), 'agent_work_dir': str(folder),
@@ -179,7 +186,11 @@ def run_worker_agent(*, cfg, role_id, instructions, prompt, validate, validation
                 finally:
                     _reclaim_checkpoints(folder)
         finally:
-            _task.reset(token)
+            try:
+                _append_jsonl(folder/'events.jsonl', {**terminal, 'at':now(), **correlation,
+                    'elapsed_seconds': time.perf_counter()-started})
+            finally:
+                _task.reset(token)
 
     # The role has its own checkpoint store, not an inherited project Pregel context.
     return Context().run(execute)
@@ -252,7 +263,7 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                  'read_evidence':'核对检查证据','submit_candidate':'提交候选'}
         tool = data.get('tool')
         progress_event('operation' if tool else 'task',scope['identity']['task_id'],tools.get(tool,'镜头工具工作'),
-            state=('failed' if data.get('status') == 'error' else 'completed' if kind == 'tool_completed'
+            state=('unknown' if data.get('status') == 'unknown' else 'failed' if data.get('status') == 'error' else 'completed' if kind == 'tool_completed'
                    else 'started' if kind == 'tool_started' else 'progress'), detail=label,
             execution_id=(invocation_id+':'+str(data.get('parent_message_id', ''))+':'+str(data.get('call_id') or tool)) if tool else invocation_id,
             parent_id=invocation_id if tool else None, invocation_id=invocation_id,
@@ -1009,6 +1020,13 @@ def _run(folder, binding, work_id, scope, cfg, role_id, instructions, prompt,
                      elapsed_seconds=time.perf_counter()-started)
                 note_tool_error(result, feedback, last_ai.id)
                 return result
+            except BaseException as exc:
+                # The execution interval ended; the started receipt still owns
+                # unresolved side effects and must not become safe to replay.
+                emit('tool_completed', tool=call['name'], status='unknown', **correlation,
+                     error_type=type(exc).__name__, elapsed_seconds=time.perf_counter()-started,
+                     render_outcome='result_unknown' if call['name']=='render_candidate' else None)
+                raise
             error = result.status == 'error'
             _write_json(receipt, {'status': 'failed' if error else 'completed', 'call': call, **correlation,
                                  'message': result.model_dump(mode='json')})

@@ -481,6 +481,7 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
                      process_seconds=process_seconds)
         result.metrics = {'elapsed_seconds':time.monotonic()-started, 'peak_memory_bytes':peak_memory,
                           'process_started_at':process_started_at, 'process_finished_at':process_finished_at,
+                          'process_startup_seconds':process_started-started,
                           'process_seconds':process_seconds, 'peak_process_threads':peak_threads,
                           'sampled_process_cpu_seconds':sum(sampled_cpu.values()),
                           'system_memory_available_min_bytes':minimum_available_memory}
@@ -502,6 +503,10 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             child.kill(); child.wait()
         render_event('process_finished', process_pid=child.pid, returncode=child.returncode,
                      process_seconds=time.monotonic()-process_started, error_type=type(exc).__name__)
+        exc.metrics = {'process_started_at': process_started_at, 'process_finished_at': now(),
+                       'process_startup_seconds': process_started-started,
+                       'process_seconds': time.monotonic()-process_started,
+                       'elapsed_seconds': time.monotonic()-started}
         raise
     finally:
         output_closed.set()
@@ -928,13 +933,18 @@ def legacy_trace_index(root: Path, *, project_id: str | None = None, session_roo
 
 
 def execute_request(*, payload: dict, route: str, endpoint: str,
-                    send: Callable[[], dict], response_usage: Callable[[dict], dict] | None = None) -> dict:
+                    send: Callable[[], dict], response_usage: Callable[[dict], dict] | None = None,
+                    observation_level: str | None = None) -> dict:
     # Transport retries belong here, so every entry point uses the same durable
     # allowance. Ambiguous failures must never purchase a second result.
+    if observation_level not in {None, 'transport', 'turn', 'exec'}:
+        raise ValueError('invalid_request_observation_level')
+    request_call_id = uuid4().hex
     for attempt in range(2):
         try:
             return _execute_request_once(payload=payload,route=route,endpoint=endpoint,
-                                         send=send,response_usage=response_usage)
+                                         send=send,response_usage=response_usage,
+                                         observation_level=observation_level,request_call_id=request_call_id)
         except Exception as exc:
             if attempt or not getattr(exc,'rejected',False) or not getattr(exc,'retryable',False):
                 raise
@@ -981,7 +991,8 @@ def request_size(payload: dict) -> dict:
 
 
 def _execute_request_once(*, payload: dict, route: str, endpoint: str,
-                          send: Callable[[], dict], response_usage: Callable[[dict], dict] | None) -> dict:
+                          send: Callable[[], dict], response_usage: Callable[[dict], dict] | None,
+                          observation_level=None, request_call_id=None) -> dict:
     scope = current_task()
     if scope is None:
         raise RequestBlocked('request_task_context_required')
@@ -1114,6 +1125,12 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                         'route': route, 'endpoint': redact_log(endpoint),
                         'payload': json.loads(redact_log(encoded))})
         attempt_info = {'request_hash': request_hash, 'route': route, 'endpoint': redact_log(endpoint),
+                        'observation_schema_version': 1, 'observation_level': observation_level,
+                        'request_call_id': request_call_id,
+                        'network_send_started_at': None, 'first_byte_received_at': None,
+                        'first_effective_output_at': None, 'first_token_at': None,
+                        'headers_received_at': None, 'response_parsed_at': None,
+                        'transport_attempt_count': None, 'observed_turn_count': None,
                         'model': model, 'price': price,
                         'cache':{'cache_layer':'response','eligible':True,'hit':False,
                             'miss_reason':'first_request' if count==0 else 'request_changed_or_prior_not_successful',
@@ -1123,7 +1140,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                         'input_bytes': text_bytes, 'context_bytes': size['components'],
                         'wire_bytes': size['wire_bytes'], 'image_count': image_count,
                         'image_evidence': scope.get('image_evidence', []) if image_count else [],
-                        'wire_api': 'chat_completions' if 'messages' in payload else
+                        'wire_api': 'codex_cli' if observation_level=='exec' else 'chat_completions' if 'messages' in payload else
                                     'responses' if 'input' in payload else None}
         if prepared_request is not None:
             attempt_info.update(prepared_request_path=str(prepared_request),
@@ -1143,7 +1160,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
         send_started = time.perf_counter()
         def record_headers(transport):
             db.execute('UPDATE attempts SET metadata=?,updated_at=? WHERE id=?',
-                (json.dumps({**transport, **correlation}), now(), attempt_id))
+                (json.dumps({**correlation, **transport}), now(), attempt_id))
         previous_writer = scope.get('record_response_headers')
         scope['record_response_headers'] = record_headers
         try:
@@ -1156,7 +1173,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             # an answer. Other failures remain ambiguous across process death.
             rejected = getattr(exc, 'rejected', False)
             status = 'rejected' if rejected else 'unknown'
-            meta = {**getattr(exc, 'metadata', {}), **correlation,
+            meta = {**correlation, **getattr(exc, 'metadata', {}),
                     'attempt_id': attempt_id, 'operation_id': operation, 'error_type':type(exc).__name__,
                     'error_sha256':digest(str(exc)),
                     'status': status, 'cache_hit': False, 'sends': count + 1, 'new_sends': 1,
@@ -1177,7 +1194,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
         raw_usage = response_usage(response) if response_usage else response.get('usage')
         usage = normalize_usage(raw_usage)
         cost = _cost(usage, price)
-        meta = {**response.get('_transport', {}), **correlation,
+        meta = {**correlation, **response.get('_transport', {}),
                 'attempt_id': attempt_id, 'operation_id': operation, 'cache_hit': False,
                 'sends': count + 1, 'new_sends': 1, 'usage': usage,
                 'send_finished_at': now(), 'elapsed_seconds': time.perf_counter() - send_started,
@@ -1287,13 +1304,15 @@ def _local_compute_summary(root: Path) -> dict:
 
 
 def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
+    from .production_metrics import request_measurements
     historical=legacy_trace_index(root, persist=not read_only)
     legacy={'legacy_unmetered_traces':len(historical['unmetered_traces']),
             'legacy_unattributed_traces':len(historical['unattributed_traces']),
             'legacy_indexed_at':historical['indexed_at'],'local_compute':_local_compute_summary(root)}
     path = root / 'request-ledger.sqlite3'
     if not path.exists():
-        return {**legacy,'sends': 0, 'known_cost': {}, 'unknown_cost_attempts': 0, 'reserved_unknown': {}}
+        return {**legacy,'sends': 0, 'known_cost': {}, 'unknown_cost_attempts': 0, 'reserved_unknown': {},
+                'observations':request_measurements([])}
     db = sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True)
     db.row_factory = sqlite3.Row
     try:
@@ -1321,6 +1340,7 @@ def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
             if key not in {'raw','valid'} and isinstance(value,int) and not isinstance(value,bool):
                 tokens[key] = tokens.get(key, 0) + value
     return {**legacy,'sends': len(rows), 'known_cost': known, 'reserved_unknown': reserved,
+            'observations':request_measurements(rows),
             'calculated_cost': calculated, 'provider_settled_cost': settled,
             'pending_settlement_attempts': sum(json.loads(r['metadata'] or '{}').get('cost_basis') != 'provider_settlement' for r in rows),
             'unknown_cost_attempts': sum(r['cost'] is None for r in rows), 'token_usage': tokens,

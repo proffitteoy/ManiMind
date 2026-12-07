@@ -12,6 +12,7 @@ import re
 import socket
 from shutil import which
 import subprocess
+import time
 import tomllib
 from typing import Any
 from urllib import error, request
@@ -432,10 +433,21 @@ def _post_json(
         },
     )
     def send():
-        transport = {'phase': 'connect', 'response_bytes_received': 0}
+        transport_started = time.perf_counter()
+        transport = {'phase': 'connect', 'response_bytes_received': 0,
+                     'transport_attempt_count': 1, 'transport_started_at': now(),
+                     'first_byte_received_at': None, 'first_effective_output_at': None,
+                     'first_token_at': None, 'response_parsed_at': None}
+        def observe_chunk(chunk):
+            if chunk and transport['first_byte_received_at'] is None:
+                transport['first_byte_received_at'] = now()
+                transport['first_byte_wait_seconds'] = time.perf_counter()-transport_started
+                if scope.get('record_response_headers'):
+                    scope['record_response_headers'](transport)
         try:
             with _open_model_http(req, timeout=timeout_seconds) as resp:
                 transport.update(phase='response_body', headers_received_at=now(),
+                    headers_wait_seconds=time.perf_counter()-transport_started,
                     request_id=resp.headers.get('x-request-id') or resp.headers.get('request-id'),
                     http_status=getattr(resp, 'status', None))
                 if scope.get('record_response_headers'):
@@ -443,6 +455,7 @@ def _post_json(
                 chunks = []
                 if hasattr(resp, 'read1'):
                     while chunk := resp.read1(65536):
+                        observe_chunk(chunk)
                         chunks.append(chunk)
                         transport['response_bytes_received'] += len(chunk)
                     raw = b''.join(chunks)
@@ -450,16 +463,21 @@ def _post_json(
                         raise http.client.IncompleteRead(b'', resp.length)
                 else:
                     raw = resp.read()
+                    observe_chunk(raw)
                     transport['response_bytes_received'] = len(raw)
                 content = raw.decode('utf-8', errors='replace')
             transport['phase'] = 'response_json'
+            parse_started = time.perf_counter()
             try:
                 parsed = json.loads(content)
             except json.JSONDecodeError as exc:
                 raise LLMRequestError(f"invalid_json_response:{content[:600]}") from exc
             if not isinstance(parsed, dict):
                 raise LLMRequestError("invalid_response_shape")
-            transport['phase'] = 'complete'
+            # This endpoint returns a complete JSON document. A body byte or
+            # keep-alive cannot establish a first token / effective-output time.
+            transport.update(phase='complete', response_parsed_at=now(),
+                             response_parse_seconds=time.perf_counter()-parse_started)
             return {**parsed, '_request_id': transport['request_id'], '_transport': transport}
         except error.HTTPError as exc:
             transport.update(phase='http_rejection', http_status=exc.code,
@@ -485,7 +503,8 @@ def _post_json(
             raise
 
     try:
-        result=execute_request(payload=payload, route=route_name, endpoint=url, send=send)
+        result=execute_request(payload=payload, route=route_name, endpoint=url, send=send,
+                               observation_level='transport')
     except Exception as exc:
         if packing:
             exc.metadata={**getattr(exc,'metadata',{}),'input_packing':packing}
@@ -502,7 +521,7 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
     import copy
     from .bootstrap import sanitize_identifier
     from .execution_control import (RequestBlocked, current_task, digest, execute_request,
-                                    redact_log, run_logged_process)
+                                    now, redact_log, run_logged_process)
     from .runtime_store import _write_json
 
     scope = current_task()
@@ -653,14 +672,45 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
             name = scheme.upper() + '_PROXY'
             if scheme in {'http','https'} and name not in environment and name.lower() not in environment:
                 environment[name] = proxy
+        exec_started = time.perf_counter()
+        transport = {'exec_started_at': now(), 'first_effective_output_at': None,
+                     'first_token_at': None, 'network_send_started_at': None,
+                     'first_byte_received_at': None, 'transport_attempt_count': None}
+        def observe_output(line):
+            if line is None:
+                return False
+            try:
+                event = json.loads(line)
+            except ValueError:
+                return False
+            if not isinstance(event, dict):
+                return False
+            item = event.get('item') or {}
+            if (event.get('type') in {'item.updated', 'item.completed'}
+                    and item.get('type')=='agent_message' and item.get('text','').strip()
+                    and transport['first_effective_output_at'] is None):
+                transport.update(first_effective_output_at=now(),
+                                 first_effective_output_wait_seconds=time.perf_counter()-exec_started,
+                                 effective_output_observation='cli_agent_message_event')
+                if scope.get('record_response_headers'):
+                    scope['record_response_headers'](transport)
+            return False
         try:
             result = run_logged_process(command, stdin_path=prompt_path, cwd=folder,
-                                        log_path=log_path, timeout=route.timeout_seconds, env=environment)
+                                        log_path=log_path, timeout=route.timeout_seconds, env=environment,
+                                        on_output=observe_output)
         except OSError as exc:
-            raise LLMRequestError('codex_cli_start_failed:' + redact_log(str(exc)), rejected=True) from exc
+            raise LLMRequestError('codex_cli_start_failed:' + redact_log(str(exc)), rejected=True,
+                                  metadata={**transport, **getattr(exc,'metrics',{})}) from exc
         except subprocess.TimeoutExpired as exc:
-            raise LLMRequestError('codex_cli_timeout') from exc
+            raise LLMRequestError('codex_cli_timeout',
+                                  metadata={**transport, **getattr(exc,'metrics',{})}) from exc
+        except BaseException as exc:
+            exc.metadata = {**transport, **getattr(exc,'metadata',{}), **getattr(exc,'metrics',{})}
+            raise
+        transport.update(getattr(result, 'metrics', {}))
         completed, failed, thread_id, output_seen = None, None, None, False
+        turn_number, completions, native_calls = 0, {}, {}
         events = log_path.read_text(encoding='utf-8') if log_path.exists() else result.stdout
         for line in events.splitlines():
             try:
@@ -671,12 +721,24 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
                 continue
             if event.get('type') == 'thread.started':
                 thread_id = event.get('thread_id')
+            if event.get('type') == 'turn.started':
+                turn_number += 1
             if event.get('type') == 'turn.completed':
                 completed = event
+                key = (thread_id, event.get('turn_id') or turn_number)
+                completions[key] = event
             if event.get('type') == 'turn.failed':
                 failed = event
             if event.get('type') in {'item.started','item.updated','item.completed'}:
                 output_seen |= (event.get('item') or {}).get('type') != 'error'
+            item = event.get('item') or {}
+            if event.get('type')=='item.completed' and item.get('type')=='mcp_tool_call':
+                native_calls[(thread_id, turn_number, item.get('id') or digest(item))] = {
+                    'server': item.get('server'), 'tool': item.get('tool'), 'status': item.get('status')}
+        transport.update(observed_turn_count=len(completions),
+                         native_tool_calls=list(native_calls.values()),
+                         usage_scope='observed_completed_turns',
+                         usage_event_count=len(completions))
         # Only a terminal capacity rejection with no generated output is safe to
         # retry. A matching log fragment or partial/completed answer is not proof.
         if (failed and completed is None and not output_seen
@@ -684,20 +746,24 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
                 and (failed.get('error') or {}).get('message','').startswith('Selected model is at capacity.')):
             raise LLMRequestError('codex_cli_model_at_capacity:所选模型暂时满载，请稍后继续。',
                 rejected=True, retryable=True,
-                metadata={'codex_evidence':{'events':str(log_path),'response':str(output_path)}})
+                metadata={**transport, 'codex_evidence':{'events':str(log_path),'response':str(output_path)}})
         if result.returncode:
             startup_rejected = result.stdout.lstrip().startswith(('Error loading config.toml:', 'error: unexpected argument'))
             cause = ((failed or {}).get('error') or {}).get('message') or result.stdout[-1500:]
             raise LLMRequestError(f'codex_cli_exit_{result.returncode}:' + redact_log(cause),
                                   rejected=startup_rejected,
-                                  metadata={'codex_evidence':{'events':str(log_path),'response':str(output_path)}})
+                                  metadata={**transport, 'codex_evidence':{'events':str(log_path),'response':str(output_path)}})
         if completed is None:
-            raise LLMRequestError('codex_cli_completion_unknown')
-        usage = dict(completed.get('usage') or {})
+            raise LLMRequestError('codex_cli_completion_unknown', metadata=transport)
+        usage = {}
+        for event in completions.values():
+            for name, value in (event.get('usage') or {}).items():
+                if type(value) is int:
+                    usage[name] = usage.get(name, 0) + value
         usage['input_tokens_details'] = {'cached_tokens': usage.get('cached_input_tokens')}
         if 'reasoning_output_tokens' in usage:
             usage['output_tokens_details'] = {'reasoning_tokens': usage['reasoning_output_tokens']}
-        response = {'usage': usage, '_request_id': thread_id,
+        response = {'usage': usage, '_request_id': thread_id, '_transport': transport,
                     'codex_evidence': {'events': str(log_path), 'response': str(output_path)}}
         try:
             envelope = _extract_json_from_text(output_path.read_text(encoding='utf-8'))
@@ -713,7 +779,8 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
             response['error'] = 'codex_cli_invalid_output'
         return response
 
-    result = execute_request(payload=payload, route=route.route_name, endpoint=route.endpoint, send=send)
+    result = execute_request(payload=payload, route=route.route_name, endpoint=route.endpoint, send=send,
+                             observation_level='exec')
     if packing:
         result['_control'] = {**result.get('_control', {}), 'input_packing': packing}
     return result
