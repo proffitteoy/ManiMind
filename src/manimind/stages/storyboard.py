@@ -14,7 +14,7 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
     from ..prompt_system import PromptRecipe, swiss_shot_plan_recipe, visual_reference_context
     from ..audio_timeline import validate_timeline, measured_audio_words
     from ..production_assets import shot_view, require_audio_text_correspondence, script_formula_catalog
-    from ..swiss_production import validate_shot_plan
+    from ..swiss_production import validate_shot_plan,shot_plan_contract
     from ..visual_preparation import reference
     from ..streaming_audio import require_candidate, ready_candidates
     from ..contract_store import validate_math_spec, validate_visual_elements
@@ -67,10 +67,26 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
             if any(shot not in value.get('shots',[]) for shot in locked):
                 raise ValueError('verified_stream_shots_must_be_preserved')
             outline=shot_view(plan,value.get('shots'),require_complete=True)
+            errors,diagnostics=[],[]
             for shot,entry in zip(value['shots'],outline):
                 if shot not in locked:
-                    if shot['renderer']=='manim':validate_math_spec(shot)
-                    validate_visual_elements(entry)
+                    checks=((validate_math_spec,validate_visual_elements) if shot['renderer']=='manim'
+                            else (validate_visual_elements,))
+                    for check in checks:
+                        try:
+                            check(entry)
+                        except ValueError as exc:
+                            errors.append(exc)
+                            diagnostics.append({'shot_id':shot['shot_id'],'error':str(exc),
+                                'text_spans':shot['text_spans'],'narration':entry['narration'],
+                                'visual_elements':entry.get('worker_instructions',{}).get('visual_elements')})
+            if errors:
+                error=ValueError(str(errors[0])+':shot_contract_errors='+str(len(errors)))
+                error.quality_diagnostic={'stage':'storyboard','shot_contract_errors':diagnostics,
+                    'instruction':'逐项修复所列镜头契约错误。narration_quote 必须逐字取自该镜头 narration 的书面原稿；'
+                        '保留原始 LaTeX 反斜线和空白，不得替换为渲染符号或口播读法。'
+                        '保留已通过的镜头结构、正文范围与录音采样绑定；不要改写讲稿或重录。'}
+                raise error from errors[0]
             if 'transitions' in value:
                 from ..post_produce import transition_plan
                 transition_plan(plan,value['transitions'],shots=value['shots'])
@@ -105,8 +121,11 @@ def build_storyboard(*, plan, session_id, cfg, script, previous, call_role) -> d
         def validate_html(value):
             value['swiss_shots']=validate_shot_plan(value.get('swiss_shots'),html,normalize=True)
             return value
+        html_recipe=swiss_shot_plan_recipe()
+        html_recipe.response_contract=json.dumps(shot_plan_contract(),ensure_ascii=False)
+        html_recipe.extra_rules.append('本任务的 HTML 镜头输出 JSON Schema：\n'+html_recipe.response_contract)
         value,_=call_role(plan=plan,session_id=session_id,cfg=cfg,role_id='coordinator',
-            stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=swiss_shot_plan_recipe(),
+            stage=PipelineStage.PLAN,task_id='plan.storyboard',recipe=html_recipe,
             payload={'entries':html,'visual_references':visual_reference_context()},
             prompt_cache=PromptSectionCache(),validate=validate_html)
         validate_html(value);master['swiss_shots']=value['swiss_shots']

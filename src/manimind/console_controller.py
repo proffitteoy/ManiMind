@@ -466,6 +466,11 @@ def editable_script(plan, current):
         if not path.is_file():
             raise ValueError('原讲稿文件已缺失，请重新选择讲稿文件。')
         return path, base
+    if script.get('editable_path'):
+        path=Path(script['editable_path'])
+        if not path.is_file():
+            raise ValueError('human_manuscript_source_missing:请重新选择讲稿文件')
+        return path,base
     path = Path(plan.runtime_layout.output_dir)/'manuscripts'/base/'讲稿.md'
     path.parent.mkdir(parents=True, exist_ok=True)
     try:

@@ -151,9 +151,9 @@ class NarrationCaptions(Scene):
                     # Spaces remain as layout advances; empty glyphs are not
                     # animations. English ligatures are disabled for the reveal.
                     run = re.sub(r'\s', ' ', value)
-                    shaped = Text(run, font=DATA['font'], font_size=DATA['font_size'],
-                                  color=DATA['ink'], disable_ligatures=True)
-                    if len(shaped)!=len(run):
+                    shaped = None if run.isspace() else Text(run, font=DATA['font'], font_size=DATA['font_size'],
+                                                           color=DATA['ink'], disable_ligatures=True)
+                    if shaped is not None and len(shaped)!=len(run):
                         raise ValueError('caption_glyph_mapping_failed')
                     for match in re.finditer(WORD_PATTERN, run, re.S):
                         atom = match[0]
@@ -478,11 +478,12 @@ def caption_timeline(plan, script: dict) -> dict:
         # Formula/markup source length is not caption prose length. A large
         # aligned environment is one typeset atom and must retain one measured
         # interval, even when its TeX source exceeds the prose cut target.
+        # Markdown blank lines/spaces are not visible prose glyphs either.
         hidden = {i for item in formulas for i in range(item['start_char']+1,item['end_char'])}
         hidden.update(i for item in markup for i in range(item['start_char'],item['end_char']))
         visible = [0]
         for i in range(len(raw)):
-            visible.append(visible[-1]+(i not in hidden))
+            visible.append(visible[-1]+(i not in hidden and not raw[i].isspace()))
         anchors = {0:(selected[0]['start_sample'], selected[0]['start_sample']),
                    len(raw):(selected[-1]['end_sample'], selected[-1]['end_sample'])}
         for pos, normalized in positions.items():

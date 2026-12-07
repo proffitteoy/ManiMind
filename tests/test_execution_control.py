@@ -16,6 +16,33 @@ from manimind.models import SourceBundle, SegmentSpec, SegmentModality
 from manimind.workflow import build_project_plan
 
 
+@pytest.mark.parametrize('error,expected', [
+    (RequestBlocked('shot_budget_exceeded:outer_calls'), 'shot'),
+    (RequestBlocked('shot_no_progress_limit'), 'shot'),
+    (ValueError('schema_validation_failed:missing chart'), 'shot'),
+    (RequestBlocked('request_result_unknown_in_prior_scope'), 'shot'),
+    (RequestBlocked('http_429:rate limit'), 'route'),
+    (RequestBlocked('http_401:credentials'), 'route'),
+    (RequestBlocked('work_inputs_changed:template'), 'project'),
+    (RequestBlocked('execution_stop_requested'), 'project'),
+    (RequestBlocked('invalid_shot_budget_policy'), 'project'),
+    (RuntimeError('unclassified shared failure'), 'project'),
+])
+def test_failure_scope_keeps_local_contracts_apart_from_shared_stops(error, expected):
+    from manimind.failure import failure_scope
+    assert failure_scope(error) == expected
+
+
+def test_unconfirmed_attempt_scope_preserves_other_independent_shots():
+    from manimind.failure import failure_scope
+    error = RuntimeError('timeout_error')
+    error.metadata = {'status': 'unknown', 'attempt_id': 12}
+    assert failure_scope(error) == 'shot'
+    wrapped = RuntimeError('worker failed')
+    wrapped.__cause__ = error
+    assert failure_scope(wrapped) == 'shot'
+
+
 def test_logged_process_keeps_exit_status_and_redacted_output(tmp_path, monkeypatch):
     import sys
     from manimind.execution_control import run_logged_process
@@ -741,6 +768,29 @@ def test_budget_requires_real_channel_price_and_no_unpriced_history(plan):
 def config():
     route=LLMRouteConfig('worker','test','https://channel.test/v1','chat_completions','test','medium',False,True,30,'secret',True)
     return LLMRuntimeConfig(route,route,route)
+
+
+@pytest.mark.parametrize('instruction_index',[0,1],ids=['prosody','prosody-audit'])
+def test_json_mode_prosody_requests_explicitly_request_json(plan,monkeypatch,instruction_index):
+    import io
+    from urllib.error import HTTPError
+    from manimind.prompt_system import narration_prosody_instructions
+    instructions=narration_prosody_instructions()[instruction_index]
+    captured=[]
+    def send(req,timeout):
+        payload=json.loads(req.data)
+        captured.append(payload)
+        assert payload['response_format']=={'type':'json_object'}
+        if not any('json' in message['content'].lower() for message in payload['messages']):
+            raise HTTPError(req.full_url,400,'Bad Request',{},io.BytesIO(
+                b'{"error":{"message":"Prompt must contain the word json to use json_object"}}'))
+        return Response({'choices':[{'message':{'content':'{"ok":true}'}}]})
+    monkeypatch.setattr('manimind.llm_client._open_model_http',send)
+    with scope(plan):
+        result,_=generate_json_for_role(cfg=config(),role_id='coordinator' if instruction_index==0 else 'reviewer',
+            instructions=instructions,prompt='{"sentence":"保持正文，只处理断句。"}')
+    assert result=={'ok':True} and len(captured)==1
+    assert captured[0]['messages'][0]['content'].startswith(instructions)
 
 
 class Response:

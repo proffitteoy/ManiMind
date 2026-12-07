@@ -23,7 +23,15 @@ def test_essential_review_runs_all_visuals_without_faking_human_approvals(plan,m
     from test_executor_review_flow import _install_executor_stubs
     from production_fixtures import install_media_tools
     monkeypatch.delenv('MANIMIND_HUMAN_REVIEW',raising=False)
+    monkeypatch.setenv('MANIMIND_BATCH_SIZE','1')
     _install_executor_stubs(monkeypatch)
+    from manimind.stages import dispatch
+    dispatch_calls=[]
+    original=dispatch.run_dispatch_stage
+    def run_dispatch(**kwargs):
+        dispatch_calls.append(kwargs['segment_ids'])
+        return original(**kwargs)
+    monkeypatch.setattr(dispatch,'run_dispatch_stage',run_dispatch)
     install_media_tools(monkeypatch)
     monkeypatch.setattr('manimind.post_produce.export_batch_preview',
         lambda *args:pytest.fail('essential policy must not encode unused intermediate previews'))
@@ -42,6 +50,7 @@ def test_essential_review_runs_all_visuals_without_faking_human_approvals(plan,m
     decide(plan,'one',decision='approve',listening_checks={'whole_recording':True})
     current=advance(plan,'one','demo.json')
     assert current['status']=='waiting_for_human' and current['checkpoint']=='final'
+    assert dispatch_calls and all(len(targets)==1 for targets in dispatch_calls)
     automated=[row for row in current['approvals'] if row.get('authority')=='automated_checks']
     assert {row['checkpoint'] for row in automated}=={'storyboard','batch'}
     assert all('approved_at' not in row and row.get('validated_at') for row in automated)
@@ -49,8 +58,17 @@ def test_essential_review_runs_all_visuals_without_faking_human_approvals(plan,m
     with pytest.raises(RuntimeError,match='checkpoints_required'):
         require_delivery_approval(plan)
     decide(plan,'one',decision='approve')
+    state=load_control(plan)
+    final_approval=next(row.copy() for row in state['approvals'] if row['checkpoint']=='final')
+    state['approvals']=[row for row in state['approvals'] if not (row['checkpoint']=='batch' and row['targets']==['s2'])]
+    production_graph.update(plan,state)
     advance(plan,'one','demo.json')
     require_delivery_approval(plan)
+    state=load_control(plan)
+    assert next(row for row in state['approvals'] if row['checkpoint']=='final')==final_approval
+    assert any(row['checkpoint']=='batch' and row['targets']==['s2'] and
+               row.get('reason')=='completed_media_revalidated' and row['authority']=='automated_checks'
+               for row in state['approvals'])
 
 
 def test_public_executor_stops_after_script_and_waits_without_loading_models(plan,monkeypatch):
@@ -127,6 +145,81 @@ def test_all_six_checkpoints_resume_and_use_locked_audio(plan,monkeypatch):
 def test_no_delivery_without_checkpoint_history(plan):
     with pytest.raises(RuntimeError,match='checkpoints_required'):
         require_delivery_approval(plan)
+
+
+def test_revalidate_batch_coverage_checks_existing_media_and_preserves_human_approvals(plan,monkeypatch):
+    from copy import deepcopy
+    from manimind import production_control as control
+    from manimind.models import TaskStatus
+    monkeypatch.delenv('MANIMIND_HUMAN_REVIEW',raising=False)
+    for task in plan.execution_tasks:
+        if task.id.startswith('render.'):task.status=TaskStatus.COMPLETED
+    human={'checkpoint':'final','authority':'human','binding':'actual-user-approved-video','approved_at':'original-time'}
+    state={'approvals':[deepcopy(human)],'session_id':'offline'}
+    verified=[]
+    monkeypatch.setattr(control,'require_prior_approvals',lambda p,s:verified.append('prior'))
+    monkeypatch.setattr(control,'_media_valid',lambda p,tid:verified.append(tid) or True)
+    monkeypatch.setattr(control,'checkpoint_binding',lambda p,checkpoint,targets,state:'media:'+targets[0])
+    control.revalidate_batch_coverage(plan,state)
+    checks=[r for r in state['approvals'] if r['checkpoint']=='batch']
+    assert {sid for r in checks for sid in r['targets']}=={s.id for s in plan.segments}
+    assert len(verified)==1+len(plan.segments) and verified[0]=='prior'
+    assert all(r['authority']=='automated_checks' and 'approved_at' not in r for r in checks)
+    assert state['approvals'][0]==human
+    before=deepcopy(state)
+    control.revalidate_batch_coverage(plan,state)
+    assert state==before
+
+
+@pytest.mark.parametrize('failure',['pending','changed_media','stale_approval','stepwise'])
+def test_revalidate_batch_coverage_never_grants_checks_for_invalid_or_human_review_work(plan,monkeypatch,failure):
+    from copy import deepcopy
+    from manimind import production_control as control
+    from manimind.models import TaskStatus
+    monkeypatch.setenv('MANIMIND_HUMAN_REVIEW','stepwise' if failure=='stepwise' else 'essential')
+    for task in plan.execution_tasks:
+        if task.id.startswith('render.'):task.status=TaskStatus.COMPLETED
+    tasks=[t for t in plan.execution_tasks if t.id.startswith('render.')]
+    if failure=='pending':tasks[-1].status=TaskStatus.PENDING
+    state={'approvals':[{'checkpoint':'final','authority':'human','binding':'original'}],'session_id':'offline'}
+    before=deepcopy(state)
+    def prior(*args):
+        if failure=='stale_approval':raise RuntimeError('approved_artifacts_changed:final')
+    monkeypatch.setattr(control,'require_prior_approvals',prior)
+    monkeypatch.setattr(control,'_media_valid',lambda p,tid:failure!='changed_media' or tid!=tasks[-1].id)
+    monkeypatch.setattr(control,'checkpoint_binding',lambda p,checkpoint,targets,state:'media:'+targets[0])
+    with pytest.raises(RuntimeError,match='batch_approval_coverage_required|batch_media_validation_required|approved_artifacts_changed'):
+        control.revalidate_batch_coverage(plan,state)
+    assert state==before
+
+
+@pytest.mark.parametrize('legacy_reference',[False,True])
+def test_multi_shot_feedback_survives_each_batch_until_all_requested_shots_finish(plan,monkeypatch,legacy_reference):
+    import hashlib
+    from manimind import production_control as control
+    monkeypatch.delenv('MANIMIND_HUMAN_REVIEW',raising=False)
+    path=Path(plan.runtime_layout.session_context_root)/'batch-feedback.json'
+    repairs=[{'kind':'timing_only','shot_id':sid,'reason':'Match locked recording.'} for sid in ('s1','s2')]
+    _write_json(path,{'shot_targets':['s1','s2'],'repairs':repairs})
+    reference={'checkpoint':'batch','target':'batch','segment_id':None,'resolved':False,
+               'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
+    if not legacy_reference:reference['shot_targets']=['s1','s2']
+    state={'checkpoint':'batch','status':'waiting_for_human','binding':'fixed','targets':['s1'],
+           'next_action':'batch','approvals':[],'feedback':[reference]}
+    monkeypatch.setattr(control,'load_control',lambda _:state)
+    monkeypatch.setattr(control,'checkpoint_binding',lambda *args:'fixed')
+    monkeypatch.setattr(control,'load_execution_task_snapshot',lambda *args:None)
+    monkeypatch.setattr(control,'sync_routes',lambda *args:None)
+    monkeypatch.setattr(control,'_pending_segments',lambda _:['s2'])
+    monkeypatch.setattr('manimind.production_assets.capture_versions',lambda *args:None)
+    control._apply_decision(plan,state,'offline',decision='approve',_automatic=True)
+    assert not reference['resolved'] and reference['resolved_shot_targets']==['s1']
+    assert control.latest_visual_repair(plan,'s2')==repairs[1]
+    state.update(status='waiting_for_human',checkpoint='batch',binding='fixed',targets=['s2'])
+    monkeypatch.setattr(control,'_pending_segments',lambda _:[])
+    control._apply_decision(plan,state,'offline',decision='approve',_automatic=True)
+    assert reference['resolved'] and set(reference['resolved_shot_targets'])=={'s1','s2'}
+    assert control.latest_visual_repair(plan,'s2') is None
 
 
 @pytest.mark.parametrize('caption_state',['ready','unconfirmed','render_failed'])
@@ -268,6 +361,32 @@ def test_explicit_rework_preview_does_not_count_existing_facts_as_free_reuse(pla
         write(plan,key,{'value':'candidate'})
     assert work_list(plan,'facts')['totals']['estimated_sends']>0  # still includes writing and audits
     assert rework_preview(plan,'facts')['work_list']['totals']['estimated_sends']>0
+
+
+def test_timing_only_repair_requires_a_measured_manim_shot(plan,monkeypatch):
+    from test_production_graph import prepare_audio,send
+    from manimind.production_assets import shot_view
+    from manimind.production_control import _read
+    monkeypatch.setenv('MANIMIND_HUMAN_REVIEW','stepwise')
+    prepare_audio(plan,monkeypatch)
+    send(plan,'approve',listening_checks={'whole_recording':True})
+    send(plan,'continue')
+    board=_read(plan,'storyboard.master')
+    board['shots'][0]['renderer']='manim'
+    write(plan,'storyboard.master',board)
+    measured=shot_view(plan,board['shots'])
+    manim=next(row for row in measured if row['renderer']=='manim')
+    html=next(row for row in measured if row['renderer']=='html')
+    assert 'duration_seconds' not in next(row for row in board['shots'] if row['shot_id']==manim['shot_id'])
+    before=load_control(plan)
+    repair={'kind':'timing_only','shot_id':manim['shot_id'],'reason':'Match the locked recording duration.'}
+    preview=rework_preview(plan,'final',repairs=[repair])
+    assert preview['shot_targets']==[manim['shot_id']] and preview['audio_locked']
+    with pytest.raises(ValueError,match='timing_only_requires_measured_manim_shot'):
+        rework_preview(plan,'final',repairs=[{**repair,'shot_id':html['shot_id']}])
+    with pytest.raises(ValueError,match='visual_repairs_required'):
+        rework_preview(plan,'final',repairs=[{**repair,'kind':'unknown'}])
+    assert load_control(plan)==before
 
 
 def test_title_return_preview_is_zero_send_and_ordinary_feedback_supersedes_it(plan,monkeypatch):

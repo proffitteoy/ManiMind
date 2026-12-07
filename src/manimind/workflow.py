@@ -578,7 +578,7 @@ def build_project_plan_from_manifest(payload: dict) -> ProjectPlan:
         )
         for item in payload["segments"]
     ]
-    return build_project_plan(
+    plan = build_project_plan(
         project_id=payload["project_id"],
         title=payload["title"],
         source_bundle=source_bundle,
@@ -586,6 +586,23 @@ def build_project_plan_from_manifest(payload: dict) -> ProjectPlan:
         # Missing fields identify manifests written before Chinese math speech.
         speech_policy=payload.get("speech_policy", {"math_language": "en-US"}),
     )
+    # A readable output folder can differ from the immutable project/state ID.
+    layout = payload.get('runtime_layout') or {}
+    if not isinstance(layout, dict):
+        raise ValueError('invalid_runtime_layout:expected an object')
+    output_dir = layout.get('output_dir')
+    if output_dir is not None:
+        if not isinstance(output_dir, str) or not output_dir.strip():
+            raise ValueError('invalid_output_dir:expected a nonempty path')
+        output_root = Path(plan.runtime_layout.output_dir).parent.resolve()
+        target = Path(output_dir)
+        if not target.is_absolute():
+            target = output_root / target
+        target = target.resolve()
+        if target.parent != output_root:
+            raise ValueError('invalid_output_dir:must be a direct child of outputs')
+        plan.runtime_layout.output_dir = str(target)
+    return plan
 
 
 def load_project_plan(manifest_path: Path) -> ProjectPlan:

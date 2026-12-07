@@ -169,14 +169,17 @@ def require_script_audit(audit: dict, candidate: dict, *, phase: str, require_la
     if (not isinstance(checks,list)
             or any(not isinstance(c,dict) or not isinstance(c.get('name'),str)
                    or c.get('status') not in ('ok','block','missing') for c in checks)):
-        raise ValueError(f'{phase}:audit_unique_typed_checks_required')
+        raise ValueError(f'{phase}:audit_unique_typed_checks_required:'
+                         'evidence_checks must be an array of objects with name:string, '
+                         'status:ok|block|missing and evidence:string; '
+                         f'required names={",".join(sorted(required))}')
     by_name = {c['name']:c for c in checks}
     if narration_only and 'visual_load' in by_name:
         raise ValueError(f'{phase}:visual_check_outside_narration_scope')
     if len(by_name)!=len(checks):
-        raise ValueError(f'{phase}:audit_unique_typed_checks_required')
+        raise ValueError(f'{phase}:audit_unique_typed_checks_required:duplicate evidence_checks.name')
     if not required.issubset(by_name):
-        raise ValueError(f"{phase}:audit_coverage_missing")
+        raise ValueError(f"{phase}:audit_coverage_missing:{','.join(sorted(required-set(by_name)))}")
     for name in required:
         check = by_name[name]
         if ((not contract_only and check.get("status") != "ok")

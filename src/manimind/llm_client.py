@@ -12,6 +12,7 @@ import re
 import socket
 from shutil import which
 import subprocess
+import time
 import tomllib
 from typing import Any
 from urllib import error, request
@@ -40,6 +41,46 @@ class _NoModelRedirects(request.HTTPRedirectHandler):
 
 def _open_model_http(req, *, timeout):
     return request.build_opener(_NoModelRedirects()).open(req, timeout=timeout)
+
+
+def _http_failure(status, headers, content):
+    """A 429 can be a hard billing failure; classify before allowing retry."""
+    try:
+        parsed = json.loads(content)
+    except ValueError:
+        parsed = {}
+    detail = parsed.get('error',{}) if isinstance(parsed,dict) else {}
+    if not isinstance(detail,dict):
+        detail = {}
+    code = str(detail.get('code') or detail.get('type') or '').lower()
+    message = str(detail.get('message') or content).lower()
+    if status==402 or code in {'insufficient_quota','billing_hard_limit_reached','insufficient_balance',
+            'quota_exceeded','billing_not_active','account_balance_insufficient'} or any(
+            word in message for word in ('insufficient quota','insufficient balance','余额不足')):
+        kind = 'quota'
+    elif status in {401,403}:
+        kind = 'authentication'
+    elif status==429:
+        kind = 'rate_limit'
+    elif code in {'server_overloaded','model_overloaded','capacity_exceeded','model_at_capacity','engine_overloaded'}:
+        kind = 'overload'
+    else:
+        kind = 'server_error' if status>=500 else 'protocol'
+    retry_after = None
+    raw = headers.get('Retry-After') or headers.get('retry-after')
+    if raw is not None:
+        try:
+            seconds = float(raw)
+        except (TypeError,ValueError):
+            from email.utils import parsedate_to_datetime
+            try:
+                seconds = parsedate_to_datetime(raw).timestamp()-time.time()
+            except (TypeError,ValueError,OverflowError):
+                seconds = None
+        if seconds is not None and math.isfinite(seconds):
+            retry_after = max(0.0,seconds)
+    return {'provider_error_kind':kind,'provider_error_code':code[:100],
+            'retry_after_seconds':retry_after}
 
 
 @dataclass(slots=True)
@@ -432,10 +473,21 @@ def _post_json(
         },
     )
     def send():
-        transport = {'phase': 'connect', 'response_bytes_received': 0}
+        transport_started = time.perf_counter()
+        transport = {'phase': 'connect', 'response_bytes_received': 0,
+                     'transport_attempt_count': 1, 'transport_started_at': now(),
+                     'first_byte_received_at': None, 'first_effective_output_at': None,
+                     'first_token_at': None, 'response_parsed_at': None}
+        def observe_chunk(chunk):
+            if chunk and transport['first_byte_received_at'] is None:
+                transport['first_byte_received_at'] = now()
+                transport['first_byte_wait_seconds'] = time.perf_counter()-transport_started
+                if scope.get('record_response_headers'):
+                    scope['record_response_headers'](transport)
         try:
             with _open_model_http(req, timeout=timeout_seconds) as resp:
                 transport.update(phase='response_body', headers_received_at=now(),
+                    headers_wait_seconds=time.perf_counter()-transport_started,
                     request_id=resp.headers.get('x-request-id') or resp.headers.get('request-id'),
                     http_status=getattr(resp, 'status', None))
                 if scope.get('record_response_headers'):
@@ -443,6 +495,7 @@ def _post_json(
                 chunks = []
                 if hasattr(resp, 'read1'):
                     while chunk := resp.read1(65536):
+                        observe_chunk(chunk)
                         chunks.append(chunk)
                         transport['response_bytes_received'] += len(chunk)
                     raw = b''.join(chunks)
@@ -450,25 +503,33 @@ def _post_json(
                         raise http.client.IncompleteRead(b'', resp.length)
                 else:
                     raw = resp.read()
+                    observe_chunk(raw)
                     transport['response_bytes_received'] = len(raw)
                 content = raw.decode('utf-8', errors='replace')
             transport['phase'] = 'response_json'
+            parse_started = time.perf_counter()
             try:
                 parsed = json.loads(content)
             except json.JSONDecodeError as exc:
                 raise LLMRequestError(f"invalid_json_response:{content[:600]}") from exc
             if not isinstance(parsed, dict):
                 raise LLMRequestError("invalid_response_shape")
-            transport['phase'] = 'complete'
+            # This endpoint returns a complete JSON document. A body byte or
+            # keep-alive cannot establish a first token / effective-output time.
+            transport.update(phase='complete', response_parsed_at=now(),
+                             response_parse_seconds=time.perf_counter()-parse_started)
             return {**parsed, '_request_id': transport['request_id'], '_transport': transport}
         except error.HTTPError as exc:
             transport.update(phase='http_rejection', http_status=exc.code,
                 request_id=exc.headers.get('x-request-id') or exc.headers.get('request-id'))
             content = exc.read().decode("utf-8", errors="replace")
             content = content.replace(api_key,'<redacted>') if api_key else content
+            transport.update(_http_failure(exc.code,exc.headers,content))
             raise LLMRequestError(f"http_{exc.code}:{content[:600]}",
-                                  rejected=exc.code in {400, 401, 403, 404, 413, 422, 429},
-                                  retryable=exc.code == 429, metadata=transport) from exc
+                                  rejected=exc.code in {400, 401, 402, 403, 404, 413, 422, 429}
+                                           or transport['provider_error_kind']=='overload',
+                                  retryable=transport['provider_error_kind'] in {'rate_limit','overload'},
+                                  metadata=transport) from exc
         except error.URLError as exc:
             raise LLMRequestError(f"url_error:{exc.reason}", metadata=transport) from exc
         except (TimeoutError, socket.timeout) as exc:
@@ -485,7 +546,8 @@ def _post_json(
             raise
 
     try:
-        result=execute_request(payload=payload, route=route_name, endpoint=url, send=send)
+        result=execute_request(payload=payload, route=route_name, endpoint=url, send=send,
+                               observation_level='transport')
     except Exception as exc:
         if packing:
             exc.metadata={**getattr(exc,'metadata',{}),'input_packing':packing}
@@ -498,10 +560,11 @@ def _post_json(
 def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
     """Use Codex exec for one model turn; ManiMind still executes all worker tools."""
     import base64
+    import hashlib
     import copy
     from .bootstrap import sanitize_identifier
     from .execution_control import (RequestBlocked, current_task, digest, execute_request,
-                                    redact_log, run_logged_process)
+                                    now, redact_log, run_logged_process)
     from .runtime_store import _write_json
 
     scope = current_task()
@@ -511,8 +574,12 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
         # exec has no supported per-response token cap. Do not silently ignore policy.
         raise RequestBlocked('codex_cli_output_limit_unsupported')
     payload, packing = _pack_request(payload, scope['profile']['input_bytes'])
-    payload = {**payload, 'codex_command': route.codex_command,
+    payload = {**payload, 'codex_envelope_version': 5, 'codex_command': route.codex_command,
                'codex_overrides': route.codex_overrides}
+    if scope.get('agent_work_dir'):
+        candidate = Path(scope['agent_work_dir']) / 'candidate.txt'
+        if candidate.is_file():
+            payload['candidate_source_sha256'] = hashlib.sha256(candidate.read_bytes()).hexdigest()
 
     def send():
         root = (Path(scope['plan'].runtime_layout.session_context_root)
@@ -527,6 +594,7 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
         schema_path, log_path = folder / 'schema.json', folder / 'events.jsonl'
         history = copy.deepcopy(payload['messages'])
         images = []
+        image_numbers = {}
         for message in history:
             if not isinstance(message.get('content'), list):
                 continue
@@ -539,20 +607,67 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
                           'data:image/webp;base64': '.webp', 'data:image/gif;base64': '.gif'}.get(header)
                 if not separator or suffix is None:
                     raise LLMRequestError('codex_cli_requires_inline_images', rejected=True)
-                path = folder / f'image-{len(images) + 1}{suffix}'
                 try:
-                    path.write_bytes(base64.b64decode(encoded, validate=True))
+                    data = base64.b64decode(encoded, validate=True)
                 except ValueError as exc:
                     raise LLMRequestError('codex_cli_invalid_image', rejected=True) from exc
-                images.append(path)
+                identity = (suffix, hashlib.sha256(data).hexdigest())
+                number = image_numbers.get(identity)
+                if number is None:
+                    number = len(images) + 1
+                    image_numbers[identity] = number
+                    path = folder / f'image-{number}{suffix}'
+                    path.write_bytes(data)
+                    images.append(path)
+                path = images[number - 1]
                 block.clear()
-                block.update(type='text', text=f'[Attached image {len(images)}: {path.name}]')
+                block.update(type='text', text=f'[Attached image {number}: {path.name}]')
         schema = {'type': 'object', 'properties': {
             'content': {'type': 'string'},
             'tool_calls': {'type': 'array', 'items': {'type': 'object', 'properties': {
                 'id': {'type': 'string'}, 'name': {'type': 'string'}, 'arguments': {'type': 'string'}},
                 'required': ['id', 'name', 'arguments'], 'additionalProperties': False}}},
             'required': ['content', 'tool_calls'], 'additionalProperties': False}
+        if payload.get('tools'):
+            def strict_arguments(value):
+                value = {key: item for key, item in value.items() if key!='default'}
+                if value.get('type')=='object':
+                    required = value.get('required', [])
+                    value['properties'] = {key: strict_arguments(item) if key in required else
+                        {'anyOf': [strict_arguments(item), {'type': 'null'}]}
+                        for key, item in value.get('properties', {}).items()}
+                    value.update(required=list(value['properties']), additionalProperties=False)
+                if 'items' in value:
+                    value['items'] = strict_arguments(value['items'])
+                for key in ('anyOf', 'oneOf'):
+                    if key in value:
+                        value[key] = [strict_arguments(item) for item in value[key]]
+                return value
+            choices = []
+            for entry in payload['tools']:
+                function = entry['function']
+                parameters = copy.deepcopy(function['parameters'])
+                # Bind source references before decoding; the host still verifies
+                # them against files. A read_frame expected SHA names its PNG.
+                for name in ('source_sha256','expected_sha256','base_revision','candidate_revision'):
+                    if (payload.get('candidate_source_sha256') and name in parameters.get('properties', {})
+                            and (name in {'source_sha256','base_revision','candidate_revision'} or function['name'] in {'write_source','write_slots','patch_source'})):
+                        parameters['properties'][name]['enum'] = [payload['candidate_source_sha256']]
+                        if name not in parameters.setdefault('required', []):
+                            parameters['required'].append(name)
+                choices.append({'type': 'object', 'properties': {
+                    'id': {'type': 'string'}, 'name': {'type': 'string', 'enum': [function['name']]},
+                    'arguments': strict_arguments(parameters)},
+                    'required': ['id', 'name', 'arguments'], 'additionalProperties': False})
+            schema['properties']['tool_calls']['items'] = {'anyOf': choices}
+            if scope.get('agent_work_dir'):
+                # The harness ends after a durable submit receipt, before another
+                # model turn. Until then each turn needs a virtual host-tool call.
+                single = {**schema['properties']['tool_calls'], 'minItems': 1, 'maxItems': 1}
+                readers = [choice for choice in choices if choice['properties']['name']['enum'][0]
+                           in {'read_source','read_evidence','read_frame','check_source','inspect_detail'}]
+                schema['properties']['tool_calls'] = ({'anyOf': [single,
+                    {'type':'array','minItems':1,'items':{'anyOf':readers}}]} if readers else single)
         _write_json(schema_path, schema)
         task = {key: value for key, value in payload.items()
                 if key not in {'messages', 'codex_command', 'codex_overrides'}}
@@ -560,13 +675,22 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
         prompt_path.write_text(
             'Act as the model transport for ManiMind. Complete exactly ONE assistant turn in the conversation below. '
             'Respect its system/developer instructions and full message/tool-result history. '
-            'Do not use native Codex tools, read files, run commands, or change production state. '
+            'Native Codex execution is disabled. Request all production actions through the ManiMind JSON envelope. '
             'Return the required JSON envelope: content contains the requested answer verbatim '
             '(including JSON text when response_format requires JSON); tool_calls contains only requests '
-            'for the listed ManiMind tools, with unique IDs and arguments encoded as JSON strings. '
+            'for the listed ManiMind tools, with unique IDs and arguments as JSON OBJECTS matching their schemas. '
+            'Do not encode the arguments object as a JSON string. Use null for unused optional arguments. '
             'The host executes those tools and supplies their results in a later invocation. '
+            'The tools in task.tools ARE available through this JSON envelope even though native Codex tools are disabled. '
+            'Their read/write/render functions are executable host requests; do not refuse them for lacking native interfaces. '
+            'Return one tool call at a time, except independent read-only calls may share a batch. '
+            'Use empty content when requesting tools; historical claims that the host tools are unavailable are mistaken. '
+            'A source hash fixed by the schema is the current candidate reference; return its allowed value exactly. '
+            'For example, to render return {"content":"","tool_calls":[{"id":"render-1","name":"render_candidate",'
+            '"arguments":{"source_sha256":"the current SHA from the tool result"}}]}. '
+            'Request submit_candidate the same way once its receipt allows submission; do not claim the host tools are missing. '
             'Use an empty tool_calls array when answering without tools. '
-            'Attached images occur in the order of the image markers in messages.\n'
+            'Images are attached once in numbered order; repeated image markers refer to the same attachment.\n'
             + json.dumps(task, ensure_ascii=False, allow_nan=False), encoding='utf-8')
         command = [*(route.codex_command or ('codex',)), 'exec', '--json', '--ephemeral',
                    '--color', 'never', '--sandbox', 'read-only', '--skip-git-repo-check',
@@ -584,48 +708,122 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
         for path in images:
             command += ['--image', str(path)]
         command.append('-')
+        # Native CLI clients do not inherit Windows registry proxy settings.
+        # Match urllib's existing proxy discovery without changing global state.
+        environment = os.environ.copy()
+        for scheme, proxy in request.getproxies().items():
+            name = scheme.upper() + '_PROXY'
+            if scheme in {'http','https'} and name not in environment and name.lower() not in environment:
+                environment[name] = proxy
+        exec_started = time.perf_counter()
+        transport = {'exec_started_at': now(), 'first_effective_output_at': None,
+                     'first_token_at': None, 'network_send_started_at': None,
+                     'first_byte_received_at': None, 'transport_attempt_count': None}
+        def observe_output(line):
+            if line is None:
+                return False
+            try:
+                event = json.loads(line)
+            except ValueError:
+                return False
+            if not isinstance(event, dict):
+                return False
+            item = event.get('item') or {}
+            if (event.get('type') in {'item.updated', 'item.completed'}
+                    and item.get('type')=='agent_message' and item.get('text','').strip()
+                    and transport['first_effective_output_at'] is None):
+                transport.update(first_effective_output_at=now(),
+                                 first_effective_output_wait_seconds=time.perf_counter()-exec_started,
+                                 effective_output_observation='cli_agent_message_event')
+                if scope.get('record_response_headers'):
+                    scope['record_response_headers'](transport)
+            return False
         try:
             result = run_logged_process(command, stdin_path=prompt_path, cwd=folder,
-                                        log_path=log_path, timeout=route.timeout_seconds)
+                                        log_path=log_path, timeout=route.timeout_seconds, env=environment,
+                                        on_output=observe_output)
         except OSError as exc:
-            raise LLMRequestError('codex_cli_start_failed:' + redact_log(str(exc)), rejected=True) from exc
+            raise LLMRequestError('codex_cli_start_failed:' + redact_log(str(exc)), rejected=True,
+                                  metadata={**transport, **getattr(exc,'metrics',{})}) from exc
         except subprocess.TimeoutExpired as exc:
-            raise LLMRequestError('codex_cli_timeout') from exc
-        if result.returncode:
-            startup_rejected = result.stdout.lstrip().startswith(('Error loading config.toml:', 'error: unexpected argument'))
-            raise LLMRequestError(f'codex_cli_exit_{result.returncode}:' + redact_log(result.stdout[-1500:]),
-                                  rejected=startup_rejected)
-        completed, thread_id = None, None
-        for line in log_path.read_text(encoding='utf-8').splitlines():
+            raise LLMRequestError('codex_cli_timeout',
+                                  metadata={**transport, **getattr(exc,'metrics',{})}) from exc
+        except BaseException as exc:
+            exc.metadata = {**transport, **getattr(exc,'metadata',{}), **getattr(exc,'metrics',{})}
+            raise
+        transport.update(getattr(result, 'metrics', {}))
+        completed, failed, thread_id, output_seen = None, None, None, False
+        turn_number, completions, native_calls = 0, {}, {}
+        events = log_path.read_text(encoding='utf-8') if log_path.exists() else result.stdout
+        for line in events.splitlines():
             try:
                 event = json.loads(line)
             except ValueError:
                 continue
+            if not isinstance(event, dict):
+                continue
             if event.get('type') == 'thread.started':
                 thread_id = event.get('thread_id')
+            if event.get('type') == 'turn.started':
+                turn_number += 1
             if event.get('type') == 'turn.completed':
                 completed = event
+                key = (thread_id, event.get('turn_id') or turn_number)
+                completions[key] = event
+            if event.get('type') == 'turn.failed':
+                failed = event
+            if event.get('type') in {'item.started','item.updated','item.completed'}:
+                output_seen |= (event.get('item') or {}).get('type') != 'error'
+            item = event.get('item') or {}
+            if event.get('type')=='item.completed' and item.get('type')=='mcp_tool_call':
+                native_calls[(thread_id, turn_number, item.get('id') or digest(item))] = {
+                    'server': item.get('server'), 'tool': item.get('tool'), 'status': item.get('status')}
+        transport.update(observed_turn_count=len(completions),
+                         native_tool_calls=list(native_calls.values()),
+                         usage_scope='observed_completed_turns',
+                         usage_event_count=len(completions))
+        # Only a terminal capacity rejection with no generated output is safe to
+        # retry. A matching log fragment or partial/completed answer is not proof.
+        if (failed and completed is None and not output_seen
+                and (not output_path.exists() or output_path.stat().st_size == 0)
+                and (failed.get('error') or {}).get('message','').startswith('Selected model is at capacity.')):
+            raise LLMRequestError('codex_cli_model_at_capacity:所选模型暂时满载，请稍后继续。',
+                rejected=True, retryable=True,
+                metadata={**transport, 'codex_evidence':{'events':str(log_path),'response':str(output_path)}})
+        if result.returncode:
+            startup_rejected = result.stdout.lstrip().startswith(('Error loading config.toml:', 'error: unexpected argument'))
+            cause = ((failed or {}).get('error') or {}).get('message') or result.stdout[-1500:]
+            raise LLMRequestError(f'codex_cli_exit_{result.returncode}:' + redact_log(cause),
+                                  rejected=startup_rejected,
+                                  metadata={**transport, 'codex_evidence':{'events':str(log_path),'response':str(output_path)}})
         if completed is None:
-            raise LLMRequestError('codex_cli_completion_unknown')
-        usage = dict(completed.get('usage') or {})
+            raise LLMRequestError('codex_cli_completion_unknown', metadata=transport)
+        usage = {}
+        for event in completions.values():
+            for name, value in (event.get('usage') or {}).items():
+                if type(value) is int:
+                    usage[name] = usage.get(name, 0) + value
         usage['input_tokens_details'] = {'cached_tokens': usage.get('cached_input_tokens')}
         if 'reasoning_output_tokens' in usage:
             usage['output_tokens_details'] = {'reasoning_tokens': usage['reasoning_output_tokens']}
-        response = {'usage': usage, '_request_id': thread_id,
+        response = {'usage': usage, '_request_id': thread_id, '_transport': transport,
                     'codex_evidence': {'events': str(log_path), 'response': str(output_path)}}
         try:
             envelope = _extract_json_from_text(output_path.read_text(encoding='utf-8'))
             if not isinstance(envelope['content'], str) or not isinstance(envelope['tool_calls'], list):
                 raise ValueError('invalid_envelope')
             calls = [{'id': call['id'], 'type': 'function', 'function': {
-                'name': call['name'], 'arguments': call['arguments']}} for call in envelope['tool_calls']]
+                'name': call['name'], 'arguments': json.dumps({key:value for key,value in call['arguments'].items()
+                    if value is not None}, ensure_ascii=False) if isinstance(call['arguments'],dict)
+                    else call['arguments']}} for call in envelope['tool_calls']]
             response['choices'] = [{'message': {'content': envelope['content'], 'tool_calls': calls}}]
         except (OSError, ValueError, KeyError, TypeError, LLMRequestError):
             # Return before parsing so the completed turn's actual usage is durable.
             response['error'] = 'codex_cli_invalid_output'
         return response
 
-    result = execute_request(payload=payload, route=route.route_name, endpoint=route.endpoint, send=send)
+    result = execute_request(payload=payload, route=route.route_name, endpoint=route.endpoint, send=send,
+                             observation_level='exec')
     if packing:
         result['_control'] = {**result.get('_control', {}), 'input_packing': packing}
     return result
@@ -744,6 +942,9 @@ def _chat_completions_request(
     }
     if response_format == "json_object":
         payload["response_format"] = {"type": "json_object"}
+        # JSON-mode providers require the output format in the messages too.
+        if 'json' not in (instructions+'\n'+prompt).lower():
+            payload['messages'][0]['content'] += '\nReturn exactly one valid JSON object.'
     from .execution_control import current_task
     resources = current_task()['profile']
     if resources['output_tokens'] is not None:
@@ -1087,6 +1288,16 @@ class ControlledChatModel(BaseChatModel):
             if not isinstance(message, ToolMessage):
                 append_frame_images()
             content = message.content
+            if message.additional_kwargs.get('candidate_image_evidence'):
+                import base64
+                import hashlib
+                images = [block for block in content if isinstance(block,dict) and block.get('type')=='image_url']
+                actual_hashes = {hashlib.sha256(base64.b64decode(block['image_url']['url'].split(',',1)[1],validate=True)).hexdigest()
+                                 for block in images}
+                evidence = message.additional_kwargs['candidate_image_evidence']
+                if any(frame.get('frame_sha256') not in actual_hashes for row in evidence for frame in row.get('frames',[])):
+                    raise LLMRequestError('candidate_cycle_image_evidence_mismatch')
+                image_evidence.extend(evidence)
             if isinstance(message, ToolMessage) and isinstance(content, list):
                 images = [block for block in content if isinstance(block, dict)
                           and block.get('type') in {'image_url', 'input_image'}]

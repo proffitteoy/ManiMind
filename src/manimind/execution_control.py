@@ -60,14 +60,16 @@ def progress_operation(task, label, **values):
     """Observe an actual local operation; exceptions always win over counters."""
     parent = _progress_context.get().get('execution_id')
     with progress_scope(execution_id=uuid4().hex, parent_id=parent, **values):
+        started = time.perf_counter()
         progress_event('operation', task, label, state='started')
         try:
             yield
         except BaseException as exc:
-            progress_event('operation', task, label, state='failed', detail=str(exc)[:600])
+            progress_event('operation', task, label, state='failed', detail=str(exc)[:600],
+                           elapsed_seconds=time.perf_counter()-started)
             raise
         else:
-            progress_event('operation', task, label, state='completed')
+            progress_event('operation', task, label, state='completed',elapsed_seconds=time.perf_counter()-started)
 
 
 def progress_event(kind, task, label, *, state='progress', **data):
@@ -121,7 +123,8 @@ def worker_limit(name: str, default: int = 3) -> int:
         return default
 
 
-def bounded_map(function, items, *, max_workers: int = 3, progress_label=None) -> list:
+def bounded_map(function, items, *, max_workers: int = 3, progress_label=None,
+                before_submit=None, on_completed=None) -> list:
     """Keep input order, with only one in-flight item per worker."""
     items = list(items)
     completed = 0
@@ -134,9 +137,13 @@ def bounded_map(function, items, *, max_workers: int = 3, progress_label=None) -
     if max_workers <= 1 or len(items) <= 1:
         results = []
         try:
-            for item in items:
+            for index, item in enumerate(items):
                 report(active=1)
+                if before_submit:
+                    before_submit(index,item)
                 results.append(function(item))
+                if on_completed:
+                    on_completed(index,results[-1])
                 completed += 1
                 report(active=0)
         except BaseException:
@@ -151,17 +158,24 @@ def bounded_map(function, items, *, max_workers: int = 3, progress_label=None) -
         try:
             for _ in range(min(max_workers, len(items))):
                 index, item = next(remaining)
+                if before_submit:
+                    before_submit(index,item)
                 pending[pool.submit(copy_context().run, function, item)] = index
             report(active=len(pending))
             while pending:
                 done, _ = wait(pending, return_when=FIRST_COMPLETED)
                 for future in done:
-                    results[pending.pop(future)] = future.result()
+                    index = pending.pop(future)
+                    results[index] = future.result()
+                    if on_completed:
+                        on_completed(index,results[index])
                     completed += 1
                 for _ in done:
                     entry = next(remaining, None)
                     if entry is not None:
                         index, item = entry
+                        if before_submit:
+                            before_submit(index,item)
                         pending[pool.submit(copy_context().run, function, item)] = index
                 report(active=len(pending))
         except BaseException:
@@ -481,6 +495,7 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
                      process_seconds=process_seconds)
         result.metrics = {'elapsed_seconds':time.monotonic()-started, 'peak_memory_bytes':peak_memory,
                           'process_started_at':process_started_at, 'process_finished_at':process_finished_at,
+                          'process_startup_seconds':process_started-started,
                           'process_seconds':process_seconds, 'peak_process_threads':peak_threads,
                           'sampled_process_cpu_seconds':sum(sampled_cpu.values()),
                           'system_memory_available_min_bytes':minimum_available_memory}
@@ -491,7 +506,7 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             result.metrics['system_cpu_utilization_percent'] = (100*(1-idle/total) if total>0 else None)
         return result
     except BaseException as exc:
-        if stop_path:
+        if stop_path and isinstance(exc, KeyboardInterrupt):
             Path(stop_path).write_text('stop',encoding='utf-8')
         if isinstance(exc, KeyboardInterrupt):
             print('正在停止；等待本轮执行进程退出。', flush=True)
@@ -502,6 +517,10 @@ def run_logged_process(command, *, log_path=None, env=None, timeout=None, stop_p
             child.kill(); child.wait()
         render_event('process_finished', process_pid=child.pid, returncode=child.returncode,
                      process_seconds=time.monotonic()-process_started, error_type=type(exc).__name__)
+        exc.metrics = {'process_started_at': process_started_at, 'process_finished_at': now(),
+                       'process_startup_seconds': process_started-started,
+                       'process_seconds': time.monotonic()-process_started,
+                       'elapsed_seconds': time.monotonic()-started}
         raise
     finally:
         output_closed.set()
@@ -678,7 +697,8 @@ def controlled_role(function):
                             object_label=label, object_kind='source_chunk' if chunk and research else 'work'):
             with request_task(plan, session, task_id=kwargs.get('task_id', 'role-exec'), stage=stage,
                               profile=profile, dependencies=deps,
-                              recipe=recipe.name + ':' + phase, partition=partition):
+                              recipe=recipe.name + ':' + phase, partition=partition,
+                              lineage_target=payload.get('lineage_target') or payload.get('shot_id')):
                 return function(*args, **kwargs)
     return call
 
@@ -694,7 +714,7 @@ def profile_for(role: str, stage: str = '', recipe: str = '') -> str:
 @contextmanager
 def request_task(plan, session_id: str, *, task_id: str, stage: str,
                  profile: str, dependencies: Any, target: str = '', recipe: str = '',
-                 partition: dict | None = None):
+                 partition: dict | None = None, lineage_target: str | None = None):
     root = Path(plan.runtime_layout.project_context_dir)
     if (getattr(plan,'production_context',None) or {}).get('stream_candidate'):
         from .streaming_audio import require_candidate
@@ -747,8 +767,18 @@ def request_task(plan, session_id: str, *, task_id: str, stage: str,
     identity = {'task_id': task_id, 'stage': stage, 'target': target, 'prompt_version':version,
                 'recipe': recipe, 'dependencies': digest(dependencies)}
     invocation = uuid4().hex
+    if stage == 'dispatch' and target and lineage_target not in {None, target}:
+        raise RequestBlocked('shot_lineage_target_mismatch')
+    parent_scope = current_task()
+    if stage == 'dispatch' and target:
+        lineage_target = target
+    elif not lineage_target and parent_scope and parent_scope['root'] == root:
+        lineage_target = parent_scope.get('lineage_target')
+        if not lineage_target and parent_scope['identity']['stage'] == 'dispatch':
+            lineage_target = parent_scope['identity'].get('target')
     token = _task.set({'root': root, 'session_id': session_id, 'identity': identity, 'invocation_id': invocation,
                        'profile': resources, 'policy': policy, 'plan': plan,
+                       'lineage_target': lineage_target or (target if stage == 'dispatch' else None),
                        'explicit_limits':policy.get('profiles',{}).get(profile,{}),
                        'work':work, 'allowance':matched, 'partition':partition})
     failure = None
@@ -789,6 +819,14 @@ def _connect(root: Path) -> sqlite3.Connection:
       CREATE TABLE IF NOT EXISTS request_reconciliations (
         attempt_id INTEGER NOT NULL, decision_id TEXT PRIMARY KEY, kind TEXT NOT NULL, record TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS reconciliation_attempt ON request_reconciliations(attempt_id,kind);
+      CREATE TABLE IF NOT EXISTS shot_lineages (
+        id TEXT PRIMARY KEY, shot_id TEXT NOT NULL, state TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS shot_events (
+        lineage_id TEXT NOT NULL, event_key TEXT NOT NULL, metric TEXT NOT NULL, value INTEGER NOT NULL,
+        PRIMARY KEY(lineage_id,event_key,metric));
+      CREATE TABLE IF NOT EXISTS shot_attempts (
+        attempt_id INTEGER PRIMARY KEY, lineage_id TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS shot_attempt_lineage ON shot_attempts(lineage_id);
     ''')
     return db
 
@@ -854,6 +892,8 @@ def request_reservation(limits: dict, text_bytes: int, image_count: int, price: 
 
 
 def _valid_policy(policy: dict) -> None:
+    from .shot_budget import validate_policy
+    validate_policy(policy.get('shot_budget'))
     repair_rounds = policy.get('max_repair_rounds', 3)
     if type(repair_rounds) is not int or repair_rounds < 0:
         raise RequestBlocked('invalid_repair_limit')
@@ -928,17 +968,29 @@ def legacy_trace_index(root: Path, *, project_id: str | None = None, session_roo
 
 
 def execute_request(*, payload: dict, route: str, endpoint: str,
-                    send: Callable[[], dict], response_usage: Callable[[dict], dict] | None = None) -> dict:
+                    send: Callable[[], dict], response_usage: Callable[[dict], dict] | None = None,
+                    observation_level: str | None = None) -> dict:
+    from .shot_budget import persist_stop, record
+    scope = current_task()
+    if scope and not scope.get('_lineage_decision_key'):
+        record(scope, 'decision:'+digest([scope['identity'], route, endpoint, payload]), 'model_decisions')
     # Transport retries belong here, so every entry point uses the same durable
     # allowance. Ambiguous failures must never purchase a second result.
+    if observation_level not in {None, 'transport', 'turn', 'exec'}:
+        raise ValueError('invalid_request_observation_level')
+    request_call_id = uuid4().hex
     for attempt in range(2):
         try:
             return _execute_request_once(payload=payload,route=route,endpoint=endpoint,
-                                         send=send,response_usage=response_usage)
+                                         send=send,response_usage=response_usage,
+                                         observation_level=observation_level,request_call_id=request_call_id)
         except Exception as exc:
+            if scope:
+                persist_stop(scope, exc)
             if attempt or not getattr(exc,'rejected',False) or not getattr(exc,'retryable',False):
                 raise
-            time.sleep(1)
+            if not getattr(exc,'metadata',{}).get('shared_admission'):
+                time.sleep(1)
     raise AssertionError('unreachable')
 
 
@@ -981,7 +1033,8 @@ def request_size(payload: dict) -> dict:
 
 
 def _execute_request_once(*, payload: dict, route: str, endpoint: str,
-                          send: Callable[[], dict], response_usage: Callable[[dict], dict] | None) -> dict:
+                          send: Callable[[], dict], response_usage: Callable[[dict], dict] | None,
+                          observation_level=None, request_call_id=None) -> dict:
     scope = current_task()
     if scope is None:
         raise RequestBlocked('request_task_context_required')
@@ -1086,6 +1139,10 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
         send_limit=policy.get('max_sends_per_operation')
         if send_limit is not None and count>=send_limit:
             raise RequestBlocked('operation_send_limit:'+str(send_limit))
+        from .shot_budget import admit_request, bind_attempt
+        lineage_info = admit_request(db, scope,
+            observation_level=observation_level, reservation=reserve, currency=(price or {}).get('currency'),
+            request_call_id=request_call_id)
         if budget:
             historical=legacy_trace_index(scope['root'],project_id=getattr(scope['plan'],'project_id',None),
                                           session_root=Path(scope['plan'].runtime_layout.session_context_root))
@@ -1095,7 +1152,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                 raise RequestBlocked('budget_requires_price_and_resource_bound')
             if price['currency'] != budget['currency']:
                 raise RequestBlocked('budget_currency_mismatch')
-            rows = db.execute('SELECT status,cost,reservation,currency FROM attempts').fetchall()
+            rows = db.execute("SELECT status,cost,reservation,currency FROM attempts WHERE COALESCE(json_extract(metadata,'$.reservation_released'),0)!=1").fetchall()
             if any((r['cost'] is None and r['reservation'] is None)
                    or r['currency'] != budget['currency'] for r in rows):
                 raise RequestBlocked('budget_has_unpriced_history')
@@ -1113,7 +1170,13 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             _write_json(prepared_request, {'operation_id': operation, 'request_hash': request_hash,
                         'route': route, 'endpoint': redact_log(endpoint),
                         'payload': json.loads(redact_log(encoded))})
-        attempt_info = {'request_hash': request_hash, 'route': route, 'endpoint': redact_log(endpoint),
+        attempt_info = {**lineage_info, 'request_hash': request_hash, 'route': route, 'endpoint': redact_log(endpoint),
+                        'observation_schema_version': 1, 'observation_level': observation_level,
+                        'request_call_id': request_call_id,
+                        'network_send_started_at': None, 'first_byte_received_at': None,
+                        'first_effective_output_at': None, 'first_token_at': None,
+                        'headers_received_at': None, 'response_parsed_at': None,
+                        'transport_attempt_count': None, 'observed_turn_count': None,
                         'model': model, 'price': price,
                         'cache':{'cache_layer':'response','eligible':True,'hit':False,
                             'miss_reason':'first_request' if count==0 else 'request_changed_or_prior_not_successful',
@@ -1123,7 +1186,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                         'input_bytes': text_bytes, 'context_bytes': size['components'],
                         'wire_bytes': size['wire_bytes'], 'image_count': image_count,
                         'image_evidence': scope.get('image_evidence', []) if image_count else [],
-                        'wire_api': 'chat_completions' if 'messages' in payload else
+                        'wire_api': 'codex_cli' if observation_level=='exec' else 'chat_completions' if 'messages' in payload else
                                     'responses' if 'input' in payload else None}
         if prepared_request is not None:
             attempt_info.update(prepared_request_path=str(prepared_request),
@@ -1137,16 +1200,44 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
           reserved_input,reserved_output,currency,metadata,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
           (operation, request_hash, scope['session_id'], 'sent', reserve, input_bound, limits['output_tokens'] or 0,
            (price or {}).get('currency'), json.dumps(attempt_info), stamp, stamp)).lastrowid
+        bind_attempt(db, scope, attempt_id, observation_level=observation_level, request_call_id=request_call_id)
         db.execute('UPDATE operations SET sends=sends+1 WHERE id=?', (operation,))
         db.execute('UPDATE attempts SET metadata=? WHERE id=?', (json.dumps(correlation), attempt_id))
         db.commit()
         send_started = time.perf_counter()
         def record_headers(transport):
             db.execute('UPDATE attempts SET metadata=?,updated_at=? WHERE id=?',
-                (json.dumps({**transport, **correlation}), now(), attempt_id))
+                (json.dumps({**correlation, **transport}), now(), attempt_id))
         previous_writer = scope.get('record_response_headers')
         scope['record_response_headers'] = record_headers
+        from . import request_admission
+        shared_lease, send_entered = None, False
+        admission_started = time.perf_counter()
         try:
+            correlation['shared_admission_state'] = 'queued'
+            db.execute('UPDATE attempts SET metadata=? WHERE id=?',(json.dumps(correlation),attempt_id))
+            token_bound = (input_bound+limits['output_tokens'] if limits['output_tokens'] is not None
+                           and (not image_count or (price or {}).get('image_token_upper_bound')) else None)
+            def queued(reference):
+                correlation['shared_admission_candidate'] = reference
+                correlation['admission_queued_at'] = now()
+                db.execute('UPDATE attempts SET metadata=? WHERE id=?',(json.dumps(correlation),attempt_id))
+                progress_event('request',scope['identity']['task_id'],'模型请求准入',state='queued',
+                    execution_id=f'request:{attempt_id}',parent_id=scope['invocation_id'],
+                    attempt_id=attempt_id,detail='等待共享请求位置')
+            shared_lease = request_admission.acquire(scope,attempt_id,endpoint=endpoint,route=route,
+                model=model,observation_level=observation_level,token_bound=token_bound,on_queued=queued)
+            if shared_lease:
+                correlation.update(shared_admission=shared_lease,
+                    admission_wait_seconds=shared_lease['wait_seconds'],admission_granted_at=now(),
+                    shared_admission_state='admitted')
+                db.execute('UPDATE attempts SET metadata=? WHERE id=?',(json.dumps(correlation),attempt_id))
+            else:
+                correlation['shared_admission_state'] = 'disabled'
+            if (scope['root']/'stop-requested').exists():
+                raise RequestBlocked('execution_stop_requested')
+            request_admission.mark_started(shared_lease)
+            send_entered = True
             progress_event('request',scope['identity']['task_id'],'模型请求',state='waiting_model',
                 execution_id=f'request:{attempt_id}', parent_id=scope['invocation_id'],
                 attempt_id=attempt_id, detail='等待 '+route+' 返回')
@@ -1155,19 +1246,30 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
             # Only a received, explicit rejection is known not to have produced
             # an answer. Other failures remain ambiguous across process death.
             rejected = getattr(exc, 'rejected', False)
-            status = 'rejected' if rejected else 'unknown'
-            meta = {**getattr(exc, 'metadata', {}), **correlation,
+            status = 'not_executed' if not send_entered else 'rejected' if rejected else 'unknown'
+            meta = {**correlation, **getattr(exc, 'metadata', {}),
                     'attempt_id': attempt_id, 'operation_id': operation, 'error_type':type(exc).__name__,
                     'error_sha256':digest(str(exc)),
-                    'status': status, 'cache_hit': False, 'sends': count + 1, 'new_sends': 1,
+                    'status': status, 'cache_hit': False, 'sends': count + int(send_entered), 'new_sends':int(send_entered),
+                    'sent':send_entered, 'reservation_released':not send_entered,
                     'send_finished_at': now(), 'elapsed_seconds': time.perf_counter() - send_started}
             exc.metadata = meta
-            db.execute('UPDATE attempts SET status=?,cost=?,metadata=?,updated_at=? WHERE id=?',
-                       (status, None, json.dumps(meta), now(), attempt_id))
+            if not send_entered and correlation.get('shared_admission_candidate'):
+                meta['admission_wait_seconds'] = time.perf_counter()-admission_started
+            db.execute('BEGIN IMMEDIATE')
+            if not send_entered:
+                from .shot_budget import cancel_send
+                cancel_send(db,attempt_id)
+                db.execute('UPDATE operations SET sends=sends-1 WHERE id=?',(operation,))
+            db.execute('UPDATE attempts SET status=?,cost=?,reservation=CASE WHEN ? THEN reservation ELSE 0 END,metadata=?,updated_at=? WHERE id=?',
+                       (status, None, send_entered, json.dumps(meta), now(), attempt_id))
+            db.commit()
+            request_admission.finish(shared_lease,status=status,error=exc,sent=send_entered)
             _log_attempt(scope, {**meta,'error':str(exc)})
-            progress_event('request', scope['identity']['task_id'], '模型请求', state=status,
+            progress_event('request', scope['identity']['task_id'], '模型请求', state='cancelled' if not send_entered else status,
                 execution_id=f'request:{attempt_id}', parent_id=scope['invocation_id'], attempt_id=attempt_id,
-                detail='请求被明确拒绝' if rejected else '结果不明，请核对请求账本')
+                request_result=status,
+                detail='请求尚未执行' if not send_entered else '请求被明确拒绝' if rejected else '结果不明，请核对请求账本')
             raise
         finally:
             if previous_writer is None:
@@ -1177,7 +1279,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
         raw_usage = response_usage(response) if response_usage else response.get('usage')
         usage = normalize_usage(raw_usage)
         cost = _cost(usage, price)
-        meta = {**response.get('_transport', {}), **correlation,
+        meta = {**correlation, **response.get('_transport', {}),
                 'attempt_id': attempt_id, 'operation_id': operation, 'cache_hit': False,
                 'sends': count + 1, 'new_sends': 1, 'usage': usage,
                 'send_finished_at': now(), 'elapsed_seconds': time.perf_counter() - send_started,
@@ -1198,6 +1300,7 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
         db.execute('UPDATE attempts SET status=?,response=?,usage=?,cost=?,metadata=?,updated_at=? WHERE id=?',
                    ('truncated' if truncated else 'succeeded', json.dumps(pointer, ensure_ascii=False), json.dumps(usage), cost,
                     json.dumps(meta), now(), attempt_id))
+        request_admission.finish(shared_lease,status='succeeded',usage=usage)
         _log_attempt(scope, meta)
         progress_event('request', scope['identity']['task_id'], '模型请求', state='completed',
             execution_id=f'request:{attempt_id}', parent_id=scope['invocation_id'], attempt_id=attempt_id,
@@ -1287,13 +1390,15 @@ def _local_compute_summary(root: Path) -> dict:
 
 
 def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
+    from .production_metrics import request_measurements
     historical=legacy_trace_index(root, persist=not read_only)
     legacy={'legacy_unmetered_traces':len(historical['unmetered_traces']),
             'legacy_unattributed_traces':len(historical['unattributed_traces']),
             'legacy_indexed_at':historical['indexed_at'],'local_compute':_local_compute_summary(root)}
     path = root / 'request-ledger.sqlite3'
     if not path.exists():
-        return {**legacy,'sends': 0, 'known_cost': {}, 'unknown_cost_attempts': 0, 'reserved_unknown': {}}
+        return {**legacy,'sends': 0, 'known_cost': {}, 'unknown_cost_attempts': 0, 'reserved_unknown': {},
+                'observations':request_measurements([])}
     db = sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True)
     db.row_factory = sqlite3.Row
     try:
@@ -1321,6 +1426,7 @@ def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
             if key not in {'raw','valid'} and isinstance(value,int) and not isinstance(value,bool):
                 tokens[key] = tokens.get(key, 0) + value
     return {**legacy,'sends': len(rows), 'known_cost': known, 'reserved_unknown': reserved,
+            'observations':request_measurements(rows),
             'calculated_cost': calculated, 'provider_settled_cost': settled,
             'pending_settlement_attempts': sum(json.loads(r['metadata'] or '{}').get('cost_basis') != 'provider_settlement' for r in rows),
             'unknown_cost_attempts': sum(r['cost'] is None for r in rows), 'token_usage': tokens,
@@ -1362,7 +1468,8 @@ def pending_requests(plan, *, costs=False) -> list[dict]:
 
 
 def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_hash,
-                      resolution, evidence, response=None, accept_duplicate_cost=False, settlement=None):
+                      resolution, evidence, response=None, accept_duplicate_cost=False, settlement=None,
+                      release_shared_capacity=False):
     """Apply one explicit operator decision. Caller must hold the project lock.
 
     No request is sent, no approval is granted, and old sends/costs are retained.
@@ -1370,19 +1477,24 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
     """
     if type(attempt_id) is not int or attempt_id < 1:
         raise ValueError('reconciliation_attempt_required')
-    if not isinstance(resolution, str) or resolution not in {'response_received', 'not_executed', 'retry_authorized', 'settle_cost'}:
+    if not isinstance(resolution, str) or resolution not in {'response_received', 'not_executed', 'retry_authorized', 'settle_cost', 'release_capacity'}:
         raise ValueError('reconciliation_resolution_invalid')
     if any(not isinstance(value, str) or len(value) != 64 or any(c not in '0123456789abcdef' for c in value)
            for value in (operation_id, request_hash)):
         raise ValueError('reconciliation_attempt_binding_mismatch')
     if not isinstance(evidence, str) or not evidence.strip():
         raise ValueError('reconciliation_evidence_required')
-    if resolution == 'retry_authorized' and accept_duplicate_cost is not True:
+    if resolution in {'retry_authorized','release_capacity'} and accept_duplicate_cost is not True:
         raise ValueError('reconciliation_duplicate_cost_confirmation_required')
+    if (type(release_shared_capacity) is not bool or release_shared_capacity and
+            resolution not in {'response_received','not_executed','retry_authorized','release_capacity'}):
+        raise ValueError('reconciliation_shared_capacity_release_invalid')
     if resolution != 'response_received' and response is not None:
         raise ValueError('reconciliation_unexpected_response')
     if resolution == 'settle_cost' and settlement is None:
         raise ValueError('reconciliation_settlement_required')
+    if resolution=='release_capacity' and settlement is not None:
+        raise ValueError('reconciliation_unexpected_settlement')
     if resolution == 'response_received':
         from .llm_client import _agent_tool_calls, _extract_text_from_responses, LLMRequestError
         if not isinstance(response, dict) or response.get('error'):
@@ -1429,6 +1541,9 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
                 'resolution': resolution, 'evidence': redact_log(evidence.strip()),
                 'response_sha256': digest(response) if response is not None else None,
                 'accept_duplicate_cost': accept_duplicate_cost is True, 'settlement': settlement}
+    release_shared_capacity = release_shared_capacity or resolution=='release_capacity'
+    if release_shared_capacity:
+        decision['release_shared_capacity'] = True
     decision_id = digest(decision)
     root = Path(plan.runtime_layout.project_context_dir)
     # A typo or invalid receipt must not silently create a new project ledger.
@@ -1448,18 +1563,25 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
             if (not path.is_relative_to(Path(plan.runtime_layout.session_context_root).resolve())
                     or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != reference['sha256']):
                 raise ValueError('reconciliation_evidence_changed')
+            db.commit()
+            from .request_admission import reconcile_capacity
+            reconcile_capacity(json.loads(row['metadata'] or '{}'),resolution,
+                               release=release_shared_capacity,usage=json.loads(row['usage'] or '{}'))
             return saved
-        if resolution != 'settle_cost':
+        if resolution not in {'settle_cost','release_capacity'}:
             if db.execute("SELECT 1 FROM request_reconciliations WHERE attempt_id=? AND kind='execution'", (attempt_id,)).fetchone():
                 raise ValueError('reconciliation_decision_already_recorded')
             if row['status'] not in {'sent', 'unknown'}:
                 raise ValueError('reconciliation_attempt_not_pending')
         meta = json.loads(row['metadata'] or '{}')
+        if resolution=='release_capacity' and not (meta.get('shared_admission') or meta.get('shared_admission_candidate')):
+            raise ValueError('reconciliation_shared_capacity_missing')
         cost, currency, usage, pointer = row['cost'], row['currency'], row['usage'], row['response']
         if settlement is not None and currency is not None and currency != settlement['currency']:
             raise ValueError('reconciliation_currency_mismatch')
         if response is not None:
-            if meta.get('wire_api') and meta['wire_api'] != wire:
+            cli_envelope = meta.get('wire_api')=='codex_cli' and meta.get('observation_level')=='exec' and wire=='chat_completions'
+            if meta.get('wire_api') and meta['wire_api'] != wire and not cli_envelope:
                 raise ValueError('reconciliation_wire_api_mismatch')
             if response.get('usage') is not None:
                 try:
@@ -1490,7 +1612,7 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
             meta.update(usage=normalized, request_id=response.get('_request_id') or response.get('id'),
                         truncated=response_truncated(response))
         else:
-            result_status = row['status'] if resolution == 'settle_cost' else resolution
+            result_status = row['status'] if resolution in {'settle_cost','release_capacity'} else resolution
         if settlement is not None:
             cost, currency = settlement['cost'], settlement['currency']
             meta['cost_basis'] = 'provider_settlement'
@@ -1510,17 +1632,22 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
         else:
             _write_json(path, record)
         reference = {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
-        meta['cost_reconciliation' if resolution == 'settle_cost' else 'reconciliation'] = reference
+        meta['cost_reconciliation' if resolution == 'settle_cost' else
+             'capacity_reconciliation' if resolution=='release_capacity' else 'reconciliation'] = reference
         meta.update(result_unknown=meta.get('result_unknown', row['status'] in {'sent', 'unknown'})
-                    if resolution == 'settle_cost' else resolution == 'retry_authorized', status=result_status,
+                    if resolution in {'settle_cost','release_capacity'} else resolution == 'retry_authorized', status=result_status,
                     attempt_id=attempt_id, operation_id=operation_id, cache_hit=False,
                     new_sends=0, cost=cost, currency=currency)
+        if release_shared_capacity:
+            meta['shared_capacity_released'] = True
         db.execute('UPDATE attempts SET status=?,response=?,usage=?,cost=?,currency=?,metadata=?,updated_at=? WHERE id=?',
                    (result_status, pointer, usage, cost, currency, json.dumps(meta), now(), attempt_id))
         db.execute('INSERT INTO request_reconciliations VALUES (?,?,?,?)',
-                   (attempt_id, decision_id, 'cost' if resolution == 'settle_cost' else 'execution',
+                   (attempt_id, decision_id, 'cost' if resolution == 'settle_cost' else 'capacity' if resolution=='release_capacity' else 'execution',
                     json.dumps({**record, 'reference': reference}, ensure_ascii=False)))
         db.commit()
+        from .request_admission import reconcile_capacity
+        reconcile_capacity(meta,resolution,release=release_shared_capacity,usage=json.loads(usage or '{}'))
         return {**record, 'reference': reference}
     finally:
         db.close()

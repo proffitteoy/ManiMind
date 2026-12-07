@@ -128,10 +128,18 @@ def build_recipe_sections(
             lines.append(json.dumps({'output_schema':schema},ensure_ascii=False))
         elif recipe.response_contract:
             lines.append(recipe.response_contract)
+        if recipe.name in {'narrative-options', 'continuous-script', 'humanizer-editorial', 'script-repair'}:
+            lines.append('production_brief 是用户的创作指令：arrangement_guide 决定主线与解释顺序，'
+                         'focus_points 决定强调项。reference 用于核对相关事实、条件与来源，'
+                         '不把参考论文逐篇串成主线。发现事实冲突时明确指出，保留用户决定内容的权利。')
         if recipe.name=='narrative-options':
             import inspect
             from .context_assembly import validate_narrative_options
             lines.append(inspect.getsource(validate_narrative_options))
+        if recipe.name=='script-preflight':
+            import inspect
+            from .production_quality import require_script_audit, require_narrative_audit
+            lines.extend(inspect.getsource(fn) for fn in (require_script_audit, require_narrative_audit))
         if recipe.name in {'coordinator-storyboard','approved-visual-plan','audio-visual-plan',
                            'swiss-shot-plan','visual-preparation'}:
             import ast
@@ -216,6 +224,22 @@ def build_prompt_bundle(
         if drafts.get('units'):
             payload = {**payload, 'visual_preparation': drafts}
             packet['constraints'].append('visual_preparation仅是原稿绑定的未测时代码/SVG参考；适配当前实测镜头，保留current_source优先，不复用媒体或批准。')
+        from .candidate_protocol import enabled, shot_state_payload
+        if enabled(plan):
+            profile = json.loads((_REPO_ROOT/'configs/visual-style.json').read_text(encoding='utf-8'))
+            prompt_sections = [
+                (f'角色：{role_id}。生成当前镜头的可编辑内容或结构化数学对象；固定外壳由宿主生成。'
+                 if role_id=='html_worker' else f'角色：{role_id}。当前目标：{recipe.focus}。{recipe.task_brief}'),
+                recipe.response_contract,
+                '当前只制作 ShotState 所指镜头。保留数学条件、对象身份、来源和实测口播绑定；'
+                '缺少表达能力时报告具体缺口，不删除内容。候选技术提交不代表用户批准画面。',
+                '固定视觉规范：'+json.dumps({k:profile[k] for k in ('colors','sizes_px')},ensure_ascii=False),
+                '已有人工反馈：'+json.dumps(packet.get('human_feedback'),ensure_ascii=False),
+                '当前约束：'+json.dumps(packet['constraints'],ensure_ascii=False)]
+            packet['candidate_protocol'] = 1
+            return PromptBundle(packet=packet,prompt_sections=prompt_sections,
+                system_prompt='\n\n'.join(prompt_sections),
+                user_prompt='ShotState 初始任务：\n'+json.dumps(shot_state_payload(payload),ensure_ascii=False,separators=(',',':')))
     if plan.source_bundle.creative_brief and recipe.name == 'coordinator-storyboard':
         raise ValueError('narrative_first_requires_continuous_script')
     if plan.source_bundle.creative_brief and recipe.name in {'continuous-script', 'humanizer-editorial', 'script-repair'}:

@@ -88,6 +88,57 @@ class TestCapabilityRegistry:
 
 
 class TestMultiDocumentInput:
+    def test_pdf_escape_warnings_are_summarized_without_losing_text(self, tmp_path, monkeypatch, caplog):
+        import logging
+        import sys
+        from types import SimpleNamespace
+        from manimind.ingest import _read_pdf
+
+        logger = logging.getLogger("pypdf.generic._utils")
+        filters = list(logger.filters)
+        message = 'Unexpected escaped string: "'
+
+        def extract():
+            for _ in range(60):
+                logger.warning(message)
+            logger.warning("Other PDF warning")
+            logger.error("PDF error detail")
+            return 'Laplacian \\"text\\" and Unicode 数学'
+
+        monkeypatch.setitem(sys.modules, "pypdf", SimpleNamespace(
+            PdfReader=lambda _: SimpleNamespace(pages=[SimpleNamespace(extract_text=extract)])))
+        text, warning = _read_pdf(tmp_path / "论文.pdf")
+
+        assert text == 'Laplacian \\"text\\" and Unicode 数学'
+        assert warning is None  # Recoverable parser diagnostics do not mark a source unreadable.
+        summaries = [r.getMessage() for r in caplog.records if r.name == "manimind.ingest"]
+        assert len(summaries) == 1 and "论文.pdf" in summaries[0] and "(x60)" in summaries[0]
+        assert [r.getMessage() for r in caplog.records if r.name == logger.name] == [
+            "Other PDF warning", "PDF error detail"]
+        assert logger.filters == filters
+        caplog.clear()
+        logger.warning(message)
+        assert [r.getMessage() for r in caplog.records] == [message]
+
+    def test_pdf_failure_keeps_diagnostics_and_restores_logging(self, tmp_path, monkeypatch, caplog):
+        import logging
+        import sys
+        from types import SimpleNamespace
+        from manimind.ingest import _read_pdf
+
+        logger = logging.getLogger("pypdf.generic._utils")
+        filters = list(logger.filters)
+
+        def extract():
+            logger.warning('Unexpected escaped string: "')
+            raise ValueError("damaged PDF")
+
+        monkeypatch.setitem(sys.modules, "pypdf", SimpleNamespace(
+            PdfReader=lambda _: SimpleNamespace(pages=[SimpleNamespace(extract_text=extract)])))
+        assert _read_pdf(tmp_path / "damaged.pdf") == ("", "pdf_extract_failed:ValueError")
+        assert "damaged.pdf" in caplog.text and "(x1)" in caplog.text
+        assert logger.filters == filters
+
     def test_load_multi_documents_fallback_to_legacy(self, tmp_path):
         paper = tmp_path / "paper.md"
         paper.write_text("# Test Paper\nContent here.", encoding="utf-8")

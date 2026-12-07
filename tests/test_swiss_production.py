@@ -61,12 +61,154 @@ def test_planned_filter_scene_cannot_silently_become_another_card():
         compose_shot(swiss_slots(),shot)
 
 
+def test_missing_composition_components_are_all_reported_in_the_markup_field():
+    shot=shot_plan_reply([entry(6)])['swiss_shots'][0]
+    shot['composition']='wall'
+    with pytest.raises(ValueError,match='composition_components_required:wall') as caught:
+        compose_shot(swiss_slots(),shot)
+    diagnostic=caught.value.quality_diagnostic
+    assert diagnostic['field']=='markup' and diagnostic['json_path']=='$.markup'
+    assert diagnostic['missing_classes']==['sc','slot','tpl-wall']
+    assert set(diagnostic['issues'][0]['expected'])=={'tpl-wall','slot','sc'}
+
+
+def test_required_ids_report_the_markup_elements_instead_of_top_level_keys():
+    slots = swiss_slots()
+    slots['markup'] = slots['markup'].replace('id="head"', 'id="shot-head"').replace('id="chart"', 'id="shot-chart"')
+    slots.update(head=1, chart=1)
+    with pytest.raises(ValueError, match='swiss_head_and_chart_required') as caught:
+        compose_shot(slots, shot_plan_reply([entry(18)])['swiss_shots'][0])
+    diagnostic = caught.value.quality_diagnostic
+    assert diagnostic['json_path']=='$.markup' and diagnostic['missing_ids']==['head','chart']
+    assert diagnostic['misplaced_top_level_fields']==['head','chart']
+    for issue, expected in zip(diagnostic['issues'], ('head','chart')):
+        assert issue['field']=='markup' and issue['attribute']=='id'
+        assert issue['actual']=='shot-'+expected and issue['expected']==expected
+        assert slots['markup'][issue['field_offset']:issue['field_end_offset']]==issue['element']
+
+
+def test_css_scope_diagnostic_locates_every_unscoped_selector_without_editing_it():
+    slots=swiss_slots()
+    slots['css']+='\n.left,.right {opacity:1}\n#shot-content .good{opacity:1}\n.tail{opacity:1}'
+    before=copy.deepcopy(slots)
+    with pytest.raises(ValueError,match='swiss_css_must_be_scoped') as caught:
+        compose_shot(slots,shot_plan_reply([entry(18)])['swiss_shots'][0])
+    diagnostic=caught.value.quality_diagnostic
+    assert diagnostic['field']=='css' and diagnostic['json_path']=='$.css'
+    assert [issue['actual'] for issue in diagnostic['issues']]==['.left','.right','.tail']
+    for issue in diagnostic['issues']:
+        assert slots['css'][issue['field_offset']:issue['field_end_offset']]==issue['actual']
+        assert issue['expected']=='#shot-content '+issue['actual']
+    assert slots==before
+
+
+@pytest.mark.parametrize('fake', ['<!-- <div id="head"></div> -->', '<div data-id="head"></div>'])
+def test_required_ids_must_belong_to_real_html_elements(fake):
+    slots = swiss_slots()
+    slots['markup'] = slots['markup'].replace('id="head"', 'id="other"')+fake
+    with pytest.raises(ValueError, match='swiss_head_and_chart_required') as caught:
+        compose_shot(slots, shot_plan_reply([entry(18)])['swiss_shots'][0])
+    assert caught.value.quality_diagnostic['missing_ids']==['head']
+
+
+def test_required_element_locations_survive_comments_and_attribute_whitespace():
+    slots = swiss_slots()
+    slots['markup'] = '<!-- title -->\n'+slots['markup'].replace('id="head"', 'id = "head"').replace('id="chart"', "id = 'chart'")
+    page = compose_shot(slots, shot_plan_reply([entry(18)])['swiss_shots'][0])
+    assert 'data-manimind-title' in page
+
+
+@pytest.mark.parametrize('attribute', ['class = "{value}"', "class = '{value}'", 'class={value}'])
+def test_component_classes_are_read_as_html_attributes(attribute):
+    slots=swiss_slots()
+    for name in ('cardFrame','cardInner'):
+        slots['markup']=slots['markup'].replace('class="'+name+'"',attribute.format(value=name))
+    assert 'data-manimind-title' in compose_shot(slots,shot_plan_reply([entry(18)])['swiss_shots'][0])
+
+
+def test_composition_components_must_be_inside_the_chart():
+    slots=swiss_slots()
+    slots['markup']='<div id="head" class="mini">标题</div><div id="chart">图形</div>'
+    shot=shot_plan_reply([entry(18)])['swiss_shots'][0]
+    shot['composition']='workbench'
+    with pytest.raises(ValueError,match='swiss_composition_components_required:workbench'):
+        compose_shot(slots,shot)
+
+
+@pytest.mark.parametrize('selector', [
+    '#shot-content\n.cardFrame',
+    '#shot-content\t.cardFrame',
+    '#shot-content :is(.a,.b)',
+    '#shot-content :not(:is(.a,.b),.c)',
+    '#shot-content [data-label="a,b"]',
+    '#shot-content/* scope */ .a, #shot-content\n.b',
+])
+def test_css_functions_attribute_commas_and_descendant_whitespace_are_valid(selector):
+    slots=swiss_slots()
+    slots['css']+='\n'+selector+' { opacity: 1; }'
+    assert selector in compose_shot(slots,shot_plan_reply([entry(18)])['swiss_shots'][0])
+
+
+@pytest.mark.parametrize('css,reason', [
+    ('#shot-content + .outside {opacity:1}','swiss_css_must_be_scoped'),
+    ('#shot-content ~ .outside {opacity:1}','swiss_css_must_be_scoped'),
+    ('#shot-content :is(.a,.b), .outside {opacity:1}','swiss_css_must_be_scoped'),
+    ('#shot-content .a {background:u\\72l(https://example.test/p.png)}','swiss_css_changes_chassis'),
+    ('#shot-content .a { @import "elsewhere.css"; }','swiss_css_invalid'),
+    ('#shot-content .a {broken declaration}','swiss_css_invalid'),
+    ('#shot-content #st\\61ge {opacity:1}','swiss_css_changes_chassis'),
+])
+def test_parsed_css_still_rejects_escape_from_the_editable_layer(css,reason):
+    slots=swiss_slots()
+    slots['css']=css
+    with pytest.raises(ValueError,match=reason):
+        compose_shot(slots,shot_plan_reply([entry(18)])['swiss_shots'][0])
+
+
+def test_scope_diagnostics_keep_exact_source_offsets_after_function_commas_and_comments():
+    slots=swiss_slots()
+    slots['css']='/* comma , */\n#shot-content :is(.a,.b),\n.outside[data-x="a,b"] {opacity:1}'
+    with pytest.raises(ValueError,match='swiss_css_must_be_scoped') as caught:
+        compose_shot(slots,shot_plan_reply([entry(18)])['swiss_shots'][0])
+    issues=caught.value.quality_diagnostic['issues']
+    assert len(issues)==1 and issues[0]['actual']=='.outside[data-x="a,b"]'
+    issue=issues[0]
+    assert slots['css'][issue['field_offset']:issue['field_end_offset']]==issue['actual']
+    assert issue['field_line']==3
+
+
+def test_reserved_id_checks_use_dom_attributes_not_equal_sign_spelling():
+    slots=swiss_slots()
+    slots['markup']+='<div id = "stage">错误底盘</div>'
+    with pytest.raises(ValueError,match='swiss_reserved_id'):
+        compose_shot(slots,shot_plan_reply([entry(18)])['swiss_shots'][0])
+
+
 def test_shot_plan_requires_an_explicit_composition():
     row=entry(6)
     shots=shot_plan_reply([row])['swiss_shots']
     shots[0].pop('composition',None)
     with pytest.raises(ValueError,match='composition_required'):
         validate_shot_plan(shots,[row])
+
+
+def test_shot_plan_failure_lists_all_missing_fields_and_the_complete_output_contract():
+    row=entry(90)
+    shots=shot_plan_reply([row])['swiss_shots']
+    for shot in shots:
+        for field in ('page_class','selection_reason','source','narration_quote','visual_action'):
+            shot.pop(field)
+    before=copy.deepcopy(shots)
+    with pytest.raises(ValueError,match='swiss_chart_selection_required') as caught:
+        validate_shot_plan(shots,[row])
+    detail=json.loads(str(caught.value).split(':',1)[1])
+    missing=detail['missing_fields_by_shot']
+    assert len(missing)==len(shots)
+    assert all(set(item['fields'])=={'page_class','selection_reason','source','narration_quote','visual_action'} for item in missing)
+    schema=detail['output_contract']['properties']['swiss_shots']['items']
+    assert {'segment_id','page_class','selection_reason','source','narration_quote','visual_action'}<=set(schema['required'])
+    assert schema['properties']['page_class']['enum']==['A','B']
+    assert shots==before
 
 
 def test_skill_loads_full_workflow_and_selected_type_without_reading_gallery():
@@ -80,6 +222,9 @@ def test_skill_loads_full_workflow_and_selected_type_without_reading_gallery():
         assert f'#shot-content .lib-{component}' in css
     assert '#stage{' not in css and '<script>' not in css
     assert context['source']['style_id'] == 'ai-animation-card-wall-v1'
+    assert 'id="head"' in context['slot_contract']['required_markup']
+    assert 'id="chart"' in context['slot_contract']['required_markup']
+    assert 'write_slots' in context['slot_contract']['tools']
     assert context['source']['template_sha256'] == 'b49a44c2477cf9dcab250ed755bff29d58d4e1a9291017ef50d0d81f284f2067'
     assert len(context['font_paths']) == 3
     # Ten selected motifs and their motion recipe stay bounded; upstream pages are excluded.
@@ -121,6 +266,101 @@ def test_actual_adapter_binds_offline_fonts(tmp_path,monkeypatch):
     font.write_bytes(b'changed font')
     with pytest.raises(ValueError,match='artifact_changed'):
         require_swiss_evidence(evidence)
+
+
+def test_new_receipts_freeze_compiler_assets_instead_of_following_the_installation(tmp_path,monkeypatch):
+    from test_worker_adapters import _plan,_task,_shared_context,_install_text_stub
+    from manimind.worker_adapters import HtmlWorkerAdapter
+    from manimind import swiss_production
+    _install_text_stub(monkeypatch)
+    plan=_plan(tmp_path)
+    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
+        session_id='frozen-compiler',shared_context=_shared_context())
+    receipt=result.metadata['swiss_production']
+    assert receipt['version']==2
+    record=receipt['shots'][0]
+    reference=record['compilation']
+    contract=json.loads(Path(reference['path']).read_text(encoding='utf-8'))
+    assert contract['version']==2 and contract['compiler']=='card-wall-slots-v2'
+    assert record['bindings'][reference['path']]==reference['sha256']
+    # A new installation may replace every template, font and style asset. The
+    # saved copy still recompiles exactly and verifies its own copied fonts.
+    monkeypatch.setattr(swiss_production,'SKILL',tmp_path/'new-installation-without-old-assets')
+    monkeypatch.setattr(swiss_production,'ROOT',tmp_path/'new-repository')
+    require_swiss_evidence({'worker_role':'html_worker','metadata':result.metadata})
+
+
+@pytest.mark.parametrize('change', ['missing','hash','version'])
+def test_compilation_receipt_is_required_and_bound_to_its_exact_snapshot(tmp_path,monkeypatch,change):
+    from test_worker_adapters import _plan,_task,_shared_context,_install_text_stub
+    from manimind.worker_adapters import HtmlWorkerAdapter
+    from manimind.swiss_production import sha
+    _install_text_stub(monkeypatch)
+    plan=_plan(tmp_path)
+    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
+        session_id='compiler-tamper',shared_context=_shared_context())
+    record=result.metadata['swiss_production']['shots'][0]
+    reference=record['compilation']
+    path=Path(reference['path'])
+    if change=='missing':
+        record.pop('compilation')
+        reason='swiss_compilation_contract_required'
+    else:
+        contract=json.loads(path.read_text(encoding='utf-8'))
+        contract['version']=99
+        path.write_text(json.dumps(contract),encoding='utf-8')
+        reason='swiss_compilation_contract_changed'
+        if change=='version':
+            reference['sha256']=sha(path)
+            record['bindings'][str(path.resolve())]=sha(path)
+            reason='swiss_compilation_version_unsupported'
+    with pytest.raises(ValueError,match=reason):
+        require_swiss_evidence({'worker_role':'html_worker','metadata':result.metadata})
+
+
+def test_v1_receipt_retains_its_original_component_admission_contract(tmp_path,monkeypatch):
+    from test_worker_adapters import _plan,_task,_shared_context,_install_text_stub
+    from manimind.worker_adapters import HtmlWorkerAdapter
+    from manimind.swiss_production import sha
+    _install_text_stub(monkeypatch)
+    plan=_plan(tmp_path)
+    context=_shared_context()
+    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
+        session_id='legacy-component-contract',shared_context=context)
+    receipt=result.metadata['swiss_production']
+    record=receipt['shots'][0]
+    reference=record.pop('compilation')
+    record['bindings'].pop(reference['path'])
+    receipt['version']=1
+    slots=swiss_slots()
+    slots['markup']='<div id="head" class="mini">标题</div><div id="chart">图形</div>'
+    shot=context['swiss_shots'][0]
+    shot['composition']='workbench'
+    with pytest.raises(ValueError,match='swiss_composition_components_required'):
+        compose_shot(slots,shot)
+    Path(record['slots_path']).write_text(json.dumps(slots),encoding='utf-8')
+    Path(record['html_path']).write_text(compose_shot(slots,shot,contract_version=1),encoding='utf-8')
+    browser_path=Path(record['browser_report'])
+    browser=json.loads(browser_path.read_text(encoding='utf-8'))
+    browser['source_sha256']=sha(Path(record['html_path']))
+    browser_path.write_text(json.dumps(browser),encoding='utf-8')
+    plan_path=Path(receipt['plan_path'])
+    document=json.loads(plan_path.read_text(encoding='utf-8'))
+    document['shots'][0]['composition']='workbench'
+    plan_path.write_text(json.dumps(document),encoding='utf-8')
+    receipt['plan_sha256']=sha(plan_path)
+    for name in ('slots_path','html_path','browser_report'):
+        record['bindings'][record[name]]=sha(Path(record[name]))
+    require_swiss_evidence({'worker_role':'html_worker','metadata':result.metadata})
+
+
+def test_html_renderer_cache_identity_includes_the_compiler_version(monkeypatch):
+    from manimind import swiss_production
+    from manimind.worker_adapters import _render_environment_key
+    before=_render_environment_key('html')
+    monkeypatch.setattr(swiss_production,'CONTRACT_VERSION',3)
+    after=_render_environment_key('html')
+    assert before!=after
 
 
 @pytest.mark.parametrize('change,reason', [

@@ -96,6 +96,26 @@ def test_chinese_target_rejects_english_math_without_requesting_an_audit(plan, m
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('written', ['$k$', '$ k $', '$$k$$', '$$\n k \n$$', r'\(k\)', r'\[k\]'])
+def test_chinese_math_preserves_single_variable_inside_markdown_delimiters(plan,monkeypatch,written):
+    plan.speech_policy={'math_language':'zh-CN'}
+    text='变量 '+written+' 表示维数。'
+    calls=install_readings(monkeypatch,{written:'k'})
+    result=audio_stage.prepare_spoken_narration(plan,'single-variable',[{'segment_id':'s1','narration':text}],object())
+    assert result[0]['spoken_text']=='变量 k 表示维数。'
+    assert result[0]['narration']==text
+    assert [role for role,_ in calls]==['coordinator','reviewer']
+
+
+@pytest.mark.parametrize('written,spoken',[('$k$','x'),('$xy$','xy'),('$k^2$','k squared'),(r'$\operatorname{rank}$','rank')])
+def test_markdown_variable_exception_keeps_identity_and_chinese_operation_checks(plan,monkeypatch,written,spoken):
+    plan.speech_policy={'math_language':'zh-CN'}
+    calls=install_readings(monkeypatch,{written:spoken})
+    with pytest.raises(ValueError,match='chinese_required'):
+        audio_stage.prepare_spoken_narration(plan,'invalid-variable',[{'segment_id':'s1','narration':'考察 '+written+'。'}],object())
+    assert len(calls)==1
+
+
 def test_independent_semantic_block_is_not_overridden_by_structural_validity(plan, monkeypatch):
     plan.speech_policy = {'math_language': 'zh-CN'}
     calls = install_readings(monkeypatch, {r'\sin(t^2)': 't 的正弦值的平方'}, audit_status='block')

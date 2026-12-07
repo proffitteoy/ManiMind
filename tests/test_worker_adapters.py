@@ -474,6 +474,16 @@ def test_html_execution_failure_is_repaired_and_never_bypassed(tmp_path,monkeypa
         assert 'preflight' not in inspected[-1].parts
 
 
+def test_storyboard_events_do_not_replace_required_html_qa_times(tmp_path,monkeypatch):
+    from manimind import worker_adapters
+    captured=[]
+    monkeypatch.setattr(worker_adapters,'inspect_video',lambda path,**kwargs:captured.append(kwargs['key_times']) or {})
+    shared={'_swiss_shot':{'start_seconds':0,'end_seconds':20,'key_times':[4]},
+            'storyboard_outline':[{'visual_beats':[{'end_fraction':.8}]}]}
+    worker_adapters._inspect_video(tmp_path/'scene.mp4',shared,key_times=[.4,10,15,19.2])
+    assert captured==[[.4,4,10,15,16,19.2]]
+
+
 def test_swiss_layout_problem_times_are_included_in_actual_qa_frames(tmp_path,monkeypatch):
     from production_fixtures import visual_report
     _install_text_stub(monkeypatch)
@@ -696,3 +706,33 @@ def test_outer_worker_cache_rechecks_changed_qa_and_renderer_settings(tmp_path, 
     assert len(inspections)==2
     ManimWorkerAdapter(quality='qm').render(**kwargs)
     assert len(renders)==2 and len(inspections)==3
+
+
+@pytest.mark.parametrize('actual',[3.0,11.1,12.0,12.9,14.0])
+def test_manim_rejects_measured_duration_drift_inside_the_repair_loop(tmp_path,monkeypatch,actual):
+    from production_fixtures import visual_report
+    from manimind.failure import failure_feedback
+    monkeypatch.setenv('MANIMIND_MANIM_BACKEND','manimce')
+    monkeypatch.setattr('manimind.worker_adapters._find_tool',lambda *args:str(tmp_path/'manim'))
+    source='from manim import *\nclass SegmentSeg1Scene(Scene):\n    def construct(self):\n        pass\n'
+    _install_worker_model(monkeypatch,source)
+    def render(**kwargs):
+        (kwargs['media_dir']/'SegmentSeg1Scene.mp4').write_bytes(b'fixed video')
+        return True,'rendered'
+    def inspect(path,**kwargs):
+        quality=visual_report(path,**kwargs)
+        quality['duration_seconds']=actual
+        Path(quality['report_path']).write_text(json.dumps(quality),encoding='utf-8')
+        return quality
+    monkeypatch.setattr('manimind.worker_adapters._render_scene',render)
+    monkeypatch.setattr('manimind.worker_adapters.inspect_video',inspect)
+    plan=_plan(tmp_path)
+    args=dict(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.manim','manim_worker'),
+              session_id='timing',shared_context=_shared_context())
+    if abs(actual-12)>1:
+        with pytest.raises(WorkerExecutionError,match='manim_duration_mismatch') as error:
+            ManimWorkerAdapter(max_repair_rounds=0).render(**args)
+        diagnostics=failure_feedback(error.value)['quality_diagnostics']
+        assert any(row.get('issues',[{}])[0].get('metrics',{}).get('expected_seconds')==12 for row in diagnostics)
+    else:
+        assert ManimWorkerAdapter(max_repair_rounds=0).render(**args).metadata['visual_quality']['duration_seconds']==actual

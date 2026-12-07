@@ -5,8 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 import json
+import logging
 import re
 from pathlib import Path
+from threading import get_ident
 from typing import Any
 
 from .artifact_store import write_role_output
@@ -50,6 +52,21 @@ def _read_pdf(path: Path) -> tuple[str, str | None]:
     except Exception:
         return "", "missing_pypdf_dependency"
 
+    # pypdf preserves unknown escape sequences but logs each occurrence. Keep
+    # their counts in one diagnostic; leave other warnings and errors visible.
+    logger = logging.getLogger("pypdf.generic._utils")
+    thread_id = get_ident()
+    escapes: dict[str, int] = {}
+
+    def collect_escape(record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        if (record.thread == thread_id and record.levelno == logging.WARNING
+                and message.startswith("Unexpected escaped string: ")):
+            escapes[message] = escapes.get(message, 0) + 1
+            return False
+        return True
+
+    logger.addFilter(collect_escape)
     try:
         reader = PdfReader(str(path))
         chunks: list[str] = []
@@ -60,6 +77,13 @@ def _read_pdf(path: Path) -> tuple[str, str | None]:
         return "\n\n".join(chunks), None
     except Exception as exc:
         return "", f"pdf_extract_failed:{type(exc).__name__}"
+    finally:
+        logger.removeFilter(collect_escape)
+        if escapes:
+            logging.getLogger(__name__).warning(
+                "PDF 转义兼容提示 · %s · %s", path.name,
+                "; ".join(f"{message} (x{count})" for message, count in escapes.items()),
+            )
 
 
 def _guess_kind(path: Path) -> str:

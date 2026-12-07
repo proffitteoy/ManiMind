@@ -9,6 +9,24 @@ const puppeteer = require('puppeteer-core');
 
 (async () => {
   const renderer = fs.readFileSync(path.join(__dirname, 'html_to_video.js'), 'utf8').replaceAll('\r\n', '\n');
+  const frameRange = renderer.match(/  const duration = timelineInfo\.duration;[\s\S]*?(?=  console\.error\(`Timeline)/);
+  assert(frameRange, 'renderer frame sampling must remain testable');
+  function frameTimes(duration, fps, sampleFractions) {
+    return vm.runInNewContext(`(() => {${frameRange[0]} return frameTimes;})()`,
+      {timelineInfo:{duration}, opts:{fps,sampleFractions}});
+  }
+  const boundary = frameTimes(16.1,30);
+  assert.equal(boundary.length,483,'16.1 seconds at 30 fps must not include its endpoint');
+  assert.equal(boundary[0],0);
+  assert.equal(boundary.at(-1),482/30);
+  assert(boundary.every(time=>time>=0 && time<16.1));
+  assert.equal(frameTimes(1.01,30).length,31,'a real partial last frame must be retained');
+  assert.equal(frameTimes(.01,30).length,1,'sub-frame durations still need the first frame');
+  const samples=frameTimes(16.1,30,[.02,.5,.75,.96]);
+  assert.equal(samples.length,4);
+  assert(samples.every((time,index)=>Math.abs(time-[.322,8.05,12.075,15.456][index])<1e-12));
+  assert.throws(()=>frameTimes(16.1,30,[1]),/Invalid sample frame range/,
+    'an explicit sample at the excluded endpoint must still fail');
   const match = renderer.match(/const layout = await page\.evaluate\((\(\) => \{[\s\S]*?\n      \})\);\s*\n      if \(layout\)/);
   assert(match, 'renderer DOM diagnostic must remain testable');
   const inspect = vm.runInNewContext(`(${match[1]})`);

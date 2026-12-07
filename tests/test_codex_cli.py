@@ -1,7 +1,9 @@
 """Codex exec transport with real subprocesses, the request ledger and LangChain tools."""
 from dataclasses import replace
 import base64
+import hashlib
 import json
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -28,7 +30,7 @@ prompt = sys.stdin.read()
 task = json.loads(prompt.split('\\n', 1)[1])
 (folder / 'observed.json').write_text(json.dumps({'argv':args, 'task':task}, ensure_ascii=False), encoding='utf-8')
 if task.get('tools') and task['messages'][-1]['role'] != 'tool':
-    envelope = {'content':'', 'tool_calls':[{'id':'call-one', 'name':'inspect_candidate', 'arguments':'{"name":"中文候选"}'}]}
+    envelope = {'content':'', 'tool_calls':[{'id':'call-one', 'name':'inspect_candidate', 'arguments':{'name':'中文候选'}}]}
 elif task.get('tools'):
     envelope = {'content':task['messages'][-1]['content'], 'tool_calls':[]}
 else:
@@ -112,6 +114,44 @@ def test_real_stdin_unicode_output_usage_and_cross_session_cache(plan, cli_confi
     assert '--dangerously-bypass-approvals-and-sandbox' not in captured['argv']
 
 
+@pytest.mark.parametrize('explicit_proxy',[False,True])
+def test_cli_inherits_system_proxy_without_overriding_explicit_environment(plan,cli_config,monkeypatch,explicit_proxy):
+    import os
+    from manimind.execution_control import run_logged_process
+    for name in ('HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy'):
+        monkeypatch.delenv(name,raising=False)
+    monkeypatch.setenv('NO_PROXY','localhost,127.0.0.1')
+    if explicit_proxy:monkeypatch.setenv('HTTPS_PROXY','http://explicit.invalid:1080')
+    monkeypatch.setattr('manimind.llm_client.request.getproxies',lambda: {
+        'http':'http://system.invalid:7890','https':'http://system.invalid:7890','ftp':'http://unused.invalid:21'})
+    observed=[]
+    def execute(command,**kwargs):
+        observed.append(kwargs.get('env') or {})
+        return run_logged_process(command,**kwargs)
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',execute)
+    with scope(plan):
+        result,_=generate_json_for_role(cfg=cli_config,role_id='planner',instructions='JSON',prompt='one')
+    assert result['ok'] and len(observed)==1
+    assert observed[0]['HTTP_PROXY']=='http://system.invalid:7890'
+    assert observed[0]['HTTPS_PROXY']==('http://explicit.invalid:1080' if explicit_proxy else 'http://system.invalid:7890')
+    assert observed[0]['NO_PROXY']=='localhost,127.0.0.1'
+    assert 'HTTP_PROXY' not in os.environ
+
+
+def test_cli_reports_terminal_connection_failure_without_unrelated_startup_warnings(plan,cli_config,monkeypatch):
+    message='Connection failed: error sending request'
+    def fail(command,**kwargs):
+        events='unrelated startup skill warning\n'+json.dumps({'type':'turn.failed','error':{'message':message}})
+        Path(kwargs['log_path']).write_text(events,encoding='utf-8')
+        return subprocess.CompletedProcess(command,1,events,'')
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',fail)
+    with scope(plan),pytest.raises(LLMRequestError,match='codex_cli_exit_1') as caught:
+        generate_json_for_role(cfg=cli_config,role_id='planner',instructions='JSON',prompt='one')
+    assert str(caught.value)=='codex_cli_exit_1:'+message
+    assert not caught.value.rejected
+    assert Path(caught.value.metadata['codex_evidence']['events']).is_file()
+
+
 def test_real_create_agent_executes_host_tool_and_supplies_its_result(plan, cli_config):
     calls = []
 
@@ -129,19 +169,114 @@ def test_real_create_agent_executes_host_tool_and_supplies_its_result(plan, cli_
     assert result['messages'][-2].tool_call_id == 'call-one'
 
 
-def test_actual_image_bytes_are_attached_and_kept_out_of_prompt(plan, cli_config):
+@pytest.mark.parametrize('harness_turn',[False,True])
+@pytest.mark.parametrize('with_readers',[False,True])
+def test_cli_schema_constrains_tool_arguments_as_objects_and_host_encodes_strings(plan, cli_config, monkeypatch, harness_turn, with_readers):
+    content = '<div id="head">中文</div>\nconst x="quoted";\\omega'
+    def save_source(content: str, field: str = 'markup') -> str:
+        """Save a source field."""
+        return content
+    def read_frame(frame_index: int) -> str:
+        """Read a registered frame."""
+        return str(frame_index)
+    def completed(command, **kwargs):
+        schema = json.loads(Path(command[command.index('--output-schema')+1]).read_text(encoding='utf-8'))
+        calls = schema['properties']['tool_calls']
+        if harness_turn and with_readers:
+            calls, readers = calls['anyOf']
+            assert readers.get('maxItems') is None and readers['minItems']==1
+            assert [item['properties']['name']['enum'][0] for item in readers['items']['anyOf']]==['read_frame']
+        choice = calls['items']['anyOf'][0]
+        assert calls.get('minItems')==(1 if harness_turn else None)
+        assert calls.get('maxItems')==(1 if harness_turn else None)
+        assert choice['properties']['name']['enum']==['save_source']
+        args = choice['properties']['arguments']
+        assert args['type']=='object' and args['additionalProperties'] is False
+        assert set(args['required'])=={'content','field'}
+        assert {'type':'null'} in args['properties']['field']['anyOf']
+        output=Path(command[command.index('--output-last-message')+1])
+        output.write_text(json.dumps({'content':'','tool_calls':[{'id':'save','name':'save_source',
+            'arguments':{'content':content,'field':None}}]},ensure_ascii=False),encoding='utf-8')
+        Path(kwargs['log_path']).write_text(json.dumps({'type':'turn.completed','usage':{'input_tokens':10,'output_tokens':10}}),encoding='utf-8')
+        return subprocess.CompletedProcess(command,0,'','')
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',completed)
+    model=ControlledChatModel(cfg=cli_config,role_id='manim_worker').bind_tools([save_source,read_frame] if with_readers else [save_source])
+    with scope(plan):
+        if harness_turn:
+            from manimind.execution_control import current_task
+            folder=Path(plan.runtime_layout.session_context_root)/'fixture-agent-work'
+            folder.mkdir(parents=True,exist_ok=True)
+            current_task()['agent_work_dir']=str(folder)
+        result=model.invoke([HumanMessage(content='save')])
+    assert result.tool_calls[0]['args']=={'content':content}
+
+
+def test_html_slot_contract_reaches_the_assembled_worker_prompt(plan):
+    from manimind.context_assembly import PromptSectionCache
+    from manimind.models import PipelineStage
+    from manimind.prompt_system import build_prompt_bundle, html_worker_recipe
+    from manimind.swiss_production import skill_context
+    bundle=build_prompt_bundle(plan=plan,session_id='slot-contract',role_id='html_worker',stage=PipelineStage.DISPATCH,
+        recipe=html_worker_recipe(),payload={'visual_references':skill_context('builtin:flow')},cache=PromptSectionCache())
+    combined=bundle.system_prompt+'\n'+bundle.user_prompt
+    assert 'slot_contract' in combined and 'write_slots' in combined
+    assert 'id=\\"head\\"' in combined and 'id=\\"chart\\"' in combined
+    assert 'tws.push' in combined and 'time_ms' in combined
+
+
+@pytest.mark.parametrize('tool_name,parameter,bound,required',[
+    ('inspect_candidate','source_sha256',True,True),('patch_source','expected_sha256',True,True),
+    ('read_frame','expected_sha256',False,True),('write_slots','expected_sha256',True,False)])
+def test_cli_schema_binds_candidate_hash_and_refreshes_it_on_each_turn(plan,cli_config,monkeypatch,tool_name,parameter,bound,required):
+    from manimind.execution_control import current_task
+    folder=Path(plan.runtime_layout.session_context_root)/'hash-bound-agent'
+    folder.mkdir(parents=True)
+    candidate=folder/'candidate.txt'
+    observed=[]
+    def completed(command,**kwargs):
+        schema=json.loads(Path(command[command.index('--output-schema')+1]).read_text(encoding='utf-8'))
+        calls=schema['properties']['tool_calls']
+        if 'anyOf' in calls:calls=calls['anyOf'][0]
+        arguments=calls['items']['anyOf'][0]['properties']['arguments']
+        expected=hashlib.sha256(candidate.read_bytes()).hexdigest()
+        if bound:assert arguments['properties'][parameter]['enum']==[expected]
+        else:assert 'enum' not in arguments['properties'][parameter]
+        observed.append(expected)
+        Path(command[command.index('--output-last-message')+1]).write_text(json.dumps({'content':'','tool_calls':[
+            {'id':f'bound-{len(observed)}','name':tool_name,'arguments':{parameter:expected if bound else 'f'*64}}]}),encoding='utf-8')
+        Path(kwargs['log_path']).write_text(json.dumps({'type':'turn.completed','usage':{'input_tokens':5,'output_tokens':2}}),encoding='utf-8')
+        return subprocess.CompletedProcess(command,0,'','')
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',completed)
+    definition={'type':'function','function':{'name':tool_name,'description':'Inspect the candidate',
+        'parameters':{'type':'object','properties':{parameter:{'type':'string'}},'required':[parameter] if required else []}}}
+    model=ControlledChatModel(cfg=cli_config,role_id='manim_worker').bind_tools([definition])
+    with scope(plan):
+        current_task()['agent_work_dir']=str(folder)
+        for text in ('first candidate','next candidate'):
+            candidate.write_text(text,encoding='utf-8')
+            result=model.invoke([HumanMessage(content='inspect current candidate')])
+            assert result.tool_calls[0]['args'][parameter]==(hashlib.sha256(candidate.read_bytes()).hexdigest() if bound else 'f'*64)
+    assert len(observed)==2 and observed[0]!=observed[1]
+
+
+@pytest.mark.parametrize('copies', [1, 3])
+def test_actual_image_bytes_are_attached_and_kept_out_of_prompt(plan, cli_config, copies):
     raw = b'fixture-image-bytes'
     images = [{'data_url': 'data:image/png;base64,' + base64.b64encode(raw).decode()}]
     with scope(plan):
         result, meta = generate_json_for_role(cfg=cli_config, role_id='reviewer',
-                                             instructions='审核图片', prompt='图中是否合格？', images=images)
-    assert result['images'] == 1 and meta['request']['image_count'] == 1
+                                             instructions='审核图片', prompt='图中是否合格？', images=images*copies)
+    assert result['images'] == 1 and meta['request']['image_count'] == copies
     image = next(Path(plan.runtime_layout.session_context_root).glob('*/codex-requests/*/*/image-1.png'))
     assert image.read_bytes() == raw
     assert 'data:image/' not in (image.parent / 'prompt.txt').read_text(encoding='utf-8')
+    captured = json.loads((image.parent / 'observed.json').read_text(encoding='utf-8'))
+    assert json.dumps(captured['task']['messages']).count('[Attached image 1: image-1.png]') == copies
+    assert len(list(image.parent.glob('image-*'))) == 1
 
 
-@pytest.mark.parametrize('failure', ['timeout', 'exit', 'incomplete'])
+@pytest.mark.parametrize('failure', ['timeout', 'exit', 'incomplete', 'capacity_text',
+                                     'capacity_partial', 'capacity_item', 'capacity_completed', 'capacity_no_failure'])
 def test_unknown_cli_result_is_never_resent(plan, cli_config, monkeypatch, failure):
     sends = []
 
@@ -149,8 +284,21 @@ def test_unknown_cli_result_is_never_resent(plan, cli_config, monkeypatch, failu
         sends.append(command)
         if failure == 'timeout':
             raise subprocess.TimeoutExpired(command, 1)
-        Path(kwargs['log_path']).write_text('', encoding='utf-8')
-        return subprocess.CompletedProcess(command, 1 if failure == 'exit' else 0, 'fixture error', '')
+        events=[]
+        capacity='Selected model is at capacity. Please try a different model.'
+        if failure in {'capacity_partial','capacity_item','capacity_completed','capacity_no_failure'}:
+            events.append({'type':'error','message':capacity})
+        if failure in {'capacity_partial','capacity_item','capacity_completed'}:
+            events.append({'type':'turn.failed','error':{'message':capacity}})
+        if failure=='capacity_partial':
+            Path(command[command.index('--output-last-message')+1]).write_text('partial output',encoding='utf-8')
+        if failure=='capacity_item':
+            events.append({'type':'item.completed','item':{'type':'agent_message','text':'partial answer'}})
+        if failure=='capacity_completed':
+            events.append({'type':'turn.completed','usage':{'input_tokens':5,'output_tokens':2}})
+        Path(kwargs['log_path']).write_text('\n'.join(json.dumps(event) for event in events), encoding='utf-8')
+        return subprocess.CompletedProcess(command, 1 if failure=='exit' or failure.startswith('capacity_') else 0,
+                                           capacity if failure.startswith('capacity_') else 'fixture error', '')
 
     monkeypatch.setattr('manimind.execution_control.run_logged_process', fail)
     with scope(plan), pytest.raises(LLMRequestError):
@@ -158,6 +306,38 @@ def test_unknown_cli_result_is_never_resent(plan, cli_config, monkeypatch, failu
     with scope(plan, session='new'), pytest.raises(RequestBlocked, match='unknown'):
         generate_json_for_role(cfg=cli_config, role_id='planner', instructions='JSON', prompt='changed')
     assert len(sends) == 1
+
+
+@pytest.mark.parametrize('recovers',[True,False])
+def test_explicit_cli_capacity_rejection_is_retryable_without_unknown_results(plan,cli_config,monkeypatch,recovers):
+    from manimind.execution_control import run_logged_process
+    from manimind.failure import failure_summary
+    sends=[]
+    def capacity(command,**kwargs):
+        sends.append(command)
+        if recovers and len(sends)>1:
+            return run_logged_process(command,**kwargs)
+        message='Selected model is at capacity. Please try a different model.'
+        events=[{'type':'item.completed','item':{'type':'error','message':'Unstable feature warning'}},
+                {'type':'turn.started'}, {'type':'error','message':message},
+                {'type':'turn.failed','error':{'message':message}}]
+        log='warning: unrelated startup diagnostic\n'+'\n'.join(json.dumps(event) for event in events)
+        Path(kwargs['log_path']).write_text(log,encoding='utf-8')
+        return subprocess.CompletedProcess(command,1,log,'')
+    monkeypatch.setattr('manimind.execution_control.run_logged_process',capacity)
+    with scope(plan):
+        if recovers:
+            result,_=generate_json_for_role(cfg=cli_config,role_id='planner',instructions='JSON',prompt='one')
+            assert result['ok']
+        else:
+            with pytest.raises(LLMRequestError,match='codex_cli_model_at_capacity') as error:
+                generate_json_for_role(cfg=cli_config,role_id='planner',instructions='JSON',prompt='one')
+            assert error.value.rejected and error.value.retryable
+            assert failure_summary(error.value)['category']=='rate_limited'
+    assert len(sends)==2
+    with sqlite3.connect(Path(plan.runtime_layout.project_context_dir)/'request-ledger.sqlite3') as db:
+        statuses=[row[0] for row in db.execute('SELECT status FROM attempts ORDER BY id')]
+    assert statuses==(['rejected','succeeded'] if recovers else ['rejected','rejected'])
 
 
 def test_completed_bad_output_keeps_actual_usage(plan, cli_config, monkeypatch):

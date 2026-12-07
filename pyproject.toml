@@ -11,6 +11,7 @@ license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.11"
 dependencies = [
+  "tinycss2>=1.4,<2",
   "psutil>=5.9,<8",
   "rich>=14.2,<16",
   "textual==8.2.8",

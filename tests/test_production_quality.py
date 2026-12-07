@@ -262,6 +262,22 @@ def test_narration_audit_needs_explicit_scope_and_all_text_checks():
         require_script_audit(audit,draft,phase='final',narration_only=True)
 
 
+def test_audit_protocol_feedback_names_the_missing_fields_without_accepting_a_return():
+    draft=candidate()
+    audit=audit_reply(draft)
+    audit['audit_scope']='narration'
+    audit['evidence_checks']=[{'type':'cognitive_continuity','status':'block','evidence':'Needs revision.'}]
+    audit['return_recommendation_if_needed']['should_return']=True
+    with pytest.raises(ValueError,match='audit_unique_typed_checks_required') as error:
+        require_script_audit(audit,draft,phase='protocol',contract_only=True,narration_only=True)
+    assert 'name:string' in str(error.value) and 'status:ok|block|missing' in str(error.value)
+    assert 'mathematics' in str(error.value) and 'language_consistency' in str(error.value)
+    assert audit['evidence_checks'][0]['status']=='block'
+    audit['evidence_checks']=[{'name':'continuity','status':'block','evidence':'Needs revision.'}]
+    with pytest.raises(ValueError,match='audit_coverage_missing:claim_scope,language_consistency,mathematics,spoken_language'):
+        require_script_audit(audit,draft,phase='protocol',contract_only=True,narration_only=True)
+
+
 def test_old_visual_rejection_cannot_be_relabelled_as_narration_approval():
     draft=candidate()
     audit=audit_reply(draft)
