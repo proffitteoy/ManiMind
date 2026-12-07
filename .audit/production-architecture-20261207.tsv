@@ -13,3 +13,11 @@ ts	phase	decision	why	evidence	result
 2026-12-07T18:03:46+08:00	recovery	修复取消占额与崩溃补结算及连续代次恢复	真实子进程暴露遗漏路线阻断与token上界检查	ac4a559; b225ce4	边界242 passed; 候选队列重放56 passed
 2026-12-07T18:03:46+08:00	experiments	冻结8镜开发集和32镜保留集	任务ID与CSV哈希先固定;缺失与失败保留分母	build/architecture-verification/shot-split.json	A/B/B2/C离线重放; 5镜部分耗时未知
 2026-12-07T18:03:46+08:00	conditional	保持持续会话与额外角色关闭	本机schema可核对协议字段;无真实净收益证据	build/architecture-verification/conditional-experiments.json	NOT ADOPTED; 0模型请求
+2026-12-07T18:19:42+08:00	full-regression	首轮全量记录四项失败并逐项处理	两项旧全批停损断言与新范围冲突;两项控制台事件等待不稳定	build/architecture-verification/full-final.log	1740 passed; 15 skipped; 4 failed
+2026-12-07T18:19:42+08:00	ui-contract	保留审批与选中镜头断言并等待实际UI事件	不以一次pause假定焦点和选中消息已送达	ae296cc; build/architecture-verification/ui-dispatch-final.log	86 passed
+2026-12-07T18:19:42+08:00	real-media	执行固定夹具的真实Chrome/FFmpeg/OCR检查	验证渲染与图片证据和关键帧之间短暂重叠定位	build/architecture-verification/real-media.log	2 passed; 0付费模型请求
+2026-12-07T18:19:42+08:00	recovery	验证完成但未submission的跨代恢复	精确验证授权后复制;旧QA与实际帧只读保留原绑定	71adfd9; tests/test_candidate_protocol.py	独立切片451 passed; 14 skipped; 集成专项运行中
+2026-12-07T18:32:35+08:00	verified-recovery	完成实际queue授权与验证后连续恢复集成	持久validation精确绑定即可恢复;unknown仍阻断	7c52a1e; build/architecture-verification/validated-generation-final.log	166 passed
+2026-12-07T18:32:35+08:00	accepted	最终完整离线回归通过	最后恢复补丁与控制台事件等待均在固定源码验收	build/architecture-verification/full-accepted.log	1757 passed; 15 skipped; 2 third-party warnings; 597.28s
+2026-12-07T18:32:35+08:00	real-media-final	最后版真实本地媒体复验通过	新目录冷输出;固定离线模型夹具;不修改真实视频	build/architecture-verification/real-media-final.log	2 passed; 49.04s
+2026-12-07T18:32:35+08:00	closure	核对150个源码/脚本/测试文件哈希保持冻结	避免测试中修改被测实现而污染恢复结论	build/architecture-verification/final-source-bindings.json	0 changed; 主目录与真实媒体未写入
