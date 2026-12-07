@@ -26,7 +26,7 @@ def policy_files() -> list[Path]:
              Path(__file__).with_name('context_assembly.py'),
              Path(__file__).with_name('swiss_production.py'), Path(__file__).with_name('worker_adapters.py'),
              Path(__file__).with_name('humanizer.py'), Path(__file__).with_name('manuscript.py'), Path(__file__).with_name('tts.py'),
-             root/'scripts/html_to_video.js',root/'scripts/frame-ocr.ps1',root/'configs/visual-style.json']
+             root/'scripts/html_to_video.js',root/'scripts/manim_layout.py',root/'scripts/frame-ocr.ps1',root/'configs/visual-style.json']
     files += list((root/'resources/skills/mathematician-humanizer').rglob('*.*'))
     files += [p for p in (root/'resources/skills/html-animation').rglob('*') if p.is_file()]
     return sorted(set(files))

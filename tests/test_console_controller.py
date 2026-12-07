@@ -380,3 +380,27 @@ def test_console_routing(input_tty, output_tty, environ, plain, panel, expected)
         def isatty(self):return self.tty
     assert console_mode(stdin=Stream(input_tty), stdout=Stream(output_tty), environ=environ,
                         plain=plain, panel=panel) == expected
+
+
+def test_manim_detector_change_invalidates_display_observation(plan, tmp_path, monkeypatch):
+    import manimind.production_quality as quality
+    import manimind.console_controller as module
+    package = tmp_path/'policy/src/manimind'
+    package.mkdir(parents=True)
+    detector = package.parents[1]/'scripts/manim_layout.py'
+    detector.parent.mkdir()
+    detector.write_text('detector version 1', encoding='utf-8')
+    monkeypatch.setattr(quality, '__file__', str(package/'production_quality.py'))
+    original = module.status
+    calls = []
+    def checked(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(module, 'status', checked)
+    owner = controller(plan, tmp_path)
+    owner.observe()
+    owner.observe()
+    assert len(calls) == 1
+    detector.write_text('detector version 2 with changed geometry rules', encoding='utf-8')
+    owner.observe()
+    assert len(calls) == 2

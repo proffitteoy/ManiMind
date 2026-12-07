@@ -601,25 +601,13 @@ def test_independent_shot_normalization_cannot_hide_missing_or_changed_evidence(
     assert shots==original
 
 
+@pytest.mark.parametrize('version', [1, 2, 'mixed'])
+@pytest.mark.parametrize('legacy_profile', [False, True])
 @pytest.mark.parametrize('tamper', [None, 'color', 'chassis'])
 @pytest.mark.parametrize('old_layout', [False, True])
 @pytest.mark.parametrize('old_metadata', [False, True])
-def test_legacy_full_style_payload_keeps_exact_template_validation(tmp_path,monkeypatch,tamper,old_layout,old_metadata):
+def test_template_compatibility_is_limited_to_v1(tmp_path,monkeypatch,version,legacy_profile,tamper,old_layout,old_metadata):
     import hashlib
-    from manimind import swiss_production as production
-    original_compose = production.compose_shot
-    metadata = ("// This template has a 1920 x 1080 stage; independent captions use 192 px\n"
-        "// and a 48 px bottom margin. Worker narration must stay above that band.\n"
-        "document.querySelector('#shot-content').dataset.manimindCaptionTop = '840';\n")
-    def current_compose(slots, shot):
-        page = original_compose(slots, shot).replace(
-            '#shot-content #chart{position:absolute;left:64px;top:166px;width:1792px;height:660px}',
-            ':where(#shot-content #chart){position:absolute;inset:0}', 1)
-        if metadata not in page:
-            page = page.replace('document.head.appendChild(exportStyle);\n',
-                                'document.head.appendChild(exportStyle);\n'+metadata, 1)
-        return page
-    monkeypatch.setattr(production, 'compose_shot', current_compose)
     from test_worker_adapters import _plan,_task,_shared_context,_install_text_stub
     from manimind.worker_adapters import HtmlWorkerAdapter
     _install_text_stub(monkeypatch)
@@ -628,12 +616,23 @@ def test_legacy_full_style_payload_keeps_exact_template_validation(tmp_path,monk
         session_id='legacy-style-test',shared_context=_shared_context())
     record=result.metadata['swiss_production']['shots'][0]
     html_path=Path(record['html_path'])
+    if version == 1:
+        receipt = result.metadata['swiss_production']
+        reference = record.pop('compilation')
+        record['bindings'].pop(reference['path'])
+        receipt['version'] = 1
+        shot = json.loads(Path(receipt['plan_path']).read_text(encoding='utf-8'))['shots'][0]
+        slots = json.loads(Path(record['slots_path']).read_text(encoding='utf-8'))
+        html_path.write_text(compose_shot(slots, shot, contract_version=1), encoding='utf-8')
+
+    if version == 'mixed':
+        result.metadata['swiss_production']['version'] = 1
     style_text=(SKILL.parents[2]/'configs/visual-style.json').read_text(encoding='utf-8')
     style=json.loads(style_text)
     marker='const exportProfile='+json.dumps({key:style[key] for key in ('colors','sizes_px')},ensure_ascii=False)+';'
     page=html_path.read_text(encoding='utf-8')
     assert page.count(marker)==1
-    legacy=page.replace(marker,'const exportProfile='+style_text+';',1)
+    legacy=page.replace(marker,'const exportProfile='+style_text+';',1) if legacy_profile else page
     if old_metadata:
         legacy=legacy.replace("// This template has a 1920 x 1080 stage; independent captions use 192 px\n"
             "// and a 48 px bottom margin. Worker narration must stay above that band.\n"
@@ -653,7 +652,7 @@ def test_legacy_full_style_payload_keeps_exact_template_validation(tmp_path,monk
     for path in (html_path,browser_path):
         record['bindings'][str(path.resolve())]=hashlib.sha256(path.read_bytes()).hexdigest()
     evidence={'worker_role':'html_worker','metadata':result.metadata}
-    if tamper:
+    if tamper or (version != 1 and (legacy_profile or old_layout or old_metadata)):
         with pytest.raises(ValueError,match='swiss_template_bypassed'):
             require_swiss_evidence(evidence)
     else:

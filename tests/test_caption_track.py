@@ -90,7 +90,7 @@ def test_generated_scene_keeps_prose_as_data():
     assert json.loads(ast.literal_eval(assignment.value.args[0]))['entries'][0]['text']==text
 
 
-def test_real_manim_sentence_switch_leaves_no_previous_glyphs():
+def test_real_manim_sentence_switch_leaves_no_previous_glyphs(tmp_path):
     manim = pytest.importorskip('manim')
     data = captions.caption_plan(*inputs())
     data['entries'] = [
@@ -98,7 +98,7 @@ def test_real_manim_sentence_switch_leaves_no_previous_glyphs():
         {'text': '右边增加一条边，新的环形成了。', 'start_seconds': 1., 'end_seconds': 2.},
     ]
     data['duration_seconds'] = 2.
-    with manim.tempconfig({'dry_run': True, 'disable_caching': True,
+    with manim.tempconfig({'media_dir': str(tmp_path/'media'), 'dry_run': True, 'disable_caching': True,
                            'frame_rate': 5, 'pixel_width': 640, 'pixel_height': 64,
                            'verbosity': 'ERROR'}):
         namespace = {}

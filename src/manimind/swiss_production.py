@@ -648,6 +648,8 @@ def require_swiss_evidence(entry: dict) -> None:
         expected = compose_shot(slots, shot, contract=contract,
                                 contract_version=CONTRACT_VERSION if contract is not None else 1)
         if actual != expected:
+            if contract is not None:
+                raise ValueError('swiss_template_bypassed')
             # Earlier exports embedded the complete, verbatim style JSON. The
             # bridge only consumes colors/sizes_px; accept that exact historical
             # serialization while still matching every other template byte.

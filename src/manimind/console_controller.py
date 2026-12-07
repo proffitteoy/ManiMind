@@ -101,8 +101,6 @@ class ConsoleController:
         paths.update(policy_files())
         paths.update(Path(__file__).parent.rglob('*.py'))
         paths.update((Path(__file__).parent/'contracts').glob('*.json'))
-        paths.update(Path(__file__).with_name(name) for name in (
-            'console_controller.py', 'console.py', 'progress_model.py', 'production_control.py', 'production_graph.py'))
         paths.add(Path(__file__).resolve().parents[2]/'.env')
         def collect(value):
             if isinstance(value, dict):
