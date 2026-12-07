@@ -16,6 +16,23 @@ from manimind.models import SourceBundle, SegmentSpec, SegmentModality
 from manimind.workflow import build_project_plan
 
 
+@pytest.mark.parametrize('error,expected', [
+    (RequestBlocked('shot_budget_exceeded:outer_calls'), 'shot'),
+    (RequestBlocked('shot_no_progress_limit'), 'shot'),
+    (ValueError('schema_validation_failed:missing chart'), 'shot'),
+    (RequestBlocked('request_result_unknown_in_prior_scope'), 'shot'),
+    (RequestBlocked('http_429:rate limit'), 'route'),
+    (RequestBlocked('http_401:credentials'), 'route'),
+    (RequestBlocked('work_inputs_changed:template'), 'project'),
+    (RequestBlocked('execution_stop_requested'), 'project'),
+    (RequestBlocked('invalid_shot_budget_policy'), 'project'),
+    (RuntimeError('unclassified shared failure'), 'project'),
+])
+def test_failure_scope_keeps_local_contracts_apart_from_shared_stops(error, expected):
+    from manimind.failure import failure_scope
+    assert failure_scope(error) == expected
+
+
 def test_logged_process_keeps_exit_status_and_redacted_output(tmp_path, monkeypatch):
     import sys
     from manimind.execution_control import run_logged_process

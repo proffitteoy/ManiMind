@@ -21,6 +21,32 @@ FAILURE_LABELS = {
 }
 
 
+def failure_scope(error: BaseException) -> str:
+    """Choose the smallest proven stop scope; unknown shared failures stop the project."""
+    chain, seen, current = [], set(), error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    text = ' '.join(str(item).lower() for item in chain)
+    if (any(isinstance(item, KeyboardInterrupt) for item in chain) or any(code in text for code in (
+            'execution_stop_requested', 'work_inputs_changed', 'inputs_changed_during_request',
+            'execution_policy_changed', 'production_work_not_running', 'unplanned_task',
+            'model_route_changed', 'project_budget_exceeded', 'invalid_shot_budget', 'invalid_execution_'))):
+        return 'project'
+    if any(getattr(item, 'metadata', {}).get('failure_scope') == 'shot' for item in chain):
+        return 'shot'
+    if any(code in text for code in ('http_401', 'http_403', 'http_429', 'codex_cli_model_at_capacity',
+                                    'budget_requires_price_and_resource_bound', 'budget_currency_mismatch')):
+        return 'route'
+    if any(type(item).__name__ == 'CandidateRejected' for item in chain) or any(code in text for code in (
+            'shot_budget_', 'shot_no_progress_limit', 'operation_send_limit', 'request_resource_limit',
+            'request_result_unknown', 'tool_result_unknown', 'schema_validation_failed',
+            'worker_output_invalid', 'agent_content_repair_limit', 'agent_submission_required')):
+        return 'shot'
+    return 'project'
+
+
 def failure_feedback(error: Exception) -> dict[str, Any]:
     """Keep the actual exception chain available to the repairing role."""
     import traceback
@@ -110,7 +136,7 @@ def classify_failure(reason: str | Exception | None) -> FailureCategory:
 
     if 'budget' in lowered:
         return FailureCategory.REQUEST_BUDGET
-    if any(value in lowered for value in ('resource_limit', 'send_limit', 'http_413', 'context_length',
+    if any(value in lowered for value in ('resource_limit', 'send_limit', 'shot_no_progress_limit', 'http_413', 'context_length',
                                          'context length','too many tokens','request too large')):
         return FailureCategory.REQUEST_LIMIT
     if 'http_401' in lowered or 'http_403' in lowered:
@@ -281,7 +307,12 @@ def failure_summary(reason: str | BaseException) -> dict[str, Any]:
         message='分镜 Agent 尚未完成数学构造或组件对应契约的修复，具体镜头、字段及候选已保存；无需人类填写内部结构。'
         next_step='由原分镜 Agent 根据镜头与字段诊断修复候选，保留讲稿、录音及已有批准。'
         human_required=False
+    if ('shot_budget_' in text or 'shot_no_progress_limit' in text) and isinstance(reason, BaseException) and failure_scope(reason) == 'shot':
+        message='当前镜头达到累计额度或无进展上限，已有候选、证据和请求账本保留。'
+        next_step='检查该镜头的已解决约束和当前诊断；需要继续时明确调整镜头预算，换模型或重启不会重置额度。'
+        owner, human_required = 'coordinator', True
     return {'category':category.value,'message':message,'error_type':type(reason).__name__,
+            'failure_scope':failure_scope(reason) if isinstance(reason, BaseException) else 'project',
             'recovery_owner':owner,'human_action_required':human_required,
             'reason':redact_log(detail if len(detail)<=2200 else detail[:300]+'\n…\n'+detail[-1800:]),
             'context':{key:redact_log(str(value)) if isinstance(value,str) else value for key,value in context.items()},
