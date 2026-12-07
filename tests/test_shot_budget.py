@@ -304,3 +304,16 @@ def test_dispatch_cannot_change_its_lineage_to_escape_an_existing_allowance(plan
         with request_task(plan, 'one', task_id='render.s1.html', stage='dispatch', profile='html',
                           target='s1', dependencies='fixed', lineage_target='s2'):
             pytest.fail('a worker owns its declared target')
+
+
+def test_invalid_token_usage_remains_unknown_in_shot_summary(plan):
+    from manimind.production_metrics import request_measurements
+    with scope(plan):
+        request(lambda: {'usage': {'input_tokens': 10, 'output_tokens': 3, 'reasoning_tokens': 9}})
+    with sqlite3.connect(root(plan)/'request-ledger.sqlite3') as db:
+        db.row_factory = sqlite3.Row
+        attempts = [dict(row) for row in db.execute('SELECT * FROM attempts')]
+    assert json.loads(attempts[0]['usage'])['valid'] is False
+    shot = summary(root(plan), 's1')
+    assert shot['token_usage'] == {}
+    assert shot['unknown_usage_attempts'] == request_measurements(attempts)['unknown_usage_attempts'] == 1

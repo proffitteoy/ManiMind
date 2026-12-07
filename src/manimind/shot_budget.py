@@ -262,7 +262,8 @@ def summary(root, target):
             for key in ('input_tokens', 'output_tokens', 'cached_tokens', 'reasoning_tokens'):
                 if type(usage.get(key)) is int:
                     tokens[key] = tokens.get(key, 0)+usage[key]
-        unknown_usage += not (type(usage.get('input_tokens')) is int and type(usage.get('output_tokens')) is int)
+        unknown_usage += not (usage.get('valid') is not False and type(usage.get('input_tokens')) is int
+                              and type(usage.get('output_tokens')) is int)
         if attempt['cost'] is not None and attempt['currency']:
             costs[attempt['currency']] = costs.get(attempt['currency'], 0)+attempt['cost']
         else:
