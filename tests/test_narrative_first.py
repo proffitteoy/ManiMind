@@ -126,7 +126,10 @@ def test_all_writing_requests_filter_omitted_research_but_reviewer_keeps_it(narr
     payload = {key: marker for key in ('research_summary', 'glossary_terms', 'formula_catalog', 'story_beats',
         'source_highlights', 'segments', 'seed_storyboard_outline', 'production_brief')}
     payload.update(documents=[{'excerpt': marker}], humanizer_task={'reconstruction': marker,
-        'measured_feedback': {'status': 'pass', 'measurement': {'words': 4}, 'source_index': marker}},
+        'measured_feedback': {'status': 'measured', 'measurement': {'words': 4}, 'source_index': marker,
+            'detail': 'summary', 'presentation': {'display_math_blocks': 2},
+            'diagnostics': {'repeated_prose_line_count': 3},
+            'capabilities': {'semantic_coherence': 'content_review_required'}}},
         mathematical_audit={'status': 'pass', 'audit': marker},
         local_validation_error={'error_type': 'ValueError', 'message': '补全已选条件', 'traceback': marker},
         full_narration='当前稿件', candidate={'segments': [], 'narrative_contract': {}},
@@ -137,6 +140,9 @@ def test_all_writing_requests_filter_omitted_research_but_reviewer_keeps_it(narr
     assert marker not in bundle.user_prompt + bundle.system_prompt
     assert '保持原结论范围' in bundle.user_prompt and '可信事实。' in bundle.user_prompt
     assert 'measurement' in bundle.user_prompt
+    sent=json.loads(bundle.user_prompt.split('输入载荷（JSON）：\n',1)[1])
+    for key in ('detail','presentation','diagnostics','capabilities'):
+        assert sent['humanizer_task']['measured_feedback'][key]==payload['humanizer_task']['measured_feedback'][key]
     assert not bundle.packet['context_specs']
     reviewer = prompt_system.build_prompt_bundle(plan=plan, session_id='reopened', role_id='reviewer',
         stage=PipelineStage.PLAN, recipe=prompt_system.script_audit_recipe(narration_only=True), payload=payload)

@@ -56,9 +56,18 @@ def source_documents(docs) -> list[dict]:
 def stage(name: str, evidence: dict, **kwargs) -> dict:
     runtime_identity()
     from math_exposition.workflow import prepare_stage
+    from style_compiler.editorial import compact_feedback, statistical_feedback
     task = prepare_stage(name, evidence['document'], evidence.get('annotations'), **kwargs)
     if kwargs.get('candidate') is not None:
         task['candidate_sha256'] = hashlib.sha256(kwargs['candidate'].encode()).hexdigest()
+    # Full receipts remain local for gate rechecks. Model requests carry the
+    # upstream summary, with actual counts and bounded location samples.
+    if name == 'mathematical_audit':
+        task['measured_feedback'] = compact_feedback(statistical_feedback(
+            kwargs['candidate'], reader=kwargs.get('reader', 'unspecified')))
+    elif name == 'editorial':
+        task['measured_feedback'] = compact_feedback(task['measured_feedback'])
+        task['audit'] = {**task['audit'], 'statistics': task['measured_feedback']}
     return task
 
 
