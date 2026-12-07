@@ -12,6 +12,7 @@ import re
 import os
 from pathlib import Path
 import subprocess
+from uuid import uuid4
 
 from .execution_control import digest, run_logged_process
 from .runtime_store import _write_json
@@ -151,9 +152,9 @@ class NarrationCaptions(Scene):
                     # Spaces remain as layout advances; empty glyphs are not
                     # animations. English ligatures are disabled for the reveal.
                     run = re.sub(r'\s', ' ', value)
-                    shaped = Text(run, font=DATA['font'], font_size=DATA['font_size'],
-                                  color=DATA['ink'], disable_ligatures=True)
-                    if len(shaped)!=len(run):
+                    shaped = None if run.isspace() else Text(run, font=DATA['font'], font_size=DATA['font_size'],
+                                                           color=DATA['ink'], disable_ligatures=True)
+                    if shaped is not None and len(shaped)!=len(run):
                         raise ValueError('caption_glyph_mapping_failed')
                     for match in re.finditer(WORD_PATTERN, run, re.S):
                         atom = match[0]
@@ -200,7 +201,11 @@ class NarrationCaptions(Scene):
             self.play(LaggedStart(*[FadeIn(glyph) for glyph in glyphs], lag_ratio=.12), run_time=duration)
             if end>self.time:
                 self.wait(end-self.time, frozen_frame=True)
-            self.remove(glyphs, *glyphs)
+            # LaggedStart also adds its own Group to the scene. Removing only
+            # the token VGroups leaves that wrapper (and its glyph copies)
+            # behind, so subsequent sentences accumulate on the same baseline.
+            # This scene owns only the independent caption layer.
+            self.clear()
         if DATA['duration_seconds']>self.time:
             self.wait(DATA['duration_seconds']-self.time, frozen_frame=True)
 '''
@@ -345,15 +350,30 @@ def overlay_captions(video: str, receipt: dict, output: Path) -> str:
         raise RuntimeError('caption_ffmpeg_required')
     if Path(video).resolve()==output.resolve():
         raise ValueError('caption_would_overwrite_video')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    candidate = output.with_name(output.stem+'.rendering-'+uuid4().hex+output.suffix)
     command = [ffmpeg,'-y','-i',video,'-i',receipt['track_path'],'-filter_complex',
                f"[0:v][1:v]overlay=0:H-h-{receipt['bottom_margin']}:eof_action=pass:format=auto[v]",
                '-map','[v]','-map','0:a?','-c:v','libx264','-crf','18','-preset','fast',
-               '-pix_fmt','yuv420p','-c:a','copy','-movflags','+faststart',str(output)]
+               '-pix_fmt','yuv420p','-c:a','copy','-movflags','+faststart',str(candidate)]
     from .execution_control import run_ffmpeg
-    result = run_ffmpeg(command, log_path=output.with_suffix('.log'), task='final.captions',
-                        label='叠加字幕', duration=receipt.get('duration_seconds'))
-    if result.returncode or not output.is_file():
-        raise RuntimeError('caption_overlay_failed:'+str(output))
+    try:
+        result = run_ffmpeg(command, log_path=output.with_suffix('.log'), task='final.captions',
+                            label='叠加字幕', duration=receipt.get('duration_seconds'))
+        if result.returncode or not candidate.is_file() or not candidate.stat().st_size:
+            raise RuntimeError('caption_overlay_failed:'+str(output))
+        decoded = run_ffmpeg([ffmpeg,'-v','error','-xerror','-i',str(candidate),'-f','null','-'],
+            log_path=output.with_suffix('.decode.log'),task='final.captions.decode',
+            label='完整解码合成视频',duration=receipt.get('duration_seconds'))
+        if decoded.returncode:
+            raise RuntimeError('caption_composite_decode_failed:'+str(output))
+        if receipt.get('duration_seconds'):
+            from .post_produce import _probe_video_duration
+            if abs(_probe_video_duration(str(candidate))-receipt['duration_seconds'])>.25:
+                raise RuntimeError('caption_composite_duration_mismatch:'+str(output))
+        candidate.replace(output)
+    finally:
+        candidate.unlink(missing_ok=True)
     return str(output)
 
 
@@ -478,11 +498,12 @@ def caption_timeline(plan, script: dict) -> dict:
         # Formula/markup source length is not caption prose length. A large
         # aligned environment is one typeset atom and must retain one measured
         # interval, even when its TeX source exceeds the prose cut target.
+        # Markdown blank lines/spaces are not visible prose glyphs either.
         hidden = {i for item in formulas for i in range(item['start_char']+1,item['end_char'])}
         hidden.update(i for item in markup for i in range(item['start_char'],item['end_char']))
         visible = [0]
         for i in range(len(raw)):
-            visible.append(visible[-1]+(i not in hidden))
+            visible.append(visible[-1]+(i not in hidden and not raw[i].isspace()))
         anchors = {0:(selected[0]['start_sample'], selected[0]['start_sample']),
                    len(raw):(selected[-1]['end_sample'], selected[-1]['end_sample'])}
         for pos, normalized in positions.items():
