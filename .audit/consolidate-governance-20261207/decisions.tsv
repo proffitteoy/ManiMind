@@ -1,0 +1,14 @@
+ts	phase	decision	why	evidence	result
+2026-12-07T10:48:57.019123+00:00	frame	固定五个 PR 并隔离整合	本地主工作区存在未提交制作修改	PLAN.md; origin/main; PR #71–#75	已建立独立工作树
+2026-12-07T11:10:43.461589+00:00	integrate	按依赖摄取五个固定head且不关闭源PR	保留来源历史并避免重复父提交	sources.json	五个祖先检查通过
+2026-12-07T11:10:43.461589+00:00	baseline	保留首轮23个失败并定位环境与夹具冲突	不能把未运行的正确环境当通过	REPORT.md; integration-baseline.log	23 failed;269 passed;4 skipped
+2026-12-07T11:10:43.461589+00:00	review	分别完成源码图与两个只读审查角色	核对状态归属和正确性及维护性	REPORT.md; PLAN.md	六方面清单形成
+2026-12-07T11:10:43.461589+00:00	reproduce	先执行治理负例再做最小修复	验证问题确实存在	REPORT.md; governance-before.log; recovery-schema-before.log	10 failed和3 failed
+2026-12-07T11:10:43.461589+00:00	recheck	补充跨会话输出与混合合同反例	初次修法需要保留真实兼容义务	REPORT.md; mixed-before.log; ownership-before.log	7个混合反例与输出门禁失败被捕获
+2026-12-07T11:10:43.461589+00:00	verification	相关Graph队列合同缓存通过	进入全量前确认核心修复	governance-after-2.log	316 passed;4 skipped
+2026-12-07T11:16:44.069719+00:00	final-focused	最后复查补丁通过101项定向回归	覆盖单镜冻结合同与输出归属门禁	runtime/cache/consolidate-governance-20261207/final-focused.log	101 passed
+2026-12-07T11:16:44.069719+00:00	source-freeze	按四个逻辑提交冻结源码后启动全量	避免测试中修改被测实现	eb905bdc3769e397cd18625a459738ca7ea60706	full suite running
+2026-12-07T11:16:44.069719+00:00	tooling	实际运行布局诊断启动器语法及CLI示例	核对用户使用入口与媒体工具	runtime/cache/consolidate-governance-20261207/layout-final.log; runtime/cache/consolidate-governance-20261207/work-plan.log	passed
+2026-12-07T11:16:44.069719+00:00	correction	更正前六行中日志证据短名的解析位置	日志保存在忽略目录而非audit目录	runtime/cache/consolidate-governance-20261207/	原短名均相对此目录；REPORT.md仍相对audit目录
+2026-12-07T11:16:44.069719+00:00	capability	MCP保留完整会话及跨厂商审计缺项	不能把两个同模型角色称为跨厂商认证	.audit/consolidate-governance-20261207/mcp-receipt.json	capability_required
+2026-12-07T11:27:08.740809+00:00	full-regression	保留完整回归的测试竞态失败并只修同步	文件存在不能证明schema就绪	runtime/cache/consolidate-governance-20261207/full-offline.log; runtime/cache/consolidate-governance-20261207/admission-after.log	1887 passed/14 skipped/1 failed；同步修正后85 passed；业务源码不变
