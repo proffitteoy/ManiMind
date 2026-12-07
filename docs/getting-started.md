@@ -205,7 +205,10 @@ The launcher reads `.env`, which overrides matching exported values; keep any
 values in that file consistent. `-CheckOnly` checks local files and dependencies
 without inference or model API calls. After it passes, run the same command
 without `-CheckOnly` to open production. The launcher selects VibeVoice and
-configures an independent Whisper ASR command. Narration supports Chinese,
+configures an independent Whisper ASR command. Opening the console skips the
+speech dependency imports and model-weight scan; speech preparation runs that
+preflight before spoken-reading requests and synthesis. Use `-RefreshPerformance` to explicitly
+recalibrate local CPU allocation. Narration supports Chinese,
 English and mixed text: ordinary prose and English names are preserved, while
 mathematical notation follows the project's `speech_policy.math_language`
 (`zh-CN` in the example, `en-US` for historical manifests without the field) and
