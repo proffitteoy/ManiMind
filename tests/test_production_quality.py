@@ -11,6 +11,89 @@ from manimind.production_quality import (fingerprint, validate_script, require_s
 from production_fixtures import coordinator_reply,audit_reply,write_voice
 
 
+def test_layout_gate_rejects_persistent_collision_even_when_other_warnings_change():
+    from manimind.visual_quality import require_layout_quality
+    from production_fixtures import layout_report
+    report=layout_report(1)
+    collision={'a_selector':'#a','b_selector':'#b','overlap_fraction':.8,'a':'one','b':'two'}
+    report['layout_samples']=[{'time_seconds':i/30,'end_seconds':i/30,'frames_scanned':1,
+        'text_overlap_warnings':[collision,{'a_selector':'#changing','b_selector':str(i),'overlap_fraction':.4}],
+        'text_visibility_warnings':[]} for i in range(30)]
+    with pytest.raises(ValueError,match='layout_geometry_blocked') as caught:
+        require_layout_quality(report)
+    assert caught.value.quality_diagnostic['issues'][0]['end_seconds']==pytest.approx(1)
+
+
+def test_layout_gate_keeps_brief_transition_and_minor_intersection_as_diagnostics():
+    from manimind.visual_quality import require_layout_quality
+    from production_fixtures import layout_report
+    report=layout_report(1)
+    clean=report['layout_samples'][0]
+    report['layout_samples']=[{**clean,'end_seconds':4/30,'frames_scanned':5,
+        'text_overlap_warnings':[{'a_selector':'#a','b_selector':'#b','overlap_fraction':.8}]},
+        {**clean,'time_seconds':5/30,'frames_scanned':25,
+         'text_overlap_warnings':[{'a_selector':'#a','b_selector':'#b','overlap_fraction':.2}]}]
+    require_layout_quality(report)
+
+
+@pytest.mark.parametrize('mutation,error',[
+    (lambda r:r.pop('layout_scope'),'layout_evidence_incomplete'),
+    (lambda r:r['layout_scope'].update(frames_scanned=29),'layout_frame_coverage_incomplete'),
+    (lambda r:r['layout_samples'][0].update(scan_truncated=True),'layout_evidence_incomplete'),
+    (lambda r:r.update(fps=float('nan')),'layout_evidence_incomplete'),
+    (lambda r:r['layout_scope'].pop('instrumentation_sha256'),'layout_instrumentation_changed'),
+    (lambda r:r['layout_scope'].update(instrumentation_sha256='old exporter'),'layout_instrumentation_changed'),
+])
+def test_layout_gate_cannot_accept_missing_or_partial_evidence(mutation,error):
+    from manimind.visual_quality import require_layout_quality
+    from production_fixtures import layout_report
+    report=layout_report(1);mutation(report)
+    with pytest.raises(ValueError,match=error):require_layout_quality(report)
+
+
+@pytest.mark.parametrize('kind,script',[('html_svg','html_to_video.js'),('manim_ce','manim_layout.py')])
+def test_layout_gate_rejects_receipts_after_instrumentation_changes(monkeypatch,kind,script):
+    import hashlib
+    from manimind.visual_quality import require_layout_quality
+    from production_fixtures import layout_report
+    path=Path(__file__).resolve().parents[1]/'scripts'/script
+    report=layout_report()
+    report['layout_scope'].update(instrumentation_kind=kind,
+        instrumentation_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    require_layout_quality(report)
+    read=Path.read_bytes
+    monkeypatch.setattr(Path,'read_bytes',lambda p:read(p)+(b' changed instrumentation' if p==path else b''))
+    with pytest.raises(ValueError,match='layout_instrumentation_changed'):
+        require_layout_quality(report)
+
+
+def test_media_commit_rechecks_bound_layout_report(tmp_path):
+    import hashlib
+    from manimind.production_quality import require_media_quality
+    from production_fixtures import layout_report
+    video=tmp_path/'scene.mp4';video.write_bytes(b'video')
+    frame=tmp_path/'frame.png';frame.write_bytes(b'frame')
+    report=tmp_path/'layout.json';report.write_text(json.dumps(layout_report()),encoding='utf-8')
+    sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+    quality={'samples':[{'path':str(frame),'frame_sha256':sha(frame)}],'video_sha256':sha(video),
+        'technical_status':'pass','layout_gate_version':1,'layout_report_path':str(report),'layout_report_sha256':sha(report)}
+    entry={'segment_id':'s1','worker_role':'manim_worker','artifact_files':[str(video)],'metadata':{'visual_quality':quality}}
+    require_media_quality([entry])
+    quality.pop('layout_gate_version')
+    with pytest.raises(ValueError,match='layout_revalidation_required'):require_media_quality([entry])
+    quality['layout_gate_version']=1
+    report.write_text('{}',encoding='utf-8')
+    with pytest.raises(ValueError,match='layout_report_changed'):require_media_quality([entry])
+    quality['layout_report_sha256']=sha(report)
+    with pytest.raises(ValueError,match='layout_evidence_incomplete'):require_media_quality([entry])
+
+
+def test_media_commit_cannot_skip_aggregate_layout_evidence_when_role_is_omitted():
+    from manimind.production_quality import require_media_quality
+    with pytest.raises(ValueError,match='card_wall_style_receipt_required'):
+        require_media_quality([{'metadata':{'swiss_production':{'version':1}}}])
+
+
 def test_harness_evaluation_requires_human_evidence_and_complete_criteria(tmp_path):
     import hashlib
     import runpy

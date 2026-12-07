@@ -309,11 +309,23 @@ def require_swiss_evidence(entry: dict) -> None:
             marker = 'const exportProfile='+json.dumps(
                 {key:style[key] for key in ('colors','sizes_px')}, ensure_ascii=False)+';'
             legacy = expected.replace(marker, 'const exportProfile='+style_text+';', 1)
-            if marker not in expected or actual != legacy:
+            # This exact earlier bridge layout is part of existing version-1
+            # receipts. Keep all other HTML bytes, bindings and QA checks exact.
+            layouts = [expected, legacy] if marker in expected else [expected]
+            caption_metadata = ("// This template has a 1920 x 1080 stage; independent captions use 192 px\n"
+                "// and a 48 px bottom margin. Worker narration must stay above that band.\n"
+                "document.querySelector('#shot-content').dataset.manimindCaptionTop = '840';\n")
+            layouts += [page.replace(caption_metadata, '', 1) for page in layouts]
+            layouts += [page.replace(':where(#shot-content #chart){position:absolute;inset:0}',
+                '#shot-content #chart{position:absolute;left:64px;top:166px;width:1792px;height:660px}', 1)
+                for page in layouts]
+            if actual not in layouts:
                 raise ValueError('swiss_template_bypassed')
         browser = json.loads(Path(record['browser_report']).read_text(encoding='utf-8'))
         if browser.get('errors') != [] or browser.get('source_sha256') != sha(Path(record['html_path'])):
             raise ValueError('swiss_browser_qa_failed')
+        from .visual_quality import require_layout_quality
+        require_layout_quality(browser)
         report = json.loads(Path(record['visual_report']).read_text(encoding='utf-8'))
         if (report.get('technical_status') not in (None, 'pass')
                 or report.get('video_sha256') != sha(Path(record['video_path']))):
@@ -322,7 +334,11 @@ def require_swiss_evidence(entry: dict) -> None:
         duration = shot['end_seconds']-shot['start_seconds']
         tolerance=max(.08,1/report.get('fps',30)+.001)
         if len(set(times)) < 4 or any(not any(abs(t-duration*f) <= tolerance for t in times) for f in KEY_FRACTIONS):
-            raise ValueError('swiss_four_key_frames_required')
+            error=ValueError('swiss_four_key_frames_required')
+            error.quality_diagnostic={'stage':'qa_sampling','shot_id':shot['shot_id'],
+                'expected_frame_times':[duration*f for f in KEY_FRACTIONS],
+                'actual_frame_times':times,'tolerance_seconds':tolerance}
+            raise error
 
 
 def require_swiss_review(checks: list[dict], evidence: list[dict]) -> None:
