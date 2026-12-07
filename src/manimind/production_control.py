@@ -203,6 +203,7 @@ def _work_bindings(plan,action: str) -> dict:
         paths += [root/'src/manimind/stages/dispatch.py',root/'src/manimind/artifact_store.py',
                   root/'src/manimind/task_board.py']
         paths.append(root/'pyproject.toml')
+        paths.append(root/'scripts/manim_layout.py')
     if action=='final':
         paths += [root/'src/manimind/stages/review.py',root/'src/manimind/review_evidence.py']
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.review.evidence'))

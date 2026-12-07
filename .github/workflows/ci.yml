@@ -110,6 +110,12 @@ jobs:
       - name: Install test dependencies
         if: env.RUN_CHECKS == 'true'
         run: python -m pip install -e ".[dev,api,console,pdf,quality]"
+      - name: Install real geometry test renderer
+        if: env.RUN_CHECKS == 'true' && matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libcairo2-dev libpango1.0-dev pkg-config
+          python -m pip install "manim==0.20.1"
       - name: Run offline tests
         if: env.RUN_CHECKS == 'true' && (github.event_name != 'pull_request' || matrix.os != 'windows-latest')
         run: python -m pytest -q -ra --durations=15

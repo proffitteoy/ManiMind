@@ -12,6 +12,7 @@ import re
 import os
 from pathlib import Path
 import subprocess
+from uuid import uuid4
 
 from .execution_control import digest, run_logged_process
 from .runtime_store import _write_json
@@ -200,7 +201,11 @@ class NarrationCaptions(Scene):
             self.play(LaggedStart(*[FadeIn(glyph) for glyph in glyphs], lag_ratio=.12), run_time=duration)
             if end>self.time:
                 self.wait(end-self.time, frozen_frame=True)
-            self.remove(glyphs, *glyphs)
+            # LaggedStart also adds its own Group to the scene. Removing only
+            # the token VGroups leaves that wrapper (and its glyph copies)
+            # behind, so subsequent sentences accumulate on the same baseline.
+            # This scene owns only the independent caption layer.
+            self.clear()
         if DATA['duration_seconds']>self.time:
             self.wait(DATA['duration_seconds']-self.time, frozen_frame=True)
 '''
@@ -345,15 +350,30 @@ def overlay_captions(video: str, receipt: dict, output: Path) -> str:
         raise RuntimeError('caption_ffmpeg_required')
     if Path(video).resolve()==output.resolve():
         raise ValueError('caption_would_overwrite_video')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    candidate = output.with_name(output.stem+'.rendering-'+uuid4().hex+output.suffix)
     command = [ffmpeg,'-y','-i',video,'-i',receipt['track_path'],'-filter_complex',
                f"[0:v][1:v]overlay=0:H-h-{receipt['bottom_margin']}:eof_action=pass:format=auto[v]",
                '-map','[v]','-map','0:a?','-c:v','libx264','-crf','18','-preset','fast',
-               '-pix_fmt','yuv420p','-c:a','copy','-movflags','+faststart',str(output)]
+               '-pix_fmt','yuv420p','-c:a','copy','-movflags','+faststart',str(candidate)]
     from .execution_control import run_ffmpeg
-    result = run_ffmpeg(command, log_path=output.with_suffix('.log'), task='final.captions',
-                        label='叠加字幕', duration=receipt.get('duration_seconds'))
-    if result.returncode or not output.is_file():
-        raise RuntimeError('caption_overlay_failed:'+str(output))
+    try:
+        result = run_ffmpeg(command, log_path=output.with_suffix('.log'), task='final.captions',
+                            label='叠加字幕', duration=receipt.get('duration_seconds'))
+        if result.returncode or not candidate.is_file() or not candidate.stat().st_size:
+            raise RuntimeError('caption_overlay_failed:'+str(output))
+        decoded = run_ffmpeg([ffmpeg,'-v','error','-xerror','-i',str(candidate),'-f','null','-'],
+            log_path=output.with_suffix('.decode.log'),task='final.captions.decode',
+            label='完整解码合成视频',duration=receipt.get('duration_seconds'))
+        if decoded.returncode:
+            raise RuntimeError('caption_composite_decode_failed:'+str(output))
+        if receipt.get('duration_seconds'):
+            from .post_produce import _probe_video_duration
+            if abs(_probe_video_duration(str(candidate))-receipt['duration_seconds'])>.25:
+                raise RuntimeError('caption_composite_duration_mismatch:'+str(output))
+        candidate.replace(output)
+    finally:
+        candidate.unlink(missing_ok=True)
     return str(output)
 
 

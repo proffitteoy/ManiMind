@@ -37,7 +37,24 @@ from .visual_quality import inspect_video
 
 
 def _quality_files(quality: dict[str, Any]) -> list[str]:
-    return [quality["report_path"]] + [sample["path"] for sample in quality["samples"]]
+    return [quality["report_path"]] + [sample["path"] for sample in quality["samples"]] + (
+        [quality['layout_report_path']] if quality.get('layout_report_path') else [])
+
+
+def _bind_layout_quality(quality: dict, layout_path: Path, output_dir: Path) -> dict:
+    """Keep the base OCR receipt immutable when attaching layout evidence."""
+    from .visual_quality import require_layout_quality
+    from .runtime_store import _write_json
+    layout=json.loads(layout_path.read_text(encoding='utf-8'))
+    require_layout_quality(layout)
+    sha=hashlib.sha256(layout_path.read_bytes()).hexdigest()
+    result={**quality,'layout_report_path':str(layout_path.resolve()),'layout_gate_version':1,
+        'layout_report_sha256':sha,'layout_diagnostics':layout['layout_samples'],
+        'evidence_bindings':{**quality.get('evidence_bindings',{}),str(layout_path.resolve()):sha}}
+    target=output_dir/'layout-quality'/(digest(result)+'.json')
+    result['report_path']=str(target.resolve())
+    _write_json(target,result)
+    return result
 
 
 def _safe_id(value: str) -> str:
@@ -90,7 +107,8 @@ def _render_environment_key(backend, *, quality=None, executable=None, details=F
             files += [root/'configs/visual-style.json',skill/'references/components.css',
                       Path(__file__).with_name('swiss_production.py')]
     else:
-        files += [Path(os.environ.get('MANIMIND_MANIMGL_CONFIG', str(root/'manimgl.yml'))), root/'manim.cfg']
+        files += [Path(os.environ.get('MANIMIND_MANIMGL_CONFIG', str(root/'manimgl.yml'))), root/'manim.cfg',
+                  root/'scripts/manim_layout.py',root/'src/manimind/visual_quality.py']
         if executable:
             prefix = Path(executable).resolve().parent.parent
             sites = [prefix/'Lib/site-packages', *prefix.glob('lib/python*/site-packages'),
@@ -279,6 +297,22 @@ def _render_scene(
     backend: str = "manimce",
     scheduler=None, task_id=None, priority=0,
 ) -> tuple[bool, str]:
+    profile = json.loads((Path(__file__).resolve().parents[2]/'configs/visual-style.json').read_text(encoding='utf-8'))
+    width, height = profile['canvas']['width'], profile['canvas']['height']
+    original_scene = scene_file
+    layout_path = media_dir/'layout.json'
+    if backend != 'manimgl':
+        media_dir.mkdir(parents=True,exist_ok=True)
+        layout_path.unlink(missing_ok=True)
+        helper = Path(__file__).resolve().parents[2]/'scripts/manim_layout.py'
+        source_sha = hashlib.sha256(original_scene.read_bytes()).hexdigest()
+        scene_file = media_dir/'layout-scene.py'
+        scene_file.write_text('from pathlib import Path\nfrom runpy import run_path\n'
+            f'__file__ = {str(original_scene.resolve())!r}\n'
+            'import sys\nsys.path.insert(0, str(Path(__file__).parent))\n'
+            'exec(compile(Path(__file__).read_text(encoding="utf-8-sig"), __file__, "exec"), globals())\n'
+            f'run_path({str(helper)!r})["instrument"](globals()[{scene_class!r}], {str(layout_path.resolve())!r}, '
+            f'{source_sha!r}, ({width},{height}))\n',encoding='utf-8')
     cmd = [
         manim_bin,
         f"-{quality}",
@@ -287,9 +321,9 @@ def _render_scene(
         "--media_dir",
         str(media_dir),
     ]
-    profile = json.loads((Path(__file__).resolve().parents[2]/'configs/visual-style.json').read_text(encoding='utf-8'))
-    width, height = profile['canvas']['width'], profile['canvas']['height']
     cmd.extend(['-r', f'{width},{height}'])
+    if backend != 'manimgl':
+        cmd.append('--disable_caching')  # whole-render reuse remains; every new rendered frame is inspected
     environment = os.environ.copy()
     if backend == "manimgl":
         flags = {"ql": "-l", "qm": "-m", "qh": "--hd", "qk": "--uhd",
@@ -317,6 +351,14 @@ def _render_scene(
             log_path=scene_file.with_suffix('.process.log'),progress_label='Manim 渲染',progress_task=task_id)
         if scheduler:scheduler.observe(proc,kind='manim')
     combined_log = f"{proc.stdout}\n{proc.stderr}"
+    if proc.returncode == 0 and backend != 'manimgl':
+        from .visual_quality import require_layout_quality
+        if not layout_path.is_file():
+            raise ValueError('layout_evidence_incomplete')
+        layout = json.loads(layout_path.read_text(encoding='utf-8'))
+        if layout.get('source_sha256') != source_sha:
+            raise ValueError('layout_source_changed')
+        require_layout_quality(layout)
     return proc.returncode == 0, combined_log
 
 
@@ -384,6 +426,9 @@ def _controlled_worker(function):
                     for p,value in record['bindings'].items()):
                 raise RequestBlocked('unrelated_shot_changed_or_cache_missing:'+target)
             quality=json.loads(Path(record['visual_report']).read_text(encoding='utf-8'))
+            from .production_quality import require_media_quality
+            require_media_quality([{'segment_id':segment.id,'artifact_files':list(record['bindings']),
+                                    'metadata':{'worker':'html','visual_quality':quality}}])
             return WorkerRunResult(task.owner_role,segment.id,'Reused unchanged physical shot',list(record['bindings']),
                 {'attempts':0,'visual_quality':quality,'shot_record':record,'cache_hit':True})
         root = Path(plan.runtime_layout.project_context_dir)
@@ -681,6 +726,8 @@ class HtmlWorkerAdapter:
                 browser = json.loads(browser_report.read_text(encoding='utf-8'))
                 if browser.get('errors') != []:
                     raise WorkerExecutionError('swiss_browser_execution_failed')
+                from .visual_quality import require_layout_quality
+                require_layout_quality(browser)
                 if not reused:
                     from .runtime_store import _write_json
                     render_cache.mkdir(parents=True,exist_ok=True)
@@ -693,12 +740,15 @@ class HtmlWorkerAdapter:
                 quality = _inspect_video(frozen_video,shared_context,key_times=[
                     *[(shot['end_seconds']-shot['start_seconds'])*f for f in KEY_FRACTIONS], *problem_times])
                 quality['layout_diagnostics'] = browser.get('layout_samples', [])
-                quality['layout_report_path'] = str(browser_report)
+                quality = _bind_layout_quality(quality,frozen_browser,out_dir)
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
                 from .failure import failure_feedback
                 feedback = failure_feedback(exc)
                 (out_dir/f'attempt-{attempt}.failure.json').write_text(json.dumps(feedback,ensure_ascii=False),encoding='utf-8')
-                raise WorkerExecutionError('html_render_or_visual_quality_failed:'+str(exc)) from exc
+                error = WorkerExecutionError('html_render_or_visual_quality_failed:'+str(exc))
+                if getattr(exc,'quality_diagnostic',None):
+                    error.quality_diagnostic = {**exc.quality_diagnostic,'report_path':str(browser_report)}
+                raise error from exc
             checked['quality'] = quality
             return html_text
         try:
@@ -862,16 +912,25 @@ class SvgWorkerAdapter:
                 wrapper = ("<!doctype html><html><head><meta charset='utf-8'><link rel='stylesheet' href='fonts/fonts.css'><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:"
                     +profile['colors']['paper']+";color:"+profile['colors']['ink']
                     +";font-family:'Microsoft YaHei',sans-serif}svg{width:100%;height:100%}</style></head><body>"
-                    +svg_path.read_text(encoding='utf-8')
+                    +svg_path.read_text(encoding='utf-8').replace('<svg',
+                        f'<svg data-manimind-layout="svg" data-manimind-caption-top="{profile["canvas"]["height"]-240}"',1)
                     +"<script>const s=document.querySelector('svg');s.pauseAnimations();window.__timelines={svg:{duration:()=>"
                     +str(float(duration))+",seek:t=>{s.setCurrentTime(t);document.getAnimations().forEach(a=>{a.pause();a.currentTime=t*1000})}}};</script></body></html>")
                 html_path.write_text(wrapper,encoding='utf-8')
                 scheduling = ({'scheduler':shared_context['render_scheduler'],'task_id':task.id,
                                'priority':segment.estimated_seconds} if shared_context.get('render_scheduler') else {})
                 render_html_to_video(out_dir,video_path,**scheduling)
+                browser_path=video_path.with_suffix('.render.json')
+                browser=json.loads(browser_path.read_text(encoding='utf-8'))
+                from .visual_quality import require_layout_quality
+                require_layout_quality(browser)
                 checked['quality'] = _inspect_video(video_path,shared_context)
+                checked['quality']=_bind_layout_quality(checked['quality'],browser_path,out_dir)
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
-                raise WorkerExecutionError('svg_render_or_visual_quality_failed:'+str(exc)) from exc
+                error=WorkerExecutionError('svg_render_or_visual_quality_failed:'+str(exc))
+                if getattr(exc,'quality_diagnostic',None):
+                    error.quality_diagnostic=exc.quality_diagnostic
+                raise error from exc
             return svg_text
         try:
             svg_text, meta = _generate_worker_candidate(
@@ -1089,6 +1148,9 @@ class ManimWorkerAdapter:
                     if reused:
                         source_mp4 = Path(saved['video_path'])
                         render_log = Path(saved['log_path']).read_text(encoding='utf-8')
+                        if saved.get('layout_report_path'):
+                            from .visual_quality import require_layout_quality
+                            require_layout_quality(json.loads(Path(saved['layout_report_path']).read_text(encoding='utf-8')))
                     else:
                         stable_scene = out_dir/'scene.py'
                         stable_scene.write_text(current_code,encoding='utf-8')
@@ -1109,11 +1171,20 @@ class ManimWorkerAdapter:
                     frozen_video = attempt_dir/'scene.mp4'
                     shutil.copyfile(source_mp4,frozen_video)
                     attempt_log.write_text(render_log,encoding='utf-8')
+                    layout_path = (Path(saved['layout_report_path']) if reused and saved.get('layout_report_path')
+                                   else media_dir/'layout.json')
+                    if layout_path.is_file():
+                        frozen_layout = attempt_dir/'layout.json'
+                        shutil.copyfile(layout_path,frozen_layout)
+                        checked['layout_report_path'] = str(frozen_layout.resolve())
                     if not reused:
                         _write_json(cached, {'render_key':render_key,'video_path':str(frozen_video.resolve()),
                             'video_sha256':hashlib.sha256(frozen_video.read_bytes()).hexdigest(),
-                            'log_path':str(attempt_log.resolve()), 'bindings':{str(p.resolve()):hashlib.sha256(p.read_bytes()).hexdigest()
-                                for p in (frozen_video,attempt_scene,attempt_log)}})
+                            'log_path':str(attempt_log.resolve()),
+                            **({'layout_report_path':checked['layout_report_path']} if checked.get('layout_report_path') else {}),
+                            'bindings':{str(p.resolve()):hashlib.sha256(p.read_bytes()).hexdigest()
+                                for p in [frozen_video,attempt_scene,attempt_log,
+                                          *([Path(checked['layout_report_path'])] if checked.get('layout_report_path') else [])]}})
                     shutil.copyfile(frozen_video,output_mp4)
                 checked.update(render_key=render_key, render_reused=reused)
                 checked['quality'] = _inspect_video(frozen_video,shared_context)
@@ -1128,13 +1199,17 @@ class ManimWorkerAdapter:
                             'next_step':'仅修正当前场景的播放和等待安排，使总时长匹配锁定音轨区间；'
                                         '保留图形、文字与实测cue时间，不修改录音或用后期变速跳过校验。'}
                         raise error
+                if checked.get('layout_report_path'):
+                    layout_path = Path(checked['layout_report_path'])
+                    checked['quality']=_bind_layout_quality(checked['quality'],layout_path,attempt_dir)
             except (RuntimeError,subprocess.SubprocessError,ValueError,OSError) as exc:
                 from .failure import failure_feedback
                 feedback = failure_feedback(exc)
                 (attempt_dir/'failure.json').write_text(json.dumps(feedback,ensure_ascii=False),encoding='utf-8')
                 attempt_log.write_text(render_log,encoding='utf-8')
                 error = WorkerExecutionError('manim_render_failed:'+str(attempt_log)+':'+str(exc))
-                error.quality_diagnostic = {'stage':'manim_render','report_path':str(attempt_dir/'failure.json'),
+                error.quality_diagnostic = {**getattr(exc,'quality_diagnostic',{'stage':'manim_render'}),
+                    'report_path':str(attempt_dir/'failure.json'),
                     'log_path':str(attempt_log),'stderr_tail':render_log[-2000:]}
                 raise error from exc
             attempt_log.write_text(render_log,encoding='utf-8')

@@ -360,8 +360,20 @@ def require_media_quality(evidence: list[dict]) -> None:
         meta = entry.get("metadata", {})
         if meta.get("dispatch_decision") == "skipped_by_plan":
             continue
-        require_swiss_evidence(entry)
+        require_swiss_evidence({**entry,'worker_role':'html_worker'} if meta.get('swiss_production') else entry)
         visual = meta.get("visual_quality", {})
+        supported=(entry.get('worker_role') in {'html_worker','svg_worker','manim_worker'}
+                   or meta.get('worker') in {'html','svg','manim'})
+        if (supported and meta.get('backend')!='manimgl' and not meta.get('swiss_production')
+                and visual.get('layout_gate_version')!=1):
+            raise ValueError('layout_revalidation_required:'+str(entry.get('segment_id')))
+        if visual.get('layout_gate_version'):
+            from .visual_quality import require_layout_quality
+            path = Path(visual.get('layout_report_path',''))
+            if (not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()
+                    != visual.get('layout_report_sha256')):
+                raise ValueError('layout_report_changed')
+            require_layout_quality(json.loads(path.read_text(encoding='utf-8')))
         if (not visual.get('samples')
                 or visual.get('technical_status') not in (None, 'pass')):
             raise ValueError(f"visual_quality_required:{entry.get('segment_id')}")

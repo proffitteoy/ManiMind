@@ -89,6 +89,44 @@ the Manim track typesets formulas, and SRT keeps a plain TeX representation.
 Chinese formula labels require XeLaTeX, xeCJK and the configured Chinese font.
 Long formulas remain whole; review their final size in the video.
 
+Narration captions belong to the independent caption track. Shot code must not
+draw a second narration subtitle layer. The caption scene clears its entire
+layer between sentences, including animation wrapper groups. Caption composition
+writes a temporary MP4 and replaces the visible output only after encoding
+succeeds, so an interrupted render preserves the preceding video.
+
+HTML charts use full-canvas coordinates by default. Explicit worker `#chart`
+geometry takes precedence over export defaults; the exporter must not add a
+second offset or clipping box.
+
+Production HTML, SVG and Manim CE workers now apply a technical layout gate
+before a candidate can pass inspection or submission. The host measures text
+boxes on every exported frame, including frozen holds. Fully covered text under
+separate opaque DOM panels or Manim rectangles is also checked. Text collisions covering
+more than 25% of the smaller box, clipping below 98% visibility, and text in the
+reserved caption band block when sustained for 0.3 seconds (half the duration
+for shorter shots). Smaller intersections and brief transitions remain recorded
+diagnostics. Missing, truncated or partial coverage cannot count as a pass.
+
+Use one `MathTex` for a formula and its subscripts. For deliberately layered
+typography, a small semantic group can declare `layout_overlap_group` in Manim
+or `data-manimind-overlap-group` in HTML/SVG; the report retains that declaration.
+Do not exempt the whole picture. The 1080-pixel stage reserves its bottom 240
+pixels for the independent 192-pixel caption layer and 48-pixel bottom margin.
+
+Layout reports bind the current source, media receipts and the instrumentation
+source hash. Commit and reuse paths reject evidence from a changed detector,
+including unchanged shots reused during a targeted repair. Whole-render caching remains enabled;
+new Manim CE renders disable partial-animation caching so frame coverage is
+complete. Final caption composition must pass full FFmpeg decoding and match
+the caption duration within 0.25 seconds before replacing the previous output.
+
+These checks do not certify mathematical meaning, arbitrary shape occlusion,
+contrast, perspective or animation/narration correspondence. ManimGL is not
+instrumented by the CE geometry hook. Historical receipts are not retroactively
+new layout passes. Inspect crowded states, sentence transitions and measured
+action timing in the actual captioned video; visual content remains your decision.
+
 The storyboard formula directory combines research formulas and formulas from
 the approved manuscript, with stable IDs and exact manuscript ranges. This
 derived directory does not rewrite research evidence. Parser, manuscript or

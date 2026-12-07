@@ -90,6 +90,66 @@ def test_generated_scene_keeps_prose_as_data():
     assert json.loads(ast.literal_eval(assignment.value.args[0]))['entries'][0]['text']==text
 
 
+def test_real_manim_sentence_switch_leaves_no_previous_glyphs():
+    manim = pytest.importorskip('manim')
+    data = captions.caption_plan(*inputs())
+    data['entries'] = [
+        {'text': '左边填入两个三角面，洞消失了。', 'start_seconds': 0., 'end_seconds': 1.},
+        {'text': '右边增加一条边，新的环形成了。', 'start_seconds': 1., 'end_seconds': 2.},
+    ]
+    data['duration_seconds'] = 2.
+    with manim.tempconfig({'dry_run': True, 'disable_caching': True,
+                           'frame_rate': 5, 'pixel_width': 640, 'pixel_height': 64,
+                           'verbosity': 'ERROR'}):
+        namespace = {}
+        exec(captions.caption_scene_source(data), namespace)
+        scene = namespace['NarrationCaptions']()
+        scene.render()
+        assert not any(member.has_points() for mob in scene.mobjects for member in mob.get_family())
+
+
+@pytest.mark.parametrize('success', [False, True])
+def test_caption_overlay_publishes_only_completed_output(tmp_path, monkeypatch, success):
+    output = tmp_path/'final.mp4'
+    output.write_bytes(b'previous playable video')
+    monkeypatch.setattr('manimind.post_produce._resolve_ffmpeg_path', lambda: 'ffmpeg')
+    def render(command, **kwargs):
+        if kwargs['task']=='final.captions.decode':
+            return SimpleNamespace(returncode=0)
+        assert Path(command[-1]) != output
+        Path(command[-1]).write_bytes(b'completed' if success else b'partial')
+        assert output.read_bytes() == b'previous playable video'
+        return SimpleNamespace(returncode=0 if success else 1)
+    monkeypatch.setattr('manimind.execution_control.run_ffmpeg', render)
+    receipt = {'track_path': str(tmp_path/'captions.mov'), 'bottom_margin': 48}
+    if success:
+        assert captions.overlay_captions(str(tmp_path/'source.mp4'), receipt, output) == str(output)
+        assert output.read_bytes() == b'completed'
+    else:
+        with pytest.raises(RuntimeError, match='caption_overlay_failed'):
+            captions.overlay_captions(str(tmp_path/'source.mp4'), receipt, output)
+        assert output.read_bytes() == b'previous playable video'
+    assert not list(tmp_path.glob('*.rendering-*'))
+
+
+@pytest.mark.parametrize('decode_ok,actual_duration,error',[
+    (False,1.,'caption_composite_decode_failed'),
+    (True,.2,'caption_composite_duration_mismatch'),
+])
+def test_caption_overlay_rejects_broken_or_short_composite_before_publication(tmp_path,monkeypatch,decode_ok,actual_duration,error):
+    output=tmp_path/'final.mp4';output.write_bytes(b'previous playable version')
+    monkeypatch.setattr('manimind.post_produce._resolve_ffmpeg_path',lambda:'ffmpeg')
+    monkeypatch.setattr('manimind.post_produce._probe_video_duration',lambda p:actual_duration)
+    def ffmpeg(command,**kwargs):
+        if kwargs['task']=='final.captions':Path(command[-1]).write_bytes(b'encoded candidate')
+        return SimpleNamespace(returncode=0 if kwargs['task']=='final.captions' or decode_ok else 1)
+    monkeypatch.setattr('manimind.execution_control.run_ffmpeg',ffmpeg)
+    with pytest.raises(RuntimeError,match=error):
+        captions.overlay_captions('source.mp4',{'track_path':'captions.mov','bottom_margin':48,'duration_seconds':1.},output)
+    assert output.read_bytes()==b'previous playable version'
+    assert not list(tmp_path.glob('*.rendering-*'))
+
+
 @pytest.mark.parametrize('text',['   ','\n\n','\t \n'])
 def test_generated_scene_keeps_whitespace_runs_as_layout_without_shaping_empty_text(text):
     import re

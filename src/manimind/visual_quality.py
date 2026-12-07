@@ -13,6 +13,56 @@ import time
 from .production_quality import MAX_SCREEN_UNITS, PRODUCTION_VERSION, text_units
 
 
+def require_layout_quality(report: dict) -> None:
+    """Reject sustained severe text collisions/clipping, not visual taste.
+
+    Smaller intersections and brief transitions remain visible diagnostics.
+    Intentional shared typography must be grouped explicitly by the renderer.
+    """
+    scope = report.get('layout_scope', {})
+    samples = report.get('layout_samples')
+    if (scope.get('policy_version')!=1 or not isinstance(samples, list) or not samples or scope.get('scope') != 'every_exported_frame'
+            or not scope.get('frames_scanned') or any(r.get('scan_truncated') for r in samples)):
+        raise ValueError('layout_evidence_incomplete')
+    script={'manim_ce':'manim_layout.py','html_svg':'html_to_video.js'}.get(scope.get('instrumentation_kind'))
+    if (not script or scope.get('instrumentation_sha256')!=hashlib.sha256(
+            (Path(__file__).resolve().parents[2]/'scripts'/script).read_bytes()).hexdigest()):
+        raise ValueError('layout_instrumentation_changed:revalidate')
+    duration = report.get('duration_seconds', report.get('source_duration_seconds', 0))
+    fps = report.get('fps', 30)
+    if (type(duration) not in (int,float) or not math.isfinite(duration) or duration<=0
+            or type(fps) not in (int,float) or not math.isfinite(fps) or fps<=0):
+        raise ValueError('layout_evidence_incomplete')
+    frames=scope['frames_scanned']
+    if (type(frames) is not int or abs(frames-duration*fps)>1.01
+            or sum(r.get('frames_scanned',0) for r in samples)!=frames):
+        raise ValueError('layout_frame_coverage_incomplete')
+    issues, intervals = [], {}
+    for row in samples:
+        start, end=row['time_seconds'],row.get('end_seconds',row['time_seconds'])+1/fps
+        if (not all(type(t) in (int,float) and math.isfinite(t) for t in (start,end))
+                or not 0<=start<end<=duration+1/fps+.001):
+            raise ValueError('layout_interval_invalid')
+        severe = [p for p in row.get('text_overlap_warnings', []) if p.get('overlap_fraction', 0) > .25]
+        severe += [p for p in row.get('text_visibility_warnings', []) if p.get('visible_fraction', 1) < .98]
+        for p in severe:
+            key=(p.get('a_selector'),p.get('b_selector'),p.get('selector'),p.get('reason'))
+            prior=intervals.get(key)
+            if prior and start<=prior['end_seconds']+1e-6:
+                prior['end_seconds']=end
+            else:
+                prior={**p,'time_seconds':start,'end_seconds':end}
+                intervals[key]=prior
+                issues.append(prior)
+    issues=[p for p in issues if p['end_seconds']-p['time_seconds']+1e-6>=min(.3,duration*.5)]
+    if issues:
+        error=ValueError('layout_geometry_blocked')
+        error.quality_diagnostic={'stage':'visual_layout','issues':issues[:40],
+            'next_step':'按具体对象、边界和时刻修复持续重叠、裁切或字幕区侵入。公式上下标优先使用同一 MathTex；'
+                        '确属有意叠放的独立文字须在同一明确命名的 overlap group 中，不得隐藏正文来绕过检查。'}
+        raise error
+
+
 def _quality_environment_key() -> str:
     """Bind all QA inputs, including callers which reuse whole worker results."""
     from .execution_control import digest

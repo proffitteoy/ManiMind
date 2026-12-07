@@ -232,13 +232,13 @@ def _install_worker_model(monkeypatch, source=None):
 
 
 def _install_text_stub(monkeypatch: pytest.MonkeyPatch) -> None:
-    from production_fixtures import visual_report
+    from production_fixtures import visual_report, layout_report
     def fake_render(folder,path,**_):
         path.write_bytes(b'external renderer fixture')
         from manimind.swiss_production import sha
         import json
         path.with_suffix('.render.json').write_text(json.dumps({'errors':[], 'source_sha256':sha(folder/'index.html'),
-            'chart_area_fraction':.6}),encoding='utf-8')
+            'chart_area_fraction':.6,**layout_report()}),encoding='utf-8')
         return path
     monkeypatch.setattr('manimind.worker_adapters.render_html_to_video',fake_render)
     monkeypatch.setattr('manimind.worker_adapters.inspect_video',visual_report)
@@ -493,7 +493,11 @@ def test_swiss_layout_problem_times_are_included_in_actual_qa_frames(tmp_path,mo
         original(folder,path,**kwargs)
         report=path.with_suffix('.render.json')
         browser=json.loads(report.read_text(encoding='utf-8'))
-        browser['layout_samples']=[{'time_seconds':.3,'text_overlap_warnings':[{'a_selector':'#a','b_selector':'#b'}]}]
+        clean=browser['layout_samples'][0]
+        browser['layout_samples']=[{**clean,'end_seconds':8/30,'frames_scanned':9},
+            {**clean,'time_seconds':.3,'end_seconds':10/30,'frames_scanned':2,
+             'text_overlap_warnings':[{'a_selector':'#a','b_selector':'#b','overlap_fraction':.2}]},
+            {**clean,'time_seconds':11/30,'frames_scanned':clean['frames_scanned']-11}]
         report.write_text(json.dumps(browser),encoding='utf-8')
     def inspect(path,**kwargs):
         inspected.append((path,kwargs['key_times']))
@@ -530,6 +534,63 @@ def test_swiss_browser_errors_return_to_worker_with_failure_evidence(tmp_path,mo
     assert (attempts[-1].parent/'attempt-1.failure.json').is_file()
 
 
+def test_swiss_severe_overlap_returns_to_worker_before_candidate_submission(tmp_path,monkeypatch):
+    _install_text_stub(monkeypatch)
+    from manimind import worker_adapters
+    original=worker_adapters.render_html_to_video
+    attempts=[]
+    def render(folder,path,**kwargs):
+        original(folder,path,**kwargs)
+        if 'preflight' in path.parts:return
+        attempts.append(path)
+        if len(attempts)==1:
+            report=path.with_suffix('.render.json')
+            data=json.loads(report.read_text(encoding='utf-8'))
+            data['layout_samples'][0]['text_overlap_warnings']=[
+                {'a_selector':'#title','b_selector':'#formula','overlap_fraction':1.0}]
+            report.write_text(json.dumps(data),encoding='utf-8')
+    monkeypatch.setattr(worker_adapters,'render_html_to_video',render)
+    plan=_plan(tmp_path)
+    result=HtmlWorkerAdapter().render(plan=plan,segment=plan.segments[0],task=_task('render.seg-1.html','html_worker'),
+        session_id='session-1',shared_context=_shared_context())
+    assert len(attempts)==2 and result.metadata['attempts']==2
+    failure=attempts[0].parent/'attempt-1.failure.json'
+    assert 'layout_geometry_blocked' in failure.read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize('body,blocked',[
+    ("from local_labels import LABEL;self.add(Text(LABEL));self.wait(.6)",False),
+    ("self.add(Text('first'),Text('second'));self.wait(.6)",True),
+    ("self.add(MarkupText('<b>first</b>'),MarkupText('<i>second</i>'));self.wait(.6)",True),
+    ("self.add(Text('worker subtitle').shift(DOWN*3));self.wait(.6)",True),
+    ("a=Text('first').shift(LEFT*3);b=Text('second').shift(RIGHT*3);self.add(a,b);self.play(a.animate.move_to(ORIGIN),b.animate.move_to(ORIGIN),run_time=.4);self.wait(.6)",True),
+    ("a=Text('label');b=Text('label').shift(RIGHT*a.width*.82);self.add(a,b);self.wait(.2);self.play(b.animate.move_to(a),run_time=.4);self.wait(.6)",True),
+    ("self.add(Text('first').shift(UP),Text('second').shift(DOWN));self.wait(.6)",False),
+    ("a=Text('A').shift(LEFT*2);b=Text('B').shift(RIGHT*2);self.add(a,b);self.play(a.animate.shift(RIGHT*4),b.animate.shift(LEFT*4),run_time=.4);self.wait(.3)",False),
+    ("g=VGroup(Text('x'),Text('y'));g.layout_overlap_group='layered typography';self.add(g);self.wait(.6)",False),
+    ("self.add(Text('hidden'),Rectangle(width=5,height=2,fill_opacity=1));self.wait(.6)",True),
+    ("self.add(VGroup(Rectangle(width=5,height=2,fill_opacity=1),Text('visible')));self.wait(.6)",False),
+])
+def test_real_manim_layout_gate(tmp_path,monkeypatch,body,blocked):
+    if 'local_labels' in body:
+        (tmp_path/'local_labels.py').write_text("LABEL='local'",encoding='utf-8')
+    pytest.importorskip('manim')
+    from manimind.worker_adapters import _render_scene, _manim_executable
+    executable=_manim_executable('manimce')
+    if not executable:pytest.skip('Manim CE executable unavailable')
+    source=tmp_path/'scene.py'
+    source.write_text('from manim import *\nclass LayoutScene(Scene):\n    def construct(self):\n        '+body+'\n',encoding='utf-8')
+    def render():return _render_scene(manim_bin=executable,scene_file=source,scene_class='LayoutScene',
+                                    quality='ql',timeout=90,media_dir=tmp_path/'media')
+    if blocked:
+        with pytest.raises(ValueError,match='layout_geometry_blocked'):render()
+    else:
+        success,log=render();assert success,log
+    report=json.loads((tmp_path/'media/layout.json').read_text(encoding='utf-8'))
+    assert report['source_sha256']==hashlib.sha256(source.read_bytes()).hexdigest()
+    assert report['layout_scope']['frames_scanned']>0
+
+
 @pytest.mark.parametrize('kind',['html','svg','manim'])
 def test_real_worker_harness_sends_each_tool_error_back_to_the_worker_model(tmp_path,monkeypatch,kind):
     import json
@@ -554,8 +615,9 @@ def test_real_worker_harness_sends_each_tool_error_back_to_the_worker_model(tmp_
         renders.append(path)
         if len(renders)<3:raise WorkerExecutionError('browser failure '+str(len(renders)))
         path.write_bytes(b'fixture video')
+        from production_fixtures import layout_report
         path.with_suffix('.render.json').write_text(json.dumps({'errors':[],
-            'source_sha256':sha(folder/'index.html'),'chart_area_fraction':.6}),encoding='utf-8')
+            'source_sha256':sha(folder/'index.html'),'chart_area_fraction':.6,**layout_report()}),encoding='utf-8')
         return path
     def render_manim(**kwargs):
         renders.append(kwargs['scene_file'])
@@ -661,6 +723,27 @@ def test_render_environment_tracks_renderer_package_versions(tmp_path, site_path
     assert _render_environment_key('manimce',executable=str(executable))==original
     metadata.write_text(f'Name: {package}\nVersion: 0.20.0\n',encoding='utf-8')
     assert _render_environment_key('manimce',executable=str(executable))!=original
+
+
+def test_manim_cache_changes_when_geometry_instrumentation_changes(monkeypatch):
+    from manimind.worker_adapters import _render_environment_key
+    helper=Path(__file__).resolve().parents[1]/'scripts/manim_layout.py'
+    original=_render_environment_key('manimce')
+    read=Path.read_bytes
+    monkeypatch.setattr(Path,'read_bytes',lambda p:read(p)+(b'changed geometry' if p==helper else b''))
+    assert _render_environment_key('manimce')!=original
+
+
+def test_layout_binding_keeps_the_base_quality_receipt_immutable(tmp_path):
+    from manimind.worker_adapters import _bind_layout_quality
+    from production_fixtures import layout_report
+    base=tmp_path/'ocr.json';base.write_text('{"status":"pass"}',encoding='utf-8')
+    layout=tmp_path/'layout.json';layout.write_text(json.dumps(layout_report()),encoding='utf-8')
+    before=base.read_bytes()
+    result=_bind_layout_quality({'report_path':str(base),'status':'pass','samples':[]},layout,tmp_path)
+    assert base.read_bytes()==before
+    assert Path(result['report_path'])!=base and Path(result['report_path']).is_file()
+    assert result['layout_report_sha256']==hashlib.sha256(layout.read_bytes()).hexdigest()
 
 
 def test_partial_manim_clip_cannot_stand_in_for_the_completed_scene(tmp_path):

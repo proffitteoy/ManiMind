@@ -671,6 +671,8 @@ def require_swiss_evidence(entry: dict) -> None:
         browser = json.loads(Path(record['browser_report']).read_text(encoding='utf-8'))
         if browser.get('errors') != [] or browser.get('source_sha256') != sha(Path(record['html_path'])):
             raise ValueError('swiss_browser_qa_failed')
+        from .visual_quality import require_layout_quality
+        require_layout_quality(browser)
         report = json.loads(Path(record['visual_report']).read_text(encoding='utf-8'))
         if (report.get('technical_status') not in (None, 'pass')
                 or report.get('video_sha256') != sha(Path(record['video_path']))):
