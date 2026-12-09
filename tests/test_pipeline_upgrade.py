@@ -76,6 +76,48 @@ def test_editorial_model_input_bounds_locations_without_changing_full_receipt(tm
     humanizer.require_receipt(receipt,item,text,text)
 
 
+def test_humanizer_21_routes_declared_needs_without_claiming_reader_knowledge(tmp_path):
+    item=evidence(tmp_path)
+    request='[[1, 2], [3, 4]]\r\n"null"：解释重复投影。'
+    needs=[{'kind':'explanation','reason':'说明幂等关系如何用于重复投影'},
+           {'kind':'verification','reason':'随后核对结论的适用条件'}]
+    learner=[{'concept':'投影','status':'independent','evidence':'用户说明能计算给定投影',
+              'observed_at':'2026-12-09'}]
+    task=humanizer.stage('auto',item,request=request,needs=needs,learner_state=learner)
+    assert task['prompt_version']=='2.1.0' and task['stage']=='teach'
+    assert task['request']==request and task['learner_state']==learner
+    assert task['routing']['needs']==needs
+    assert task['routing']['basis']=='first_declared_need'
+    assert task['known_nodes']==[]
+    assert task['explanation_order']==item['reconstruction']['prerequisite_order']
+    assert 'not final manuscript acceptance' in task['output_scope']
+    explicit=humanizer.stage('proof',item,needs=needs,learner_state=learner)
+    assert explicit['stage']=='proof' and explicit['routing']['basis']=='explicit_stage'
+
+
+def test_humanizer_21_local_teaching_does_not_clear_final_manuscript_gates(tmp_path):
+    item=evidence(tmp_path)
+    target=item['annotations']['main_theorems'][0]
+    item['annotations']['coverage'][target]['status']='gap'
+    task=humanizer.stage('auto',item,needs=[{'kind':'explanation','reason':'先解释尚未核对的局部步骤'}])
+    assert task['stage']=='teach' and task['reconstruction']['findings']
+    assert 'editorial_revision_allowed' not in task
+    with pytest.raises(ValueError,match='Resolve proof/attribution findings'):
+        humanizer.stage('exposition',item)
+    item['reconstruction']=task['reconstruction']
+    text='重复投影不改变结果，因为 $P^2=P$。'
+    with pytest.raises(ValueError,match='humanizer_mathematics_or_protection_blocked'):
+        humanizer.audit(item,text,text,review(item,text))
+
+
+def test_humanizer_21_rejects_unsupported_learner_observation_dates(tmp_path):
+    item=evidence(tmp_path)
+    learner=[{'concept':'投影','status':'understood','evidence':'用户完成一个算例',
+              'observed_at':'2026-02-30'}]
+    with pytest.raises(ValueError,match='observed_at must be a YYYY-MM-DD date'):
+        humanizer.stage('auto',item,learner_state=learner)
+
+
 def test_real_graph_rejects_fabricated_source_quote(tmp_path):
     item=evidence(tmp_path)
     annotations=json.loads(json.dumps(item['annotations']))
