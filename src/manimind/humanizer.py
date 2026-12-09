@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import re
 
-REVISION = '8bcc144c6ed3708404f433830b72d21d3ab306d9'
+REVISION = '7d87c156a20d27110c34f274034b7fb2b3193b06'
 RESOURCES = Path(__file__).resolve().parents[2]/'resources/skills/mathematician-humanizer'
 
 

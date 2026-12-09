@@ -19,7 +19,7 @@ dependencies = [
   "langchain-core==1.8.5",
   "langgraph==1.2.24",
   "langgraph-checkpoint-sqlite==3.1.3",
-  "style-compiler @ git+https://github.com/proffitteoy/Mathematician-Humanizer.git@8bcc144c6ed3708404f433830b72d21d3ab306d9",
+  "style-compiler @ git+https://github.com/proffitteoy/Mathematician-Humanizer.git@7d87c156a20d27110c34f274034b7fb2b3193b06",
 ]
 
 [project.urls]
