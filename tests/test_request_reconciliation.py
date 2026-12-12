@@ -517,6 +517,19 @@ def test_terminal_cancel_or_missing_duplicate_confirmation_preserves_pending(pla
     assert rows(plan)==before
 
 
+def test_terminal_settled_execution_only_asks_for_bill(plan, capsys):
+    from manimind import simple_console as ui
+    item = dict(unknown(plan), kind='cost', status='succeeded')
+    current = dict(available_actions=['reconcile_request'], unsettled_requests=[item])
+    answers = iter(['0.25', 'CNY', '供应商账单'])
+    saved = []
+    ui._reconcile_interactive(plan, current, 'one', lambda _:next(answers),
+                              submit_command=lambda *args, **data:saved.append(data))
+    assert '允许重试' not in capsys.readouterr().out
+    assert saved[0]['resolution'] == 'settle_cost'
+    assert saved[0]['settlement'] == dict(cost=0.25, currency='CNY')
+
+
 def test_terminal_reconciliation_rechecks_checkpoint_after_operator_input(plan):
     from manimind import simple_console as ui
     from manimind.production_graph import update
@@ -549,7 +562,7 @@ def test_terminal_history_notice_does_not_repeat_or_claim_current_task_is_blocke
                    run_part=lambda *_:pytest.fail('viewing history must not run production'))
     output=capsys.readouterr().out
     assert output.count('账本另有待核对记录')==1
-    assert output.count(f"请求 {pending['attempt_id']} · 结果未确认")==2
+    assert output.count(f"请求 {pending['attempt_id']} · 结果未确认")==1
     assert '继续不会自动重发' not in output and pending['operation_id'] not in output
     assert rows(plan)==before
 

@@ -141,8 +141,9 @@ prints usage; it never resumes the previous video. Start with an offline check:
 ./start.ps1 -Manifest configs/my-video.local.json -ReferenceAudio inputs/my-voice.wav -CheckOnly
 ```
 
-Remove `-CheckOnly` to open the production console when the project brief and
-environment are ready. Local `*.local.json` manifests and archived media stay out
+Remove `-CheckOnly` to open the production console. Browsing and `-PlanOnly`
+work without a reference WAV. The offline check and actual narration still
+require the reference recording. Local `*.local.json` manifests and archived media stay out
 of Git. See the [repository cleanup and archive record](../src/manimind/post_produce.py).
 
 ## 2. Configure model services
@@ -494,9 +495,10 @@ The default human stops are the route, script, full-take listening and final
 viewing; technical storyboard and batch checks advance automatically. Set
 `MANIMIND_HUMAN_REVIEW=stepwise` to add intermediate sample and batch reviews.
 Imported Markdown scripts are user-authored and adopted locally.
-To start directly from a user-authored manuscript, the `use_script` production
-command accepts a payload containing its absolute `path` and current file
-`sha256`. It snapshots the exact UTF-8 text, skips route selection and AI
+For a new project, choose `使用已有讲稿`, enter the Markdown path and press the
+same button to load it. In plain mode enter `使用讲稿 path/to/script.md`.
+Both interfaces compute the absolute `path` and current `sha256` for the
+`use_script` command. It snapshots the exact UTF-8 text, skips route selection and AI
 writing/review, and waits at script confirmation without starting audio. The
 same source file remains the editable working copy. Save changes, import them,
 then confirm the script to begin audio; full listening and final viewing still
@@ -506,10 +508,12 @@ previous script run is marked running. On Windows it requests the editor
 association, with Notepad as a fallback. Opening it does not import or approve
 edits; imports still require an available submission action and matching version.
 
-The terminal accepts `continue` / `继续`, `exit` / `退出`, or concrete feedback.
-Its `continue` at an audio review records your listening confirmation: use it
+The plain terminal accepts `continue` / `继续`, `exit` / `退出` and `status` / `状态`.
+Use `修改` followed by a space and your feedback to start a revision, for example
+`修改 s05 标签太小`. Unrecognized input leaves the project unchanged.
+At an audio review, `continue` records your listening confirmation. Use it
 only after listening to the entire recording. Visual content and delivery remain
-your decision; the media harness checks execution, rendering and artifact
+your decision. The media harness checks execution, rendering and artifact
 integrity without automatic AI content vetoes or visual rework.
 
 Close and reopen the same manifest to resume; `project_id` owns progress and
@@ -518,9 +522,9 @@ start generation. These commands help inspect or advance a project:
 
 | Command after `python -m manimind.main` | Effect |
 | --- | --- |
-| `work-plan <manifest> --all` | Inspect the proposed work without model calls |
+| `work-plan <manifest> --all --summary` | See the planned tasks and estimated sends. Omit `--summary` for full JSON |
 | `plan <manifest> --session-id <session>` | Write a local plan snapshot without generation |
-| `production-status <manifest>` | Inspect checkpoint, version and available actions |
+| `production-status <manifest> --summary` | See the current stage and any blocking request. Omit `--summary` for full JSON |
 | `production-command <manifest> continue --session-id <session>` | Execute the currently authorized work until the next human stop |
 | `rework-plan <manifest> --checkpoint final --shot <shot_id>` | Preview the affected scope of a shot repair |
 | `production-realign <manifest> --session-id <session>` | Re-analyze and align the retained full recording |
@@ -598,6 +602,8 @@ objects use two rows. Feedback supports Chinese and multiple lines. Expand
 the modification controls for manuscript editing/import, timing, targeted repair
 and request reconciliation. Both terminals use the same controller and checkpoint
 checks. In plain mode, `阶段 讲稿` and `历史 讲稿` inspect saved work.
+After delivery, use `播放成片` to play the verified archive video or `打开归档`
+to browse the package. Historical bills remain available under `请求列表`.
 
 Ctrl+C during production requests a stop and waits for the owned process tree
 to exit. Reopening reads checkpoints, receipts and the request ledger; it does

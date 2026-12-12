@@ -8,8 +8,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Manifest) {
-    Write-Output 'Usage: ./start.ps1 -Manifest configs/<new-project>.local.json -ReferenceAudio <voice.wav> [-CheckOnly | -PlanOnly]'
-    Write-Output 'Choose a new project_id and complete the creative brief before starting the next video.'
+    Write-Output 'Usage: ./start.ps1 -Manifest configs/<project>.local.json [-ReferenceAudio <voice.wav>] [-CheckOnly | -PlanOnly]'
+    Write-Output 'Open a project or inspect the plan without a voice WAV. Supply a voice for -CheckOnly and narration.'
     return
 }
 if (-not [IO.Path]::IsPathRooted($Manifest)) { $Manifest = Join-Path $PSScriptRoot $Manifest }

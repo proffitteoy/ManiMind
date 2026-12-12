@@ -140,7 +140,7 @@ def project_lock(plan):
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def _work_bindings(plan,action: str) -> dict:
+def _work_bindings(plan, action: str, state: dict | None = None) -> dict:
     root=Path(__file__).resolve().parents[2]
     paths=[root/'src/manimind/prompt_system.py',root/'src/manimind/context_assembly.py',
            root/'src/manimind/contract_store.py',root/'src/manimind/shot_budget.py']
@@ -158,7 +158,8 @@ def _work_bindings(plan,action: str) -> dict:
         else:
             paths.append(project/'humanizer-evidence.json')
     if action in {'facts','script'}:
-        state = load_control(plan)
+        if state is None:
+            state = load_control(plan)
         if state.get('script_draft'):
             paths.append(Path(state['script_draft']))
         if action == 'script' and state.get('script_import'):
@@ -493,7 +494,7 @@ def work_list(plan, action: str | None = None, targets: list[str] | None = None,
             row['known_cost_upper']={price['currency']:amount}
             known[price['currency']]=known.get(price['currency'],0)+amount
     result = {'action':action, 'targets':targets, 'allowed':rows,
-              'bindings':_work_bindings(plan,action),
+              'bindings':_work_bindings(plan,action,state),
               'totals':{k:None if any(r[k] is None for r in rows) else sum(r[k] for r in rows)
                         for k in ('max_sends','max_input_bytes','max_output_tokens','max_images','estimated_sends')},
               'pricing':{'known_cost_upper':known,'unknown_cost_sends':unknown,'budget':policy.get('budget'),
@@ -634,7 +635,9 @@ def manuscript_status(plan, *, require_current=False):
     return result
 
 
-def status(plan, *, view=None) -> dict:
+def status(plan, *, view=None, summary=False) -> dict:
+    """Read the current checkpoint. Prompt summaries omit estimates and media inspection."""
+    from copy import deepcopy
     from .production_graph import read_checkpoint, restore_tasks
     state, checkpoint_id, updated_at = read_checkpoint(plan)
     next_action = state.get('action', 'facts')
@@ -677,7 +680,9 @@ def status(plan, *, view=None) -> dict:
         actions.append('reconcile_request')
     script=script_for_editing(plan,state) if state['status']!='running' else {}
     audio_status={'status':'missing','speech_policy':dict(plan.speech_policy)}
-    if (Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').is_file():
+    if summary and next_action != 'audio':
+        audio_status['status'] = 'unchecked'
+    elif (Path(plan.runtime_layout.project_context_dir)/'timing_manifest.json').is_file():
         from .production_quality import require_audio_timing
         try:
             require_audio_timing(plan,_read(plan,'narration.script'))
@@ -694,34 +699,7 @@ def status(plan, *, view=None) -> dict:
             and (state.get('checkpoint')=='script' or state.get('action')=='script'
                  or any(a['checkpoint']=='script' for a in state.get('approvals',[])))):
         actions.append('import_script')
-    # Build estimates on a detached plan: a read must not rebuild the caller's DAG.
-    from copy import deepcopy
-    view = deepcopy(plan) if view is None else view
-    view.production_context = state
-    sync_routes(view)
-    if checkpoint_id is not None:
-        restore_tasks(view,state)
-    else:
-        load_execution_task_snapshot(view)
-    from .runtime import derive_current_stage
-    rendered_tasks = [t.id for t in view.execution_tasks
-                      if t.stage == PipelineStage.DISPATCH and t.status == TaskStatus.COMPLETED]
-    review_status = next((t.status.value for t in view.execution_tasks if t.id == 'review.outputs'), 'pending')
-    evidence = output_path_for_key(view, state.get('session_id') or 'unused', f'{view.project_id}.review.evidence')
-    output=Path(plan.runtime_layout.output_dir).resolve()
-    links={}
-    for key,value in {**state.get('preview',{}),**({'audio':state['audio_master']} if state.get('audio_master') else {})}.items():
-        if isinstance(value,str) and Path(value).is_file() and Path(value).resolve().is_relative_to(output):
-            from urllib.parse import quote
-            links[key]='/outputs/'+quote(plan.project_id)+'/'+quote(Path(value).resolve().relative_to(output).as_posix())
-    return {**state, 'human_review_mode':review_mode(),
-            'human_checkpoints':list(HUMAN_CHECKPOINTS if review_mode()=='essential' else CHECKPOINTS[1:]), 'project_id': plan.project_id, 'session_id': state.get('session_id'),
-            'task_results': [task.to_dict() for task in view.execution_tasks],
-            'current_stage': derive_current_stage(view).value, 'rendered_tasks': rendered_tasks,
-            'review_status': review_status, 'review_evidence': str(evidence) if evidence.is_file() else None,
-            'audio_status':audio_status, 'manuscript':manuscript_status(plan),
-            'phase': {'facts':'research','batch':'render','samples':'storyboard',
-                             'repair':'render'}.get(state.get('action'),state.get('action')),
+    current = {**state, 'audio_status':audio_status,
             'checkpoint_id':checkpoint_id, 'target_version':version_token(state), 'available_actions':actions,
             'updated_at':updated_at,
             'current_versions':state.get('versions',{}),
@@ -735,10 +713,45 @@ def status(plan, *, view=None) -> dict:
                         if audio_status['status']=='unavailable' else [])
                      + ([{'message':'当前分镜未通过制作校验，继续时会重做；若缺实测时间，请先重新对齐。',
                           'detail':storyboard_issue}] if storyboard_issue else []),
+            'shots':_read(plan,'storyboard.master').get('shots',[])}
+    # Older projects store completed tasks separately. Restore those before announcing delivery.
+    if summary and (state['status'] != 'complete' or state.get('task_results')):
+        return current
+    # Route selection and the estimate read the same control state on a detached plan.
+    view = deepcopy(plan) if view is None else view
+    previous_context = view.production_context
+    view.production_context = state
+    try:
+        sync_routes(view)
+        if checkpoint_id is not None:
+            restore_tasks(view, state)
+        else:
+            load_execution_task_snapshot(view)
+        estimate = work_list(view, next_action, targets, read_only=True)
+    finally:
+        view.production_context = previous_context
+    from .runtime import derive_current_stage
+    rendered_tasks = [t.id for t in view.execution_tasks
+                      if t.stage == PipelineStage.DISPATCH and t.status == TaskStatus.COMPLETED]
+    review_status = next((t.status.value for t in view.execution_tasks if t.id == 'review.outputs'), 'pending')
+    evidence = output_path_for_key(view, state.get('session_id') or 'unused', f'{view.project_id}.review.evidence')
+    output=Path(plan.runtime_layout.output_dir).resolve()
+    links={}
+    for key,value in {**state.get('preview',{}),**({'audio':state['audio_master']} if state.get('audio_master') else {})}.items():
+        if isinstance(value,str) and Path(value).is_file() and Path(value).resolve().is_relative_to(output):
+            from urllib.parse import quote
+            links[key]='/outputs/'+quote(plan.project_id)+'/'+quote(Path(value).resolve().relative_to(output).as_posix())
+    return {**current, 'human_review_mode':review_mode(),
+            'human_checkpoints':list(HUMAN_CHECKPOINTS if review_mode()=='essential' else CHECKPOINTS[1:]), 'project_id': plan.project_id, 'session_id': state.get('session_id'),
+            'task_results': [task.to_dict() for task in view.execution_tasks],
+            'current_stage': derive_current_stage(view).value, 'rendered_tasks': rendered_tasks,
+            'review_status': review_status, 'review_evidence': str(evidence) if evidence.is_file() else None,
+            'manuscript':manuscript_status(plan),
+            'phase': {'facts':'research','batch':'render','samples':'storyboard',
+                             'repair':'render'}.get(state.get('action'),state.get('action')),
             'artifacts':state.get('preview',{}), 'links':links,
-            'shots':_read(plan,'storyboard.master').get('shots',[]),
             'costs':ledger_summary(Path(plan.runtime_layout.project_context_dir),read_only=True),
-            'work_list':work_list(view,next_action,targets,read_only=True)}
+            'work_list':estimate}
 
 
 def writer_active(plan):
@@ -762,6 +775,7 @@ def writer_active(plan):
 def full_work_list(plan) -> dict:
     from copy import deepcopy
     plan=deepcopy(plan)
+    plan.production_context = load_control(plan)
     sync_routes(plan)
     phases = [work_list(plan,action,read_only=True) for action in ('facts','script','audio','storyboard')]
     phases.append(work_list(plan,'batch',[s.id for s in plan.segments],read_only=True))
@@ -1034,7 +1048,7 @@ def _pending_segments(plan) -> list[str]:
 
 
 def rework_preview(plan, checkpoint: str, segment_id: str | None = None, shot_id: str | None = None,
-                   repairs: list[dict] | None = None) -> dict:
+                   repairs: list[dict] | None = None, *, include_work: bool = True) -> dict:
     """Resolve a return's concrete scope without changing revisions or approvals."""
     if checkpoint not in CHECKPOINTS:
         raise ValueError('checkpoint_required')
@@ -1090,7 +1104,8 @@ def rework_preview(plan, checkpoint: str, segment_id: str | None = None, shot_id
               else list(CHECKPOINTS[CHECKPOINTS.index(checkpoint):]))
     return {'checkpoint':checkpoint,'segment_targets':targets,'physical_shot':physical,'shot_targets':targets,
             'affected':affected,'audio_locked':visual or checkpoint=='storyboard',
-            'work_list':work_list(plan,action,targets,shot_id=physical or '',new_revision=True,read_only=True,repairs=repairs)}
+            'work_list':work_list(plan,action,targets,shot_id=physical or '',new_revision=True,
+                                  read_only=True,repairs=repairs) if include_work else None}
 
 
 def validate_decision(plan,state,answer):

@@ -40,8 +40,8 @@ Set-DefaultEnv 'MANIMIND_LOCAL_TTS_MODEL_DIR' (Join-Path $cache 'tts')
 Set-DefaultEnv 'MANIMIND_LOCAL_ASR_MODEL_DIR' (Join-Path $cache 'asr')
 Set-DefaultEnv 'MANIMIND_PERFORMANCE_PROFILE' (Join-Path $repo 'runtime/performance-profile.json')
 if ($ReferenceAudio) { $env:MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO = [IO.Path]::GetFullPath($ReferenceAudio) }
-if (-not $env:MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO -or
-    -not (Test-Path -LiteralPath $env:MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO -PathType Leaf)) {
+if ($CheckOnly -and (-not $env:MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO -or
+    -not (Test-Path -LiteralPath $env:MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO -PathType Leaf))) {
     throw 'Supply -ReferenceAudio or MANIMIND_LOCAL_SPEECH_REFERENCE_AUDIO with an existing voice WAV.'
 }
 $env:MANIMIND_TTS_PROVIDER = 'vibevoice'
