@@ -809,10 +809,32 @@ def require_prior_approvals(plan, state: dict) -> None:
                 raise RuntimeError('approved_sample_changed:'+sid)
 
 
+def _covered_shots(state):
+    return {sid for approval in state.get('approvals', [])
+            if approval['checkpoint'] in {'batch', 'storyboard'}
+            for sid in approval.get('targets', []) if sid not in approval.get('revoked_samples', [])}
+
+
+def _require_shot_durations(plan, targets):
+    if not targets:
+        return
+    board = _read(plan, 'storyboard.master')
+    if not board.get('shots'):
+        return
+    from .production_assets import shot_view
+    durations = {row['segment_id']: row['duration_seconds'] for row in shot_view(plan, board['shots'])
+                 if row['segment_id'] in targets}
+    for entry in _read(plan, 'review.evidence').get('render_evidence', []):
+        sid = entry.get('segment_id')
+        actual = entry.get('metadata', {}).get('visual_quality', {}).get('duration_seconds')
+        if sid in durations and actual is not None:
+            if type(actual) not in (int, float) or not math.isfinite(actual) or actual <= 0 or abs(actual-durations[sid]) > 1:
+                raise ValueError(f'shot_duration_mismatch:{sid}:{actual}:{durations[sid]}:请在画面阶段修正时长后继续')
+
+
 def revalidate_batch_coverage(plan, state: dict) -> None:
     """Recover missing technical checks for completed media; never grant human approval."""
-    covered = {sid for a in state['approvals'] if a['checkpoint'] in {'batch','storyboard'}
-               for sid in a.get('targets',[]) if sid not in a.get('revoked_samples',[])}
+    covered = _covered_shots(state)
     missing = [s.id for s in plan.segments if s.id not in covered]
     if not missing:
         return
@@ -830,6 +852,7 @@ def revalidate_batch_coverage(plan, state: dict) -> None:
                        'validated_at':now(),'reason':'completed_media_revalidated',
                        'version_refs':{key:ref for key,ref in state.get('versions',{}).items()
                                        if key in {'script','spoken','audio','storyboard','preview'}}})
+    _require_shot_durations(plan, set(missing))
     state['approvals'].extend(checks)
 
 
@@ -845,8 +868,7 @@ def require_delivery_approval(plan) -> None:
         required.discard('narrative')
     if state.get('action')!='delivery' or not required.issubset({a['checkpoint'] for a in state['approvals']}):
         raise RuntimeError('production_checkpoints_required')
-    covered = {sid for a in state['approvals'] if a['checkpoint'] in {'batch','storyboard'}
-               for sid in a.get('targets',[]) if sid not in a.get('revoked_samples',[])}
+    covered = _covered_shots(state)
     if covered != {s.id for s in plan.segments}:
         raise RuntimeError('batch_approval_coverage_required')
     require_prior_approvals(plan,state)
@@ -1077,7 +1099,7 @@ def rework_preview(plan, checkpoint: str, segment_id: str | None = None, shot_id
 
 
 def validate_decision(plan,state,answer):
-    """Pure admission checks happen before supplying a LangGraph resume value."""
+    """Check admission before resume and at commit. Return the selected narrative, if any."""
     checkpoint=answer.get('checkpoint') or state.get('checkpoint')
     decision=answer.get('decision')
     if answer.get('_automatic') and not automatic_checkpoint(checkpoint):
@@ -1092,7 +1114,7 @@ def validate_decision(plan,state,answer):
             raise ValueError('checkpoint_artifacts_changed')
         if checkpoint == 'narrative':
             from .context_assembly import narrative_decision
-            narrative_decision(plan, _read(plan, 'narrative.options'), route_id=answer.get('route_id'),
+            return narrative_decision(plan, _read(plan, 'narrative.options'), route_id=answer.get('route_id'),
                 route=answer.get('route'), content_selection=answer.get('content_selection'))
         if checkpoint=='audio':
             from .production_quality import require_audio_timing
@@ -1106,17 +1128,8 @@ def validate_decision(plan,state,answer):
             require_preproduction(_read(plan,'narration.script'),plan)
         if checkpoint=='storyboard' and not state.get('samples_verified') and not answer.get('_automatic'):
             raise ValueError('representative_samples_required')
-        if checkpoint in {'storyboard', 'batch'} and state.get('targets'):
-            board = _read(plan, 'storyboard.master')
-            if board.get('shots'):
-                from .production_assets import shot_view
-                durations = {row['segment_id']: row['duration_seconds'] for row in shot_view(plan, board['shots'])}
-                for entry in _read(plan, 'review.evidence').get('render_evidence', []):
-                    sid = entry.get('segment_id')
-                    actual = entry.get('metadata', {}).get('visual_quality', {}).get('duration_seconds')
-                    if sid in state['targets'] and sid in durations and actual is not None:
-                        if type(actual) not in (int, float) or not math.isfinite(actual) or actual <= 0 or abs(actual-durations[sid]) > 1:
-                            raise ValueError(f'shot_duration_mismatch:{sid}:{actual}:{durations[sid]}:请在画面阶段修正时长后继续')
+        if checkpoint in {'storyboard', 'batch'}:
+            _require_shot_durations(plan, set(state.get('targets') or []))
         if checkpoint=='final':
             from .review_workflow import require_current_review_draft
             require_current_review_draft(plan,state.get('session_id','manual-session'))
@@ -1149,40 +1162,18 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
     checkpoint = checkpoint or current
     if checkpoint not in CHECKPOINTS:
         raise ValueError('checkpoint_required')
-    if _automatic and decision in {'approve','approved'} and not automatic_checkpoint(checkpoint):
-        raise ValueError('automatic_checkpoint_not_allowed')
     if decision in {'approve','approved'}:
-        if checkpoint=='facts':
-            raise ValueError('facts_is_internal_not_human_checkpoint')
-        if state['status'] != 'waiting_for_human' or checkpoint != current:
-            raise ValueError('checkpoint_not_waiting')
-        actual = checkpoint_binding(plan,checkpoint,state.get('targets') or None)
-        if state['binding'] != actual or (binding and binding != actual):
-            raise ValueError('checkpoint_artifacts_changed')
+        selected = validate_decision(plan, state, {
+            'decision': decision, 'checkpoint': checkpoint, '_automatic': _automatic,
+            'binding': binding, 'listening_checks': listening_checks, 'route_id': route_id,
+            'route': route, 'content_selection': content_selection})
+        actual = state['binding']
         if checkpoint == 'narrative':
-            from .context_assembly import narrative_decision
             from .production_assets import version
-            selected = narrative_decision(plan, _read(plan, 'narrative.options'), route_id=route_id,
-                route=route, content_selection=content_selection)
             state.setdefault('versions', {})['narrative'] = version(plan, 'narrative', selected)
             state['rewrite_script'] = True
             state['reaudit_script'] = False
             state.pop('script_draft', None)
-        if checkpoint == 'audio':
-            from .production_quality import require_audio_timing
-            require_audio_timing(plan,_read(plan,'narration.script'))
-            if (listening_checks or {}).get('whole_recording') is not True and any((listening_checks or {}).get(key) is not True for key in LISTENING_CHECKS):
-                raise ValueError('audio_listening_confirmation_required:whole_recording')
-        if checkpoint=='script':
-            from .production_quality import require_preproduction
-            require_preproduction(_read(plan,'narration.script'),plan)
-        if checkpoint=='storyboard' and not state.get('samples_verified') and not _automatic:
-            raise ValueError('representative_samples_required')
-        if checkpoint == 'facts':
-            load_execution_task_snapshot(plan)
-            for task_id, owner in [('explore.references','explorer'),('summarize.research','lead')]:
-                if next(t for t in plan.execution_tasks if t.id==task_id).status!=TaskStatus.COMPLETED:
-                    complete_task(plan,session_id,task_id,owner)
         state['approvals'].append({'checkpoint':checkpoint,'binding':actual,'targets':state.get('targets',[]),
                                   'session_id':session_id,
             'authority':'automated_checks' if _automatic else 'human',
@@ -1224,7 +1215,6 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
             load_execution_task_snapshot(plan)
             sync_routes(plan)
             state['batch_size'] = worker_limit('MANIMIND_BATCH_SIZE')
-            pending = _pending_segments(plan)
             targets = next_dispatch_targets(plan,state)
             state['targets'] = targets
             state['action'] = 'batch' if targets else 'captions'
@@ -1730,10 +1720,9 @@ def _retire_visual_review_feedback(plan, state):
     capture_versions(plan, state)
     # The removed AI return invalidated these previously finished batches.
     # Restore only a freshly checked technical scope, never a human/AI verdict.
-    covered = {sid for approval in state.get('approvals', [])
-               if approval.get('checkpoint') in {'storyboard','batch'}
-               for sid in approval.get('targets', []) if sid not in approval.get('revoked_samples', [])}
-    for sid in sorted(targets-covered):
+    missing = targets - _covered_shots(state)
+    _require_shot_durations(plan, missing)
+    for sid in sorted(missing):
         state.setdefault('approvals', []).append({
             'checkpoint':'batch', 'targets':[sid],
             'binding':checkpoint_binding(plan,'batch',[sid],state),

@@ -646,16 +646,31 @@ def test_pending_script_reads_legacy_candidates_by_nanosecond_mtime(plan):
     assert pending_script(plan, {'session_id': 'legacy-order'})[0]['full_narration'] == '这是第二份新稿。'
 
 
-def test_locked_shot_duration_is_checked_before_approving_the_batch(monkeypatch):
+@pytest.mark.parametrize('path', ['manual', 'automatic', 'recovery'])
+def test_locked_shot_duration_is_checked_before_approving_the_batch(plan, monkeypatch, path):
     from manimind import production_control as control
-    state = {'status':'waiting_for_human','checkpoint':'batch','binding':'bound','targets':['s05']}
-    evidence = {'render_evidence':[{'segment_id':'s05', 'metadata':{
+    from manimind.models import TaskStatus
+    monkeypatch.delenv('MANIMIND_HUMAN_REVIEW', raising=False)
+    state = {'status':'waiting_for_human','checkpoint':'batch','binding':'bound','targets':['s1'],
+             'approvals':[], 'feedback':[], 'session_id':'offline'}
+    evidence = {'render_evidence':[{'segment_id':'s1', 'metadata':{
         'visual_quality':{'duration_seconds':28.265367}}}]}
     monkeypatch.setattr(control, 'checkpoint_binding', lambda *a, **k:'bound')
     monkeypatch.setattr(control, '_read', lambda plan, key:{'shots':[{}]} if key=='storyboard.master' else evidence)
-    monkeypatch.setattr('manimind.production_assets.shot_view', lambda *a:[{'segment_id':'s05','duration_seconds':27.233333333333334}])
-    with pytest.raises(ValueError, match='shot_duration_mismatch:s05') as failure:
-        control.validate_decision(object(), state, {'decision':'approve','checkpoint':'batch'})
+    monkeypatch.setattr('manimind.production_assets.shot_view', lambda *a:[{'segment_id':'s1','duration_seconds':27.233333333333334}])
+    monkeypatch.setattr('manimind.production_assets.capture_versions', lambda *a:None)
+    monkeypatch.setattr(control, '_media_valid', lambda *a:True)
+    for task in plan.execution_tasks:
+        if task.id.startswith('render.'):
+            task.status = TaskStatus.COMPLETED
+    with pytest.raises(ValueError, match='shot_duration_mismatch:s1') as failure:
+        if path == 'automatic':
+            control.wait_for_review(plan, state, 'batch', 'batch', ['s1'])
+        elif path == 'recovery':
+            control.revalidate_batch_coverage(plan, state)
+        else:
+            control.validate_decision(plan, state, {'decision':'approve','checkpoint':'batch'})
+    assert state['approvals'] == []
     from manimind.failure import failure_summary
     assert failure_summary(failure.value)['category'] == 'audio_video_duration_mismatch'
     assert state['status'] == 'waiting_for_human'
