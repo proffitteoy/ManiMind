@@ -157,15 +157,15 @@ def test_workbench_layout_keeps_navigation_and_primary_action_accessible(plan, t
             assert app.query_one('#work').text
             app.controller.running = True
             app.controller.run_id = 'layout-run'
-            for index in range(3):
-                app._observer.model.apply({'kind':'task', 'task':'explore.references', 'label':'读取资料',
-                    'run_id':'layout-run',
-                    'execution_id':f'layout-{index}', 'object_id':f'chunk-{index}',
-                    'object_label':f'资料 {index}', 'part':'facts', 'state':'started'})
-            app._observer._published_signature = None
+            journal = app.controller.root/'progress-events.jsonl'
+            journal.write_text(''.join(json.dumps({
+                'kind':'task', 'task':'explore.references', 'label':'读取资料',
+                'run_id':'layout-run', 'execution_id':f'layout-{index}', 'object_id':f'chunk-{index}',
+                'object_label':f'资料 {index}', 'part':'facts', 'state':'started',
+            })+'\n' for index in range(3)), encoding='utf-8')
             app.refresh_state()
             await settle(pilot)
-            assert app.query_one('#objects', DataTable).row_count == 3
+            await settle_until(pilot, lambda: app.query_one('#objects', DataTable).row_count == 3)
             if width < 80:
                 assert not app.query_one('#view-tabs').display
                 await pilot.press('f6')
@@ -372,34 +372,47 @@ def test_human_manuscript_navigation_and_flow_follow_the_imported_path(narrative
 
 def test_open_and_rework_follow_the_highlighted_shot(plan, tmp_path, monkeypatch):
     from textual.widgets import Button, Collapsible, DataTable, Input, TextArea
+    from manimind.production_assets import version
+    from manimind.production_control import status
+
+    shot_ids = ('S010', 'S020')
+    board = {'shots': [{'shot_id': sid} for sid in shot_ids]}
+    # Stand in for the completed production checkpoint, not for the workbench's
+    # observer, event reader, or selection logic.
+    current = dict(status(plan), status='waiting_for_human', action='batch', checkpoint='batch',
+                   shots=board['shots'], current_versions={'storyboard': version(plan, 'storyboard', board)})
+    monkeypatch.setattr('manimind.console_controller.status', lambda *a, **kw: dict(current))
     monkeypatch.setattr('manimind.console.load_project_plan', lambda _:plan)
     app = ProductionConsole(tmp_path/'manifest.json', 'object-actions')
-    opened, submitted = [], []
+    # Seed the files read by the worker before it starts. Never share its model with the UI.
+    app.controller.run_id = 'selection-run'
+    journal = app.controller.root/'progress-events.jsonl'
+    journal.write_text(''.join(json.dumps({
+        'kind':'task', 'task':'render.'+sid, 'label':'镜头制作', 'state':'completed',
+        'part':'batch', 'run_id':'selection-run', 'object_id':sid,
+        'object_kind':'shot', 'execution_id':sid,
+    })+'\n' for sid in shot_ids), encoding='utf-8')
+    opened, submitted, commands = [], [], []
     monkeypatch.setattr(app, 'open_file', opened.append)
+    monkeypatch.setattr(app, 'execute_child', commands.append)
     monkeypatch.setattr(app.controller, 'view_path', lambda part, obj:str(part)+'/'+str(obj))
     monkeypatch.setattr(app.controller, 'submit', lambda action, shown, **payload:submitted.append((action,payload)))
     async def exercise():
         async with app.run_test(size=(120,50)) as pilot:
+            table = app.query_one('#objects', DataTable)
             await settle(pilot)
-            current = dict(app.shown_state, action='batch', checkpoint='batch', status='waiting_for_human',
-                           shots=[{'shot_id':sid} for sid in ('S010','S020')], display_run_id='selection-run')
-            app.controller.model.reconcile(current)
-            monkeypatch.setattr(app._observer, 'snapshot', lambda **kw:current)
-            app._observer.model = app.controller.model
-            app._observer._published_signature = None
-            for sid in ('S010','S020'):
-                app.controller.model.apply({'kind':'task','task':'render.'+sid,'label':'镜头制作',
-                    'state':'completed','part':'batch','run_id':'selection-run','object_id':sid,
-                    'object_kind':'shot','execution_id':sid})
+            await settle_until(pilot, lambda: app.view_stage == 'batch' and table.row_count == 2)
+            assert app.selected_object == app.query_one('#shot', Input).value == 'S010'
+            app.select_stage('storyboard')
+            assert app.selected_object is None
             app.select_stage('batch')
-            await settle(pilot)
+            assert app.selected_object == app.query_one('#shot', Input).value == 'S010'
             app.query_one('#advanced',Collapsible).collapsed=False
             feedback=app.query_one('#feedback',TextArea)
             feedback.focus()
             await settle_until(pilot,lambda:feedback.has_focus)
             feedback.load_text('写给 S010 的修改意见。')
             await settle_until(pilot,lambda:app._feedback_context is not None)
-            table = app.query_one('#objects', DataTable)
             assert app.selected_object == app.query_one('#shot', Input).value == 'S010'
             table.move_cursor(row=1)
             # Selection must be set before queued Textual messages are delivered.
@@ -412,7 +425,7 @@ def test_open_and_rework_follow_the_highlighted_shot(plan, tmp_path, monkeypatch
             assert app.selected_object == app.query_one('#shot', Input).value == 'S020'
             app.query_one('#return',Button).press()
             await settle(pilot)
-            assert not submitted
+            assert not submitted and not commands
             assert '对象已变化' in str(app.query_one('#error').render())
             app.query_one('#open',Button).press()
             await settle(pilot)
@@ -431,6 +444,7 @@ def test_open_and_rework_follow_the_highlighted_shot(plan, tmp_path, monkeypatch
             assert submitted[-1][1]['checkpoint'] == 'batch'
             assert submitted[-1][1]['shot_id'] == 'S020'
             assert submitted[-1][1]['segment_id'] is None
+            assert commands == ['run-to-review']
     asyncio.run(exercise())
 
 
