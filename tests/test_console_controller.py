@@ -42,6 +42,20 @@ def test_idle_observation_reuses_validation_but_detects_changed_inputs(plan, tmp
     assert len(calls) == 2
 
 
+def test_observation_tracks_humanizer_runtime_sources(plan, tmp_path, monkeypatch):
+    from manimind import humanizer
+    resources = tmp_path/'humanizer'
+    resources.mkdir()
+    source = resources/'SOURCE.json'
+    source.write_text('{}', encoding='utf-8')
+    monkeypatch.setattr(humanizer, 'RESOURCES', resources)
+    owner = controller(plan, tmp_path)
+    assert owner.observe()['model'] is not None
+    assert owner.observe()['model'] is None
+    source.write_text('{"version":"changed"}', encoding='utf-8')
+    assert owner.observe()['model'] is not None
+
+
 def test_new_events_do_not_revalidate_unchanged_production_files(plan, tmp_path, monkeypatch):
     owner = controller(plan, tmp_path)
     owner.observe()
