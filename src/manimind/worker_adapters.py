@@ -574,6 +574,14 @@ class HtmlWorkerAdapter:
             video_path = out_dir/'scene.mp4'
             if len(results) == 1:
                 shutil.copyfile(results[0].metadata['shot_record']['video_path'], video_path)
+                measured = results[0].metadata['visual_quality']
+                samples = [{**sample, 'shot_id':shots[0]['shot_id'],
+                            'time_seconds':sample['time_seconds']+shots[0]['start_seconds']}
+                           for sample in measured['samples']]
+                quality = {'version':2, 'status':'pass', 'video_sha256':sha(video_path), 'samples':samples,
+                           'method':'each physical shot inspected in its actual MP4; segment assembled in the same order'}
+                if 'duration_seconds' in measured:
+                    quality['duration_seconds'] = measured['duration_seconds']
             else:
                 ffmpeg = _find_tool('ffmpeg', 'MANIMIND_FFMPEG_PATH')
                 if not ffmpeg:
@@ -584,11 +592,6 @@ class HtmlWorkerAdapter:
                 with scheduler.slot('ffmpeg', task.id) if scheduler else nullcontext():
                     subprocess.run([ffmpeg, '-y', '-f', 'concat', '-safe', '0', '-i', str(inputs), '-c', 'copy', str(video_path)],
                                    capture_output=True, check=True, timeout=180)
-            samples = [{**sample, 'shot_id':s['shot_id'], 'time_seconds':sample['time_seconds']+s['start_seconds']}
-                       for s, r in zip(shots, results) for sample in r.metadata['visual_quality']['samples']]
-            quality = {'version':2, 'status':'pass', 'video_sha256':sha(video_path), 'samples':samples,
-                       'method':'each physical shot inspected in its actual MP4; segment assembled in the same order'}
-            if len(results) > 1:
                 quality = _inspect_video(video_path, shared_context, key_times=[s['start_seconds']+(s['end_seconds']-s['start_seconds'])*f
                     for s in shots for f in KEY_FRACTIONS])
             quality_path = video_path.with_suffix('.visual-quality.json')
