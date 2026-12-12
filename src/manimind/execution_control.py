@@ -1118,7 +1118,10 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                 same = False
             if prior.get('recipe')==current.get('recipe')=='speech':
                 same=True  # Legacy paragraph sends overlap the new full take.
-            if current['stage'] == 'dispatch':
+            if current['stage'] == 'dispatch' and current['target'] and current['target'] == prior.get('target'):
+                # Physical HTML shots need not be IDs in the parent storyboard.
+                same = True
+            elif current['stage'] == 'dispatch':
                 from .production_assets import resolve_shots
                 try:
                     mapped = resolve_shots(scope['plan'],prior.get('target') or None)
