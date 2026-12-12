@@ -1427,7 +1427,7 @@ def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
             reserved[currency] = reserved.get(currency, 0) + row['reservation']
     tokens, unknown_usage = usage_totals(sends)
     return {**legacy,'sends': len(sends), 'known_cost': known, 'reserved_unknown': reserved,
-            'observations':request_measurements(rows),
+            'observations':request_measurements(rows, usage=(tokens, unknown_usage)),
             'calculated_cost': calculated, 'provider_settled_cost': settled,
             'pending_settlement_attempts': pending_settlement,
             'unknown_cost_attempts': sum(r['cost'] is None for r in sends), 'token_usage': tokens,

@@ -23,7 +23,7 @@ def distribution(values):
             'p50': quantile(.5), 'p95': quantile(.95), 'max': values[-1]}
 
 
-def usage_totals(rows, *, tokens_only=False):
+def usage_totals(rows):
     """Sum valid reported units for sends, including character-priced speech."""
     counts, unknown = Counter(), 0
     for row in rows:
@@ -36,13 +36,15 @@ def usage_totals(rows, *, tokens_only=False):
         if 'input_characters' not in values and not {'input_tokens', 'output_tokens'} <= values.keys():
             unknown += 1
         counts.update(values)
-    if tokens_only:
-        counts = {key: counts[key] for key in ('input_tokens', 'output_tokens', 'cached_tokens', 'reasoning_tokens')
-                  if key in counts}
     return dict(counts), unknown
 
 
-def request_measurements(rows):
+def token_counts(counts):
+    return {key: counts[key] for key in ('input_tokens', 'output_tokens', 'cached_tokens', 'reasoning_tokens')
+            if key in counts}
+
+
+def request_measurements(rows, *, usage=None):
     """Count ledger attempts once, including failed and unresolved operations."""
     levels, statuses, calls, components = Counter(), Counter(), set(), Counter()
     timing = defaultdict(list)
@@ -55,7 +57,7 @@ def request_measurements(rows):
             calls.add(meta['request_call_id'])
         else:
             missing_calls += 1
-        if not meta.get('reservation_released'):
+        if usage is None and not meta.get('reservation_released'):
             sends.append(row)
         components.update({k:v for k,v in meta.get('context_bytes',{}).items() if type(v) is int})
         for key in ('elapsed_seconds', 'admission_wait_seconds', 'process_startup_seconds', 'process_seconds',
@@ -64,11 +66,11 @@ def request_measurements(rows):
                     'image_count', 'transport_attempt_count', 'observed_turn_count'):
             timing[key].append(meta.get(key))
         native_tools += len(meta.get('native_tool_calls') or [])
-    tokens, unknown_usage = usage_totals(sends, tokens_only=True)
+    counts, unknown_usage = usage if usage is not None else usage_totals(sends)
     return {'attempts': len(rows), 'request_calls_observed': len(calls),
             'attempts_without_request_call_id': missing_calls,
             'observation_levels': dict(levels), 'statuses': dict(statuses),
-            'token_usage': tokens, 'unknown_usage_attempts': unknown_usage,
+            'token_usage': token_counts(counts), 'unknown_usage_attempts': unknown_usage,
             'native_cli_tools_observed': native_tools,
             'context_bytes':dict(components),
             'measurements': {key: distribution(values) for key, values in timing.items()}}

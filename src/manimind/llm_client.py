@@ -759,7 +759,13 @@ def _codex_request(*, route: LLMRouteConfig, payload: dict) -> dict:
             raise LLMRequestError('codex_cli_completion_unknown', metadata=transport)
         usage = {}
         for event in completions.values():
-            for name, value in (event.get('usage') or {}).items():
+            turn = event.get('usage')
+            if not isinstance(turn, dict) or any(type(turn.get(key)) is not int or turn[key] < 0
+                                                  for key in ('input_tokens', 'output_tokens')):
+                # Never price a multi-turn invocation from only the reported turns.
+                usage.clear()
+                break
+            for name, value in turn.items():
                 if type(value) is int:
                     usage[name] = usage.get(name, 0) + value
         usage['input_tokens_details'] = {'cached_tokens': usage.get('cached_input_tokens')}
