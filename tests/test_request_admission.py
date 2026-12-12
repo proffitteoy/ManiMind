@@ -16,7 +16,7 @@ from test_execution_control import plan, scope
 from test_request_reconciliation import decision, reconcile, unknown
 from manimind import execution_control as control
 from manimind import request_admission as admission
-from manimind.llm_client import LLMRequestError, _http_failure, _post_json
+from manimind.llm_client import LLMRequestError, _post_json
 
 
 def policy(monkeypatch, tmp_path, **values):
@@ -345,9 +345,9 @@ def test_hard_quota_429_blocks_route_without_retry_and_reset_is_explicit(plan,tm
 @pytest.mark.parametrize('code,kind,retryable',[(400,'protocol',False),(503,'overload',True),(401,'authentication',False)])
 def test_provider_failure_kind_distinguishes_protocol_capacity_and_auth(code,kind,retryable):
     body = {'error':{'code':'model_overloaded' if code==503 else 'invalid_request'}}
-    result = _http_failure(code,{},json.dumps(body))
+    result = admission.http_failure(code,{},json.dumps(body))
     assert result['provider_error_kind']==kind
-    assert (result['provider_error_kind'] in {'rate_limit','overload'})==retryable
+    assert result['retryable'] == retryable
 
 
 def test_request_and_token_rates_are_enforced_without_unbounded_cli_claims(plan,tmp_path,monkeypatch):

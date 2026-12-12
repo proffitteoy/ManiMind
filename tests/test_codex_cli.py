@@ -337,6 +337,8 @@ def test_explicit_cli_capacity_rejection_is_retryable_without_unknown_results(pl
     assert len(sends)==2
     with sqlite3.connect(Path(plan.runtime_layout.project_context_dir)/'request-ledger.sqlite3') as db:
         statuses=[row[0] for row in db.execute('SELECT status FROM attempts ORDER BY id')]
+        first = db.execute('SELECT metadata FROM attempts ORDER BY id LIMIT 1').fetchone()[0]
+    assert json.loads(first)['provider_error_kind'] == 'overload'
     assert statuses==(['rejected','succeeded'] if recovers else ['rejected','rejected'])
 
 
