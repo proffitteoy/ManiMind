@@ -55,6 +55,8 @@ def test_slow_first_observation_leaves_keyboard_responsive(plan, tmp_path, monke
         async with app.run_test(size=(80, 30)) as pilot:
             try:
                 assert await asyncio.to_thread(entered.wait, 2)
+                for name in ('brief-pane', 'narrative-route', 'listening-checks', 'advanced', 'stop', 'import-script'):
+                    assert not app.query_one('#'+name).display
                 await asyncio.wait_for(pilot.press('f8'), timeout=1)
                 assert app.theme == 'textual-light'
                 assert '正在读取' in str(app.query_one('#summary').render())
@@ -112,9 +114,18 @@ def test_console_mounts_and_dispatches_explicit_continue_without_model_calls(pla
             await pilot.click('#continue')
             await settle(pilot)
             assert commands==['run-to-review']
+            stop = Path(plan.runtime_layout.project_context_dir)/'stop-requested'
+            assert not app.query_one('#stop').display
+            app.request_stop()
+            assert not stop.exists()
+            app.launching = True
+            app.render_state()
+            await settle(pilot)
+            assert app.query_one('#stop').display
             await pilot.click('#stop')
             await settle(pilot)
-            assert (Path(plan.runtime_layout.project_context_dir)/'stop-requested').exists()
+            assert stop.exists()
+            app.launching = False
     asyncio.run(exercise())
 
 
@@ -133,7 +144,12 @@ def test_listening_confirmations_reset_when_the_bound_audio_changes(plan,tmp_pat
     async def exercise():
         async with app.run_test(size=(160,70)) as pilot:
             await settle(pilot)
+            assert app.query_one('#continue').disabled
+            await pilot.press('f5')
+            assert not str(app.query_one('#error').render())
             app.query_one('#listen-whole_recording',Checkbox).value=True
+            await settle(pilot)
+            assert not app.query_one('#continue').disabled
             state['binding']='wave-two';_write_json(state_path(plan),state)
             app.refresh_state();await settle(pilot)
             assert not app.query_one('#listen-whole_recording',Checkbox).value
@@ -226,7 +242,11 @@ def test_reading_history_cannot_approve_the_active_checkpoint(narrative_plan, tm
             assert app.query_one('#continue', Button).disabled
             await pilot.press('f2')
             await settle(pilot)
-            assert app.view_stage == 'narrative' and not app.query_one('#continue', Button).disabled
+            assert app.view_stage == 'narrative' and app.query_one('#continue', Button).disabled
+            assert 'F2' not in str(app.query_one('#decision').render())
+            app.query_one('#narrative-route', Select).value = 'A'
+            await settle(pilot)
+            assert not app.query_one('#continue', Button).disabled
     asyncio.run(exercise())
 
 
@@ -317,6 +337,88 @@ def test_manuscript_version_and_primary_action_stay_visible(narrative_plan,tmp_p
             assert primary.display and primary.disabled and '执行中' in str(primary.label)
             app.select_stage('audio');await settle(pilot)
             assert not app.query_one('#manuscript-status').display
+    asyncio.run(exercise())
+
+
+def test_initialized_project_still_offers_the_required_brief(plan, tmp_path, monkeypatch):
+    from manimind.production_control import ensure_control, state_path
+    state_path(plan).unlink()
+    ensure_control(plan)
+    monkeypatch.setattr('manimind.console.load_project_plan', lambda _:plan)
+    app = ProductionConsole(tmp_path/'manifest.json', 'initialized')
+    monkeypatch.setattr(app, 'execute_child', lambda *_:pytest.fail('missing brief'))
+    async def exercise():
+        async with app.run_test(size=(100, 40)) as pilot:
+            await settle(pilot)
+            assert app.shown_state['checkpoint_id']
+            assert app.query_one('#brief-pane').display and not app.query_one('#continue').display
+            assert not app.query_one('#use-script').display
+            assert '已有讲稿' not in str(app.query_one('#decision').render())
+    asyncio.run(exercise())
+
+
+def test_fresh_workbench_can_use_a_manuscript_without_starting_production(plan, tmp_path, monkeypatch):
+    from manimind.production_control import state_path, load_control
+    state_path(plan).unlink()
+    plan.source_bundle.creative_brief = {}
+    source = tmp_path/'原稿.md'
+    source.write_text('保留这篇讲稿的原文。', encoding='utf-8')
+    monkeypatch.setattr('manimind.console.load_project_plan', lambda _:plan)
+    app = ProductionConsole(tmp_path/'manifest.json', 'new-script')
+    monkeypatch.setattr(app, 'execute_child', lambda *_:pytest.fail('must wait for approval'))
+    async def exercise():
+        async with app.run_test(size=(100, 40)) as pilot:
+            await settle(pilot)
+            assert app.query_one('#use-script').display and app.query_one('#brief-pane').display
+            assert not app.query_one('#pending-request').display
+            app.query_one('#use-script').active_effect_duration = 0
+            app.query_one('#use-script').press()
+            await settle(pilot)
+            assert app.query_one('#import-path').has_focus and not state_path(plan).exists()
+            app.query_one('#import-path').value = str(source)
+            app.query_one('#use-script').press()
+            await settle(pilot)
+            assert load_control(plan)['checkpoint'] == 'script'
+            assert not app.query_one('#brief-pane').display and not app.query_one('#use-script').display
+            assert '保留这篇讲稿的原文' in app.query_one('#work').text
+    asyncio.run(exercise())
+
+
+def test_delivery_shows_playback_and_only_the_selected_bill_fields(plan, tmp_path, monkeypatch):
+    from textual.widgets import Select
+    monkeypatch.setattr('manimind.console.load_project_plan', lambda _:plan)
+    app = ProductionConsole(tmp_path/'manifest.json', 'finished')
+    current = app._observer.snapshot()
+    current.update(status='complete', action='delivery', delivery={'archive':{'path':str(tmp_path)}},
+                   available_actions=['return', 'reconcile_request'], delivery_paths=[str(tmp_path)],
+                   shots=[{'shot_id':'s05'}], media_issues={'s05':'layout_evidence_incomplete'},
+                   unsettled_requests=[{'attempt_id':9, 'kind':'cost', 'status':'succeeded'}])
+    app._observer.model.reconcile(current)
+    monkeypatch.setattr(app._observer, 'snapshot', lambda **kw:current)
+    monkeypatch.setattr(app, 'execute_child', lambda *_:pytest.fail('already delivered'))
+    async def exercise():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            assert '已交付' in str(app.query_one('#summary').render())
+            assert '0/1' not in str(app.query_one('#summary').render())
+            assert all(app.query_one('#'+name).display for name in ('play', 'open', 'records'))
+            assert not any(app.query_one('#'+name).display for name in ('continue', 'stop', 'settlement-amount'))
+            await pilot.press('f5')
+            app.query_one('#advanced').collapsed = False
+            app.query_one('#pending-request', Select).value = '9'
+            await settle(pilot)
+            assert app.query_one('#settlement-amount').display
+            assert not any(app.query_one('#'+name).display for name in ('duplicate-cost', 'resolution', 'response-path'))
+            assert app.query_one('#resolution', Select).value == 'settle_cost'
+            assert '镜头编号' in str(app.query_one('#impact').render())
+            app.select_stage('batch')
+            await settle(pilot)
+            assert '缺少完整布局记录' in app.query_one('#work').text
+            feedback = app.query_one('#feedback')
+            feedback.load_text('s05 标签太小，不要重做整稿配音')
+            assert app.rework_target() == ('batch', None, 's05')
+            feedback.load_text('  重做整稿配音  ')
+            assert app.rework_target() == ('audio', None, None)
     asyncio.run(exercise())
 
 
@@ -458,11 +560,13 @@ def test_fullscreen_entry_and_exit_clear_the_viewport_only_on_a_tty(tmp_path, mo
     monkeypatch.setattr('sys.stdout', output)
     monkeypatch.setenv('TERM', term)
     monkeypatch.delenv('NO_COLOR', raising=False)
-    fake_controller = SimpleNamespace(snapshot=lambda:None, plain_summary=lambda:'已退出工作台', log_path=tmp_path/'log')
+    fake_controller = SimpleNamespace(snapshot=lambda:pytest.fail('exit must not read media'),
+                                     plain_summary=lambda:'已退出工作台', log_path=tmp_path/'log')
     monkeypatch.setattr('manimind.console.ProductionConsole', lambda *a:SimpleNamespace(run=lambda:None, controller=fake_controller))
     run_console(tmp_path/'manifest.json', 'clear-screen')
     assert output.getvalue().count('\x1b[2J\x1b[H') == clears
     assert '\x1b[3J' not in output.getvalue()
+    assert str(fake_controller.log_path) not in output.getvalue()
 
 
 def test_opening_a_verified_archive_directory_uses_the_native_opener(tmp_path,monkeypatch):
@@ -565,6 +669,12 @@ def test_unknown_audio_request_opens_reconciliation_instead_of_starting(narrativ
             assert str(primary.label)=='处理请求 1' and not primary.disabled
             assert '尚未开始配音' in str(app.query_one('#decision',Static).render())
             assert app.shown_state['blocking_requests'][0]['attempt_id']==1
+            source.write_text('讲稿在核对请求前再次保存。', encoding='utf-8')
+            app.refresh_state()
+            await settle(pilot)
+            assert app.shown_state['manuscript']['matches'] is False
+            assert str(primary.label)=='处理请求 1' and not primary.disabled
+            assert '请求 1' in str(app.query_one('#decision',Static).render())
             await pilot.press('f5');await settle(pilot)
             assert not app.query_one('#advanced',Collapsible).collapsed
             assert app.query_one('#pending-request',Select).value=='1'
