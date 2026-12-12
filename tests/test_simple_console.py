@@ -154,6 +154,22 @@ def test_redirected_frame_progress_is_throttled_and_still_identifies_the_shot():
     assert '\x1b[' not in output.getvalue()
 
 
+def test_plain_retries_merge_per_shot_and_keep_changes_and_outcomes():
+    import io
+    output = io.StringIO()
+    display = ui.ProgressDisplay('画面制作', part='batch', stream=output)
+    for sid, reason in [('s1','布局'), ('s2','布局'), ('s1','布局'), ('s1','时长'), ('s1','布局')]:
+        display.update('[manimind-progress] '+json.dumps(dict(kind='task', task='render.'+sid+'.html',
+            shot_id=sid, label='修正当前候选', state='retrying', detail=reason)))
+    display.update('[manimind-progress] '+json.dumps(dict(kind='task', task='render.s1.html',
+        shot_id='s1', label='渲染结束', state='completed')))
+    display.close()
+    text = output.getvalue()
+    notices = [line for line in text.splitlines() if '自动返修' in line]
+    assert len(notices) == 3 and '时长' in notices[2] and '渲染结束' in text
+    assert '布局 3 次' in text and '时长 1 次' in text
+
+
 def test_incomplete_or_malformed_progress_cannot_stop_the_production_view(monkeypatch):
     import io
     from rich.console import Console
@@ -264,6 +280,137 @@ def test_blocked_spoken_reader_shows_concrete_audit_without_starting_production(
     assert (state_path(plan).read_bytes(),reading.read_bytes())==before
 
 
+@pytest.mark.parametrize('with_script', [False, True])
+def test_questions_and_unknown_commands_are_read_only(plan, tmp_path, monkeypatch, with_script):
+    from test_executor_review_flow import _install_executor_stubs
+    from manimind.production_graph import snapshot
+    manifest = mount(plan, tmp_path, monkeypatch)
+    if with_script:
+        _install_executor_stubs(monkeypatch)
+        assert advance(plan, 'one', str(manifest))['checkpoint'] == 'script'
+    before = load_control(plan), snapshot(plan)
+    answers = iter(['怎么看讲稿？', 'status', '状太', '修改', '', '退出'])
+    ui.run_console(manifest, 'one', read=lambda _: next(answers), open_file=lambda _:None,
+                   run_part=lambda *_:pytest.fail('a question must not dispatch work'))
+    assert load_control(plan) == before[0]
+    assert getattr(snapshot(plan), 'config', None) == getattr(before[1], 'config', None)
+
+
+def test_plain_help_does_not_regenerate_review_page(plan, tmp_path, monkeypatch):
+    from test_executor_review_flow import _install_executor_stubs
+    _install_executor_stubs(monkeypatch)
+    manifest = mount(plan, tmp_path, monkeypatch)
+    advance(plan, 'one', str(manifest))
+    answers = iter(['帮助', '', '怎么看讲稿？', '退出'])
+    def read(prompt):
+        monkeypatch.setattr(ui, 'status', lambda *_:pytest.fail('unnecessary status query'))
+        monkeypatch.setattr(ui, 'review_page', lambda *_a, **_kw:pytest.fail('repeated page'))
+        return next(answers)
+    ui.run_console(manifest, 'one', read=read, open_file=lambda _:None,
+                   run_part=lambda *_:pytest.fail('help must not execute'))
+
+
+def test_plain_feedback_can_target_a_shot_with_an_empty_manifest(plan, tmp_path, monkeypatch):
+    from manimind.console_controller import ConsoleController
+    manifest = mount(plan, tmp_path, monkeypatch)
+    current = dict(ui.status(plan), status='waiting_for_human', checkpoint='final', action='final',
+                   targets=[], shots=[{'shot_id':'s05'}, {'shot_id':'s050'}])
+    plan.segments = []
+    monkeypatch.setattr(ui, 'status', lambda _:current)
+    monkeypatch.setattr(ui, 'review_page', lambda *a,**kw:manifest)
+    monkeypatch.setattr(ui, 'rework_preview', lambda *a,**kw:None)
+    submitted = []
+    monkeypatch.setattr(ConsoleController, 'submit', lambda self,action,shown,**kw:submitted.append((action,kw)))
+    answers = iter(['修改 s05的标签太小', '退出'])
+    ui.run_console(manifest, 'one', read=lambda _:next(answers), open_file=lambda _:None, run_part=lambda *_:None)
+    assert submitted == [('return', dict(checkpoint='final', reason='s05的标签太小', segment_id=None, shot_id='s05'))]
+    current['targets'] = ['s05']
+    answers = iter(['修改 s09 的字幕', '修改 s05 和 s050', '退出'])
+    ui.run_console(manifest, 'one', read=lambda _:next(answers), open_file=lambda _:None,
+                   run_part=lambda *_:pytest.fail('never fall back to a different target'))
+    assert len(submitted) == 1
+
+
+def test_plain_feedback_accepts_a_segment_with_a_distinct_shot_id(plan, tmp_path, monkeypatch):
+    from manimind.console_controller import ConsoleController
+    manifest = mount(plan, tmp_path, monkeypatch)
+    current = dict(ui.status(plan), status='ready', action='batch', targets=[],
+                   shots=[{'shot_id':'shot-01', 'segment_id':'s1'}])
+    monkeypatch.setattr(ui, 'status', lambda _:current)
+    monkeypatch.setattr(ui, 'rework_preview', lambda *a, **kw:None)
+    submitted = []
+    monkeypatch.setattr(ConsoleController, 'submit', lambda self, action, shown, **kw:submitted.append(kw))
+    answers = iter(['修改 s1 段落画面', '退出'])
+    ui.run_console(manifest, 'one', read=lambda _:next(answers), run_part=lambda *_:None)
+    assert submitted == [dict(checkpoint='batch', reason='s1 段落画面', segment_id='s1', shot_id=None)]
+
+
+def test_plain_stages_use_verified_shots_without_rebinding_commands(plan, tmp_path, monkeypatch, capsys):
+    from manimind import console_controller as controller
+    manifest = mount(plan, tmp_path, monkeypatch)
+    shots = [{'shot_id':'s05', 'title':'定义'}]
+    shown = dict(ui.status(plan), action='batch', shots=shots)
+    verified = dict(shown, rendered_tasks=['render.s05.html'], target_version='new-version',
+                    current_versions={'storyboard':{'version':'board'}}, request_results={16:'succeeded'})
+    event = dict(kind='request', task='render.s05.html', label='画面请求', part='batch',
+                 state='waiting_model', attempt_id=16)
+    journal = Path(plan.runtime_layout.project_context_dir)/'progress-events.jsonl'
+    journal.write_text(json.dumps(event)+'\n', encoding='utf-8')
+    monkeypatch.setattr(ui, 'status', lambda _:shown)
+    monkeypatch.setattr(controller, 'status', lambda *a, **kw:verified)
+    monkeypatch.setattr('manimind.production_assets.read_version', lambda ref:{'shots':shots})
+    monkeypatch.setattr(controller, '_media_valid', lambda *a, **kw:True)
+    submitted = []
+    monkeypatch.setattr(controller.ConsoleController, 'continue_command',
+                        lambda self, current, **kw:submitted.append(current['target_version']))
+    answers = iter(['阶段 画面制作', '阶段 镜头规划', '历史 画面制作', '继续', '退出'])
+    ui.run_console(manifest, 'one', read=lambda _:next(answers), run_part=lambda *_:None)
+    output = capsys.readouterr().out
+    assert output.count('当前版本就绪 1/1 镜') == 2
+    assert '画面请求 · 执行结束' in output
+    assert submitted == [shown['target_version']]
+
+
+def test_plain_query_skips_estimates_and_ledger_totals_but_keeps_versions(plan, monkeypatch):
+    from manimind import production_control
+    full = production_control.status(plan)
+    def unexpected(*args, **kwargs):
+        pytest.fail('looking at the prompt must not plan production or total the ledger')
+    for name in ('sync_routes', 'work_list', 'ledger_summary'):
+        monkeypatch.setattr(production_control, name, unexpected)
+    short = ui.status(plan)
+    for key in ('status', 'action', 'available_actions', 'checkpoint_id', 'target_version',
+                'pending_requests', 'blocking_requests', 'unsettled_requests'):
+        assert short[key] == full[key]
+
+
+def test_visual_target_choices_use_shot_titles_and_recording_times(plan, tmp_path, capsys):
+    import wave
+    audio = tmp_path/'voice.wav'
+    with wave.open(str(audio), 'wb') as stream:
+        stream.setparams((1,2,100,0,'NONE','not compressed'))
+        stream.writeframes(bytes(500))
+    current = {'action':'final', 'audio_master':str(audio), 'shots':[
+        dict(shot_id='s05',title='定义',start_sample=0,end_sample=100),
+        dict(shot_id='s06',title='例子',start_sample=100,end_sample=250)]}
+    assert ui._target(plan, current, '标签太小', lambda _: '2') == 's06'
+    output = capsys.readouterr().out
+    assert 's06' in output and '例子' in output and '1.0–2.5 秒' in output
+
+
+def test_plain_new_project_loads_existing_markdown_without_generation(plan, tmp_path, monkeypatch):
+    manifest = mount(plan, tmp_path, monkeypatch)
+    state_path(plan).unlink()
+    plan.source_bundle.creative_brief = {}
+    source = tmp_path/'已有 讲稿.md'
+    source.write_text('请保留这份讲稿。', encoding='utf-8')
+    answers = iter([f'使用讲稿 "{source}"', '退出'])
+    ui.run_console(manifest, 'first', read=lambda _:next(answers), open_file=lambda _:None,
+                   run_part=lambda *_:pytest.fail('manual script still needs approval'))
+    assert load_control(plan)['checkpoint'] == 'script'
+    assert ui._read(plan,'narration.script')['full_narration'] == source.read_text(encoding='utf-8')
+
+
 def test_wait_exit_and_reopen_never_start_production(plan, tmp_path, monkeypatch):
     from test_executor_review_flow import _install_executor_stubs
     _install_executor_stubs(monkeypatch)
@@ -308,7 +455,7 @@ def test_natural_feedback_targets_one_segment_and_preserves_upstream_approvals(p
     from production_fixtures import freeze_control
     freeze_control(plan,state)
     plan.production_context=None
-    answers = iter(['第二段标签太小，其余保留','退出'])
+    answers = iter(['修改 第二段标签太小，其余保留','退出'])
     calls = []
     ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=lambda _:None,
                    run_part=lambda *args:calls.append(args[-1]))
@@ -325,7 +472,7 @@ def test_ambiguous_multi_segment_feedback_does_not_start_rework(plan, tmp_path, 
     state = load_control(plan)
     state.update(status='waiting_for_human',checkpoint='batch',action='batch',next_action='batch',targets=['s1','s2'])
     _write_json(state_path(plan),state)
-    answers = iter(['标签太小','退出'])
+    answers = iter(['修改 标签太小','退出'])
     ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=lambda _:None,
                    run_part=lambda *args:pytest.fail('ambiguous scope must not execute'))
     assert not load_control(plan)['feedback']
@@ -581,7 +728,7 @@ def test_stale_audio_can_reopen_and_reject_continue_without_rebinding(
     timeline_before = timeline_path(plan).read_bytes() if timeline_path(plan).exists() else None
     opened = []
     for _ in range(2):
-        answers = iter(['继续', '第1段 时间：0-2.5', '退出'])
+        answers = iter(['继续', '修改 第1段 时间：0-2.5', '退出'])
         ui.run_console(manifest, 'reopened', read=lambda _:next(answers), open_file=opened.append,
                        run_part=lambda *args:pytest.fail('stale review must not execute'))
     assert len(opened) == 2
@@ -604,7 +751,7 @@ def test_stale_audio_accepts_return_and_preserves_script_and_wave(
     before = load_control(plan)
     wave_before = audio.read_bytes()
     calls = []
-    answers = iter([feedback, '退出'])
+    answers = iter(['修改 ' + feedback, '退出'])
     ui.run_console(manifest, 'reopened', read=lambda _:next(answers), open_file=lambda _:None,
                    run_part=lambda *args:calls.append(args[-1]))
     result = load_control(plan)
@@ -618,10 +765,15 @@ def test_stale_audio_accepts_return_and_preserves_script_and_wave(
     assert record['checkpoint'] == 'audio' and record['reason'] == feedback and record['segment_id'] == target
 
 
-def test_new_project_console_collects_the_goal_without_starting_production(plan, tmp_path, monkeypatch):
+@pytest.mark.parametrize('initialized', [False, True])
+def test_new_project_console_collects_the_goal_without_starting_production(plan, tmp_path, monkeypatch, initialized):
     from manimind import workflow
     from manimind.bootstrap import build_runtime_layout
+    from manimind.production_control import ensure_control
     state_path(plan).unlink()
+    if initialized:
+        ensure_control(plan)
+    before = ui.status(plan)['checkpoint_id']
     manifest = tmp_path / 'new-project.json'
     manifest.write_text(json.dumps(plan.to_dict(), ensure_ascii=False), encoding='utf-8')
     monkeypatch.setattr(workflow, 'build_runtime_layout', lambda project: build_runtime_layout(project, root=tmp_path))
@@ -631,7 +783,10 @@ def test_new_project_console_collects_the_goal_without_starting_production(plan,
     brief = json.loads(manifest.read_text(encoding='utf-8'))['source_bundle']['creative_brief']
     assert brief == {'central_question': '为什么要观察多个尺度？', 'communication_goal': '理解环的出现与消失。'}
     from manimind.production_graph import database_path
-    assert not database_path(plan).exists() and not state_path(plan).exists()
+    assert database_path(plan).exists() == initialized
+    if not initialized:
+        assert not state_path(plan).exists()
+    assert ui.status(plan)['checkpoint_id'] == before
 
 
 @pytest.mark.parametrize('answers', [['退出'], ['问题', '退出'], ['问题', ' ']])
@@ -649,7 +804,7 @@ def test_new_project_console_can_exit_without_saving_or_running(plan, tmp_path, 
     assert manifest.read_bytes() == before and not state_path(plan).exists()
 
 
-def test_blocked_console_and_reader_show_detailed_error_once_without_changing_state(plan,tmp_path,monkeypatch,capsys):
+def test_blocked_console_summarizes_once_and_reader_keeps_diagnostics(plan,tmp_path,monkeypatch,capsys):
     from manimind.failure import failure_summary
     manifest=mount(plan,tmp_path,monkeypatch)
     detail='swiss_segment_coverage_mismatch:'+json.dumps({
@@ -668,10 +823,8 @@ def test_blocked_console_and_reader_show_detailed_error_once_without_changing_st
     ui.run_console(manifest,'one',read=lambda _:next(answers),open_file=lambda _:None,
                    run_part=lambda *_:pytest.fail('viewing diagnostics must not execute production'))
     output=capsys.readouterr().out
-    assert output.count('错误分类：')==output.count('具体原因：')==1
-    assert '数据契约校验失败' in output and 'schema_validation_failed' in output
-    assert 'missing_segment_ids' in output and 'visual-2' in output and 'source-block' in output
-    assert str(failure) in output
+    assert output.count('已暂停') == 1 and '诊断' in output
+    assert 'schema_validation_failed' not in output and 'missing_segment_ids' not in output
     page=ui.review_page(plan,current).read_text(encoding='utf-8')
     assert '具体错误与完整诊断' in page and 'visual-2' in page and 'source-block' in page
     assert '&lt;script&gt;' in page and '<script>' not in page

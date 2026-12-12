@@ -7,6 +7,7 @@ import time
 from collections import deque
 import json
 import os
+from functools import partial
 from pathlib import Path
 import re
 import shutil
@@ -17,12 +18,22 @@ from .audio_timeline import timeline_path
 from .bootstrap import sanitize_identifier
 from .workflow import load_project_plan
 from .production_control import (_read, load_control,
-                                 project_lock, rework_preview, status)
+                                 project_lock, rework_preview, status as production_status)
 
 from .execution_control import PART_LABELS
+
+status = partial(production_status, summary=True)
 PARTS = {**PART_LABELS, 'script':'完整讲稿', 'audio':'完整配音', 'final':'最终成片'}
 CONTINUE = {'继续', 'c', 'continue'}
 EXIT = {'退出', 'q', 'quit', 'exit'}
+
+RETRY_REASONS = {
+    'swiss_head_and_chart_required': '补齐画面标题和图表',
+    'swiss_cue_changes_chassis': '修正动画对固定布局的影响',
+    'swiss_css_changes_chassis': '修正样式对固定布局的影响',
+    'swiss_slot_required': '补齐画面内容',
+    'swiss_composition_components_required': '补齐图表组件',
+}
 
 AUDIO_ISSUES = {'adjacent_loudness_drift':'与前块响度差超过6 dB',
                 'calibrated_loudness_drift':'安全增益匹配后仍与校准响度相差超过6 dB',
@@ -117,8 +128,8 @@ def review_page(plan, current, *, audio_review_error=None):
     correspondence_error = current.get('status')=='blocked' and 'shot_audio_text_correspondence_required' in str(current.get('error') or '')
     instruction = ('审核依据已失效。请回到终端提交音频修改意见，或输入“退出”；“继续”不会批准旧版本。'
                    if audio_review_error else '请先试听疑点范围，核对正文与录音的对应；继续不会补齐缺失语音。'
-                   if correspondence_error else '复查后回到终端：直接输入路线 ID，或输入“选择路线 ID”。也可以写修改意见或退出；“继续”不会代选路线。'
-                   if checkpoint == 'narrative' else '复查后回到终端：输入“继续”，或直接写修改意见。也可以退出，之后再继续。')
+                   if correspondence_error else '复查后输入路线 ID，或输入“修改 具体意见”。'
+                   if checkpoint == 'narrative' else '复查后输入“继续”确认，或输入“修改 具体意见”。')
     body = [f'<h1>{esc(label)}</h1>', '<p>'+instruction+'</p>']
     if checkpoint == 'storyboard':
         for issue in current.get('issues',[]):
@@ -253,7 +264,7 @@ def review_page(plan, current, *, audio_review_error=None):
         if pair.get('loudness_db') is not None:
             body.append(f'<p>最后候选与前块响度相差 {pair["loudness_db"]:.2f} dB（上限 6 dB）。</p>')
         link(diagnostic.get('log_path'), '打开候选测量与完整失败日志')
-        body.append('<p>资料与讲稿的批准保留。'+('可在终端写“全片配音”及具体修改意见，退回后按整稿重录；也可以定位到某段说明问题。' if audio_review_error else '修复后重开终端再继续；这里不会启动配音或调用模型。')+'</p>')
+        body.append('<p>资料与讲稿的批准保留。'+('可在终端写“修改 全片配音”及具体意见，退回后按整稿重录；也可以定位到某段说明问题。' if audio_review_error else '修复后重开终端再继续；这里不会启动配音或调用模型。')+'</p>')
     elif checkpoint == 'audio':
         body.append('<p>请完整试听，检查发音、句间连贯、音色及语调；核对下列实测范围。输入“继续”即确认这些内容。显示的范围仍需结合试听核对，不代表逐词对齐。</p>')
         audio = current.get('audio_master')
@@ -273,7 +284,7 @@ def review_page(plan, current, *, audio_review_error=None):
             for number, mark in enumerate(span['sentences'], 1):
                 body.append(f'<p>范围{number}：{mark["start_seconds"]:.3f}–{mark["end_seconds"]:.3f}秒 · {esc(mark["text"])}</p>')
             if not span['sentences']:
-                body.append('<p>未获得可验证的文字时间边界，不能猜测对齐。可回终端输入“第N段 时间：0-3.5 | 3.5-7”，每个范围对应上文的一句（句号/问号/感叹号分句），秒数须来自试听。</p>')
+                body.append('<p>未获得可验证的文字时间边界，不能猜测对齐。可回终端输入“修改 第N段 时间：0-3.5 | 3.5-7”，每个范围对应上文的一句（句号/问号/感叹号分句），秒数须来自试听。</p>')
         body.append('</details>')
     if checkpoint=='audio':
         reading_path=Path(plan.runtime_layout.project_context_dir)/'spoken-narration.json'
@@ -302,11 +313,15 @@ def review_page(plan, current, *, audio_review_error=None):
 
 
 def _target(plan, current, feedback, read):
-    matches = [s.id for index,s in enumerate(plan.segments, 1)
-               if s.id in feedback or s.title in feedback or f'第{index}段' in feedback]
-    numbers = '一二三四五六七八九'
-    matches += [s.id for i,s in enumerate(plan.segments) if i < len(numbers) and f'第{numbers[i]}段' in feedback]
-    matches = list(dict.fromkeys(matches))
+    outline = _read(plan, 'narration.script').get('script_outline') or [
+        {'segment_id': s.id, 'title': s.title} for s in plan.segments]
+    titles = {s['segment_id']: s.get('title') or s.get('narration', '')[:24] for s in outline}
+    matches = []
+    for i, (sid, title) in enumerate(titles.items(), 1):
+        if (re.search(r'(?<![A-Za-z0-9_-])'+re.escape(sid)+r'(?![A-Za-z0-9_-])', feedback)
+                or title and title in feedback or f'第{i}段' in feedback
+                or i <= 9 and '第'+'一二三四五六七八九'[i-1]+'段' in feedback):
+            matches.append(sid)
     if len(matches) > 1:
         raise ValueError('一次只修改一个明确段落，请分别描述。')
     if matches:
@@ -314,14 +329,36 @@ def _target(plan, current, feedback, read):
     targets = current.get('targets', [])
     if len(targets) == 1:
         return targets[0]
-    options = targets or [s.id for s in plan.segments]
-    print('要改哪一段：'+'；'.join(f'{i}. {sid}' for i,sid in enumerate(options,1)))
-    choice = read('段落编号（退出可稍后处理）> ').strip()
-    if choice in EXIT:
+    visual = current.get('action') in {'batch', 'repair', 'final', 'delivery'}
+    shots = {s['shot_id']:s for s in current.get('shots', [])} if visual else {}
+    options = targets or list(shots) or list(titles)
+    if not options:
+        raise ValueError('没有可选段落。请在修改意见中指定镜头编号，或在配音页指定整稿。')
+    if len(options) == 1:
+        return options[0]
+    rate = None
+    if shots and current.get('audio_master'):
+        import wave
+        try:
+            with wave.open(str(current['audio_master']), 'rb') as audio:
+                rate = audio.getframerate()
+        except (OSError, EOFError, wave.Error):
+            pass
+    print('请选择要修改的镜头或段落。')
+    for i, sid in enumerate(options, 1):
+        shot = shots.get(sid, {})
+        label = shot.get('title') or titles.get(sid, '')
+        if rate and 'start_sample' in shot and 'end_sample' in shot:
+            label += f"  {shot['start_sample']/rate:.1f}–{shot['end_sample']/rate:.1f} 秒"
+        print(f'{i}. {sid}  {label}')
+    choice = read('序号或编号（退出可稍后处理）> ').strip()
+    if choice in options:
+        return choice
+    if choice.lower() in EXIT:
         return None
     if choice.isdigit() and 1 <= int(choice) <= len(options):
         return options[int(choice)-1]
-    raise ValueError('未识别段落，未提交修改。')
+    raise ValueError('未识别编号，未提交修改。')
 
 
 def _confirm_audio(plan, binding):
@@ -359,6 +396,7 @@ class ProgressDisplay:
         self.part = part or next((key for key,value in PARTS.items() if value==label), 'audio')
         self.label, self.state, self.project = label, 'started', self.clean(project)
         self.tasks, self.groups, self.resources = {}, {}, {}
+        self.retries = {}
         self.catalog = {str(shot['shot_id']):dict(shot) for shot in shots}
         self.notices, self.raw_tail = deque(maxlen=2), deque(maxlen=24)
         self.started = self.part_started = self.last_note = time.monotonic()
@@ -412,7 +450,7 @@ class ProgressDisplay:
         index,total = row.get('shot_index'),row.get('shot_total')
         number = f'分镜 {index:02d}/{total:02d}' if type(index) is int and type(total) is int else '分镜 '+shot
         title = row.get('shot_title') or shot
-        return number+' · '+(shot+' · ' if title!=shot else '')+title
+        return number if title == shot and number.endswith(' '+shot) else number+' · '+(shot+' · ' if title!=shot else '')+title
 
     def start(self):
         if self.tty and self.live is None:
@@ -457,6 +495,12 @@ class ProgressDisplay:
         self.tasks[key]=row
         return row
 
+    def _finish_retries(self, key):
+        counts = self.retries.pop(key, {})
+        if sum(counts.values()) > 1:
+            details = '、'.join(f'{reason} {count} 次' for reason, count in counts.items())
+            self.stream.write(f'{key} · 返修汇总 · {details}\n')
+
     def update(self, line):
         now = time.monotonic()
         if line is None:
@@ -497,14 +541,26 @@ class ProgressDisplay:
             elif kind=='group':self.groups[event['task']]=event
             else:self.notices.append(event['label']+(' · '+event['detail'] if event.get('detail') else ''))
             if not self.tty:
+                key = event.get('shot_id') or str(event.get('object_id') or event['task'])
+                if state == 'retrying':
+                    reason = event.get('detail') or event['label']
+                    reason = RETRY_REASONS.get(reason.partition(':')[0], reason)
+                    event['detail'] = reason
+                    counts = self.retries.setdefault(key, {})
+                    counts[reason] = counts.get(reason, 0) + 1
+                    if counts[reason] > 1:
+                        return True
+                elif state in {'completed','failed','cancelled'} and kind in {'task','artifact'}:
+                    self._finish_retries(key)
                 last = event.get('_logged_at',0)
                 transition=state in {'started','completed','failed','queued','waiting_model','retrying'}
                 if transition or now-last>=5:
                     verb={'started':'开始','completed':'完成','failed':'失败','queued':'排队','waiting_model':'等待模型',
                           'retrying':'自动返修','checking':'检查'}.get(state,'进度')
                     counts=f"{event['completed']:g}/{event['total']:g}{event.get('unit','项')}" if self.known(event) else event.get('detail','')
+                    detail = str(counts) if state == 'retrying' else event['label']+(' · '+str(counts) if counts else '')
                     self.stream.write(f'Part {self.part_number(event.get("part"))}/{len(self.parts)} · '
-                        f'{self.location(event)} · {verb} · {event["label"]}'+(' · '+str(counts) if counts else '')+'\n')
+                        f'{self.location(event)} · {verb} · {detail}\n')
                     self.stream.flush();event['_logged_at']=now
                 self.last_note=now
         return True
@@ -600,6 +656,9 @@ class ProgressDisplay:
     def close(self):
         if self._closed:return
         self._closed=True
+        for key in list(self.retries):
+            self._finish_retries(key)
+        self.stream.flush()
         if self.live is not None:
             self.live.stop();self.live=None
         if self.tty:
@@ -662,13 +721,12 @@ def _run_part(plan, manifest, session_id, command, *, shown=None):
     folder.mkdir(parents=True, exist_ok=True)
     log = folder/'console-execution.log'
     current = shown or status(plan)
-    print('开始处理；自动检查通过后继续，遇到需要你决定的停点或失败时停止。')
-    print('本次完整日志：'+str(log))
+    print('开始处理。完整日志：'+str(log))
     master=_read(plan,'storyboard.master') or {}
     shots=master.get('shots') or [{'shot_id':segment.id,'title':segment.title} for segment in plan.segments]
     catalog=[{'shot_id':shot['shot_id'],'shot_title':shot.get('title',shot['shot_id']),
         'shot_index':index+1,'shot_total':len(shots)} for index,shot in enumerate(shots)]
-    controller.snapshot()
+    controller.model.reconcile(controller.with_stages(current))
     parts = [row['key'] for row in controller.model.stages()]
     display = ProgressDisplay(PARTS.get(current.get('action'),'制作中'),part=current.get('action'),
         project=plan.title,shots=catalog,parts=parts,
@@ -702,6 +760,7 @@ def _run_part(plan, manifest, session_id, command, *, shown=None):
         summary.setdefault('reason',current.get('error_message',''))
         display.console.print(failure_panel(summary,title=f'Part {display.part_number()}/{len(parts)} · {display.label}',
             diagnostics=[current.get('error_ref'),str(log)],tail=list(display.raw_tail)))
+    return current
 
 
 def _request_details(pending):
@@ -738,7 +797,9 @@ def _request_list(current):
 def _reconcile_interactive(plan, current, session_id, read, attempt='', *, submit_command=None):
     """Collect an explicit decision; the existing command owns validation and writes."""
     from .production_control import command as submit
-    rows=_request_list(current)
+    rows = [*current.get('pending_requests', []), *current.get('unsettled_requests', [])]
+    if not attempt and len(rows) != 1:
+        _request_list(current)
     if not rows:return
     if 'reconcile_request' not in current.get('available_actions',[]):
         raise ValueError('当前有任务执行，请先停止本轮执行后再对账。')
@@ -750,15 +811,16 @@ def _reconcile_interactive(plan, current, session_id, read, attempt='', *, submi
     pending=next((row for row in rows if str(row['attempt_id'])==selected),None)
     if pending is None:raise ValueError('未知待核对请求编号：'+selected)
     _request_details(pending)
-    print('1 认领供应商完整响应（从文件读取原始 JSON）\n'
-          '2 已向供应商确认未执行\n3 结果无法确认，接受可能重复收费并允许重试\n'
-          '4 只登记账单（不解除未确认状态）')
-    choice=ask('选择处理方式 1/2/3/4')
-    if choice is None:return
+    if pending.get('kind') == 'cost':
+        choice = '4'
+    else:
+        print('1 认领供应商完整响应（原始 JSON 文件）\n2 已向供应商确认未执行\n'
+              '3 结果无法确认，接受可能重复收费并允许重试\n4 只登记账单')
+        choice=ask('选择处理方式 1/2/3/4')
+        if choice is None:return
     resolutions={'1':'response_received','2':'not_executed','3':'retry_authorized','4':'settle_cost'}
     if choice not in resolutions:raise ValueError('处理方式必须是 1、2、3 或 4。')
-    if pending.get('kind')=='cost' and choice!='4':
-        raise ValueError('此请求已有执行处置，只能登记账单。')
+
     data={key:pending[key] for key in ('attempt_id','operation_id','request_hash')}
     data['resolution']=resolutions[choice]
     if choice=='1':
@@ -790,18 +852,26 @@ def _reconcile_interactive(plan, current, session_id, read, attempt='', *, submi
 
 
 def _console_help(current):
-    print('常用命令：状态、帮助、查看、诊断、日志、请求列表、请求详情 编号、请求对账 编号、退出。')
-    print('阶段 阶段名 / 历史 阶段名：查看各阶段成果与执行记录。')
+    print('状态（status） / 阶段 阶段名 / 历史 阶段名 / 退出')
+    if current.get('pending_requests') or current.get('unsettled_requests'):
+        print('请求列表 / 请求详情 编号 / 请求对账 编号')
+    if current.get('error_ref'):
+        print('诊断 / 日志')
+    if current['status'] == 'complete' and current.get('delivery'):
+        print('播放成片 / 打开归档')
     if current['status']=='waiting_for_human' and current.get('checkpoint')=='narrative':
-        print('当前：输入路线 ID 或“选择路线 ID”确认；也可“导入路线 JSON路径”。')
-    elif current['status']=='complete':
-        print('已交付时可核对历史请求；尚未导出时输入“继续”导出正式交付。')
-    else:
-        print('继续：在人工停点表示批准当前版本，其余时候恢复执行。直接输入修改意见会退回对应内容。')
+        print('输入路线 ID 确认，或输入“导入路线 JSON路径”。')
+    elif current['status']=='waiting_for_human':
+        print('查看重新打开成果，继续表示批准当前版本。')
+    elif current['status']!='complete':
+        print('继续开始或恢复执行。')
+    if 'return' in current.get('available_actions', []) and (current.get('checkpoint') or current.get('feedback') or
+                                                           current.get('action') != 'facts'):
+        print('修改 具体意见，例如“修改 s05 标签太小”。提交后将启动返工。')
     if 'import_script' in current.get('available_actions',[]):
-        print('编辑讲稿 / 导入讲稿 [路径]：以你保存的正文为准；改稿会使后续录音与画面需要重做。')
+        print('编辑讲稿 / 导入讲稿 [路径]。改稿会使后续录音与画面需要重做。')
     if 'realign' in current.get('available_actions',[]):
-        print('重新对齐 / 更新时间 JSON路径：只更新时间，保留录音。')
+        print('重新对齐 / 更新时间 JSON路径，只更新时间，保留录音。')
 
 
 def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, run_part=None):
@@ -817,33 +887,45 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
             expected = controller.expected_snapshot
             controller.expected_snapshot = None
             return _run_part(p, path, session, child_command, shown=expected)
-    from .production_control import review_mode
-    print('ManiMind：自动推进技术步骤，在关键创作与试听处停下。输入“帮助”查看命令。')
-    print('人工停点：路线选择、讲稿、整稿试听、最终成片；其他步骤通过检查后自动推进。'
-          if review_mode()=='essential' else '逐步审核：每个指定停点等待复查后继续。')
+    print(f'ManiMind · {plan.title}')
     shown = None
     hints_shown = None  # Terminal-only display cache; never production state.
     failure_shown = None  # Current error reference only; reset on terminal restart.
     state_shown = None
+    current = None
+    initial = None
+    audio_review_error = None
     try:
-        initial = status(plan)
-        human_script = initial.get('script_import') or _read(plan, 'narration.script').get('production_quality', {}).get('human_authority')
-        if initial.get('narrative_first_required') and not plan.source_bundle.creative_brief and not human_script:
-            print('新项目先确定创作目标：填写后研究资料，再由你选择叙事路线。')
-            question = read('本期视频要回答的核心问题（输入“退出”取消） > ').strip()
-            if question.lower() in EXIT or not question:
-                print('尚未保存创作目标，项目未启动。')
-                return
-            goal = read('希望观众看完后理解什么（输入“退出”取消） > ').strip()
-            if goal.lower() in EXIT or not goal:
-                print('尚未保存创作目标，项目未启动。')
-                return
-            controller.set_brief(status(plan), question, goal)
-            plan = controller.plan
         while True:
-            current = status(plan)
+            reused = initial is not None and initial is current
+            current = initial or status(plan)
+            initial = None
+            fresh = controller.can_use_script(current)
+            if controller.needs_brief(current):
+                if fresh:
+                    print('从资料开始，或输入“使用讲稿 Markdown路径”直接审阅已有讲稿。')
+                question = read('本期视频要回答的核心问题（退出可取消） > ').strip()
+                if question.lower() in EXIT or not question:
+                    return
+                if question.startswith('使用讲稿 '):
+                    try:
+                        initial = controller.use_script(current, question[5:])
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        print(str(exc))
+                    continue
+                if question.lower() in {'帮助', '?', 'help', '状态', 'status'}:
+                    print('请填写核心问题和传播目标。'+('也可以使用已有讲稿。' if fresh else ''))
+                    initial = current
+                    continue
+                goal = read('希望观众看完后理解什么（退出可取消） > ').strip()
+                if goal.lower() in EXIT or not goal:
+                    return
+                controller.set_brief(current, question, goal)
+                plan = controller.plan
+                continue
             delivered=False
-            request_blocked=bool(current.get('pending_requests')) and 'request_result_unknown' in str(current.get('error') or '')
+            request_blocked=bool(current.get('blocking_requests')) or (
+                bool(current.get('pending_requests')) and 'request_result_unknown' in str(current.get('error') or ''))
             state_signature=(current['status'],current.get('action'),current.get('checkpoint'),
                              current.get('checkpoint_id'),current.get('target_version'))
             show_state=state_signature!=state_shown
@@ -854,48 +936,54 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
             waiting = current['status'] == 'waiting_for_human'
             # Transient reader state only: never migrate a stale receipt or
             # rebind its audio just because the console was reopened.
-            audio_review_error = None
+            if not reused:
+                audio_review_error = None
             if waiting:
-                try:
-                    prepare_audio_review(plan)
-                except (OSError,ValueError,RuntimeError) as exc:
-                    audio_review_error = str(exc)
-                current = status(plan)
-                page = review_page(plan, current, audio_review_error=audio_review_error)
-                signature = (current.get('binding'), current.get('samples_verified'), page.read_bytes())
-                if signature != shown:
-                    print(('音频审核依据已失效，请提交修改意见或退出。' if audio_review_error else
-                           f'已完成：{PARTS[current["checkpoint"]]}。本阶段执行结束，等待你复查。')+f'\n本地成果：{page}')
+                if not reused:
                     try:
-                        open_file(str(page))
-                    except OSError:
-                        print('请双击上面的文件在本地打开。')
-                    shown = signature
+                        if current['checkpoint'] == 'audio':
+                            prepare_audio_review(plan)
+                    except (OSError,ValueError,RuntimeError) as exc:
+                        audio_review_error = str(exc)
+                    page = review_page(plan, current, audio_review_error=audio_review_error)
+                    signature = (current.get('binding'), current.get('samples_verified'), page.read_bytes())
+                    if signature != shown:
+                        print(('音频审核依据已失效，请提交修改意见或退出。' if audio_review_error else
+                               f'请复查{PARTS[current["checkpoint"]]}。')+f'\n本地成果：{page}')
+                        try:
+                            open_file(str(page))
+                        except OSError:
+                            print('请双击上面的文件在本地打开。')
+                        shown = signature
             elif current['status'] == 'complete':
                 if any(t['id']=='package.delivery' and t['status']=='completed' for t in current.get('task_results',[])):
                     delivered=True
                     archive=(current.get('delivery') or {}).get('archive',{}).get('path')
                     if archive and shown!='delivered':print('成品归档：'+archive)
-                    if current.get('pending_requests') or current.get('unsettled_requests'):
-                        if shown!='delivered':
-                            print('全部完成。成果目录：'+plan.runtime_layout.output_dir)
-                            print('历史请求仍有待核对记录，未影响已完成的交付；可在这里对账或退出。')
-                            shown='delivered'
-                    else:
-                        print('全部完成。成果目录：'+plan.runtime_layout.output_dir)
-                        return
+                    if shown != 'delivered':
+                        print('已交付。'+('成果目录：'+plan.runtime_layout.output_dir if not archive else ''))
+                        if current.get('pending_requests'):
+                            print('有历史请求结果待核对，未影响已完成的交付。')
+                        shown = 'delivered'
                 elif show_state:print('最终成片已批准；输入“继续”导出正式交付。')
             else:
-                if show_state:print(('这一部分未完成，已停下。' if current['status']=='blocked' else '准备开始：')+PARTS.get(current['action'], current['action']))
+                if show_state and current['status'] not in {'blocked', 'running'}:
+                    print('准备开始：'+PARTS.get(current['action'], current['action']))
+                    if fresh:
+                        print('已有讲稿可输入“使用讲稿 Markdown路径”。')
                 failure_signature=(current.get('error_ref'),current.get('error_message'),current.get('error'))
                 if current['status']=='blocked' and failure_signature!=failure_shown:
                     from rich.console import Console
                     from .failure import failure_summary
                     summary=current.get('failure') or failure_summary(RuntimeError(current.get('error_message') or current.get('error') or 'unknown'))
-                    Console().print(failure_panel(summary,title=PARTS.get(current['action'],current['action'])))
-                    if current.get('error_ref'):print('完整诊断：'+str(current['error_ref']))
+                    if summary.get('human_action_required') is False:
+                        print(f"{PARTS.get(current['action'],current['action'])}已暂停。{summary['message']}")
+                        print('输入“继续”重试当前步骤，输入“诊断”查看详情。')
+                    else:
+                        Console().print(failure_panel(summary,title=PARTS.get(current['action'],current['action'])))
+                        if current.get('error_ref'):print('完整诊断：'+str(current['error_ref']))
                     failure_shown=failure_signature
-                if current['status']=='blocked' and (current['action'] in {'script','audio'} or correspondence_error):
+                if not reused and current['status']=='blocked' and (current['action'] in {'script','audio'} or correspondence_error):
                     page = review_page(plan,current)
                     signature = page.read_bytes()
                     if signature != shown:
@@ -918,7 +1006,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                         except OSError:
                             pass
                         shown = signature
-                if 'truncated' in (current.get('error') or ''):
+                if show_state and 'truncated' in (current.get('error') or ''):
                     print('模型服务未返回完整回答；输入继续可重新请求，历史用量保留。')
             hints_signature=(current['status'],current.get('action'),current.get('checkpoint'),
                              current.get('checkpoint_id'),current.get('target_version'),audio_review_error,
@@ -928,63 +1016,74 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
             if show_hints and waiting and current['checkpoint']=='audio':
                 print(('当前不能批准：'+audio_review_error if audio_review_error else
                        '请先完整试听，确认发音、句间连贯、音色、语调及实测时间范围。输入“继续”确认后进入分镜制作。'))
-            if show_hints and 'realign' in current.get('available_actions',[]):
+            if show_hints and current.get('action') == 'audio' and 'realign' in current.get('available_actions',[]):
                 print('也可输入“重新对齐”或“更新时间 <JSON路径>”，只更新时间，保留录音。')
-            if show_hints and 'reconcile_request' in current.get('available_actions', []):
-                print('当前请求被未确认结果阻塞，请先“请求对账 编号”。' if request_blocked else
-                      '账本另有待核对记录；仅拦截相同或重叠任务再次发送，不等于当前步骤失败。')
-                _request_list(current)
+            if show_hints and request_blocked:
+                rows = current.get('blocking_requests') or current['pending_requests']
+                print(f"上次请求结果未知。输入“请求对账 {rows[0]['attempt_id']}”核对，确认前不会重复发送。")
+            elif show_hints and current.get('pending_requests') and not delivered:
+                print('账本另有待核对记录。输入“请求列表”查看。')
             manuscript=None
             if show_hints and waiting and current['checkpoint'] == 'narrative':
                 options = _read(plan, 'narrative.options')
                 print('\n'.join(r['id']+'：'+r['title'] for r in options['routes']))
-                print('直接输入路线 ID，或输入“选择路线 ID”批准；也可“导入路线 JSON路径”批准修改后的route及可选content_selection。')
-            if 'import_script' in current.get('available_actions',[]):
+                print('输入路线 ID 确认并写稿，也可输入“修改 具体意见”。')
+            if 'import_script' in current.get('available_actions',[]) and current.get('action') == 'script':
                 manuscript,manuscript_base=_editable_script(plan,current)
-                if show_hints and (current.get('checkpoint')=='script' or current.get('action')=='script'):
+                if show_hints:
                     print(f'可亲自修改讲稿：{manuscript}\n输入“编辑讲稿”打开文件；保存后输入“导入讲稿”。正文以你为准，模型不再审核或改写。')
                     print('讲稿确认后输入“继续”开始配音。')
             hints_shown=hints_signature
-            prompt=('请求对账 编号 / 帮助 / 退出 > ' if delivered else
+            prompt=('播放成片 / 打开归档 / 帮助 / 退出 > ' if delivered else
+                    '请求对账 编号 / 帮助 / 退出 > ' if request_blocked else
                     '路线 ID / 帮助 / 退出 > ' if waiting and current['checkpoint']=='narrative' else
-                    '请求对账 编号 / 帮助 / 退出 > ' if current['status']=='blocked' and request_blocked else
-                    '继续（批准当前版本）/ 修改意见 / 帮助 / 退出 > ' if waiting else
-                    '继续（恢复执行）/ 帮助 / 退出 > ')
-            answer = read(prompt).strip()
-            if answer.lower() in EXIT:
-                print('已停在这里。下次运行同一条启动命令即可恢复。')
-                return
-            if not answer:
-                continue
-            try:
-                if answer in {'帮助','help','?'}:
+                    '继续（批准当前版本）/ 修改 具体意见 / 帮助 / 退出 > ' if waiting else
+                    ('继续（开始）' if fresh else '继续（恢复执行）')+' / 帮助 / 退出 > ')
+            while True:
+                answer = read(prompt).strip()
+                if answer.lower() in EXIT:
+                    return
+                if answer.lower() in {'帮助','help','?'}:
                     _console_help(current)
+                elif answer:
+                    break
+            try:
+                if answer.lower() in {'状态','status'}:
+                    initial = status(plan)
+                    state_label={'ready':'待开始','running':'执行中','blocked':'已暂停',
+                        'waiting_for_human':'等待你确认','complete':'已完成','cancelled':'已停止'}.get(initial['status'],initial['status'])
+                    print(f"{plan.title} · {state_label} · {PARTS.get(initial['action'],initial['action'])}")
                     continue
-                if answer=='状态':
-                    state_label={'ready':'待开始','running':'执行中','blocked':'因错误停止',
-                        'waiting_for_human':'等待你确认','complete':'已完成','cancelled':'已停止'}.get(current['status'],current['status'])
-                    print('项目：'+plan.project_id+' · 状态：'+state_label+' · 当前：'+PARTS.get(current['action'],current['action']))
-                    print('成果目录：'+plan.runtime_layout.output_dir)
-                    controller.snapshot()
-                    print(controller.plain_summary())
+                if answer.startswith('使用讲稿 '):
+                    initial = controller.use_script(current, answer[5:])
+                    continue
+                if delivered and answer in {'播放成片','打开归档'}:
+                    controller.model.snapshot = current
+                    open_file(controller.view_path('delivery', 'movie' if answer == '播放成片' else None))
+                    initial = current
                     continue
                 if answer.startswith('阶段 ') or answer.startswith('历史 '):
                     from .progress_model import STAGES
                     name = answer.split(' ', 1)[1].strip()
                     part = next((key for key, label in STAGES.items() if name in {key, label}), None)
                     if part is None:raise ValueError('阶段名称：'+'、'.join(STAGES.values()))
-                    controller.snapshot()
-                    print(controller.stage_text(part) if answer.startswith('阶段 ') else controller.model.details(part))
+                    history = answer.startswith('历史 ')
+                    result = controller.observe(part, tab='history-tab' if history else 'results-tab', history_all=history)
+                    print(result['text']['history' if history else 'work'])
+                    initial = current
                     continue
                 if answer in {'查看','诊断','日志'}:
-                    path=(review_page(plan,current,audio_review_error=audio_review_error) if answer=='查看' else
+                    path=(page if answer=='查看' and waiting else
+                          review_page(plan,current,audio_review_error=audio_review_error) if answer=='查看' else
                           Path(current.get('error_ref') or '') if answer=='诊断' else
                           Path(plan.runtime_layout.session_context_root)/sanitize_identifier(current.get('session_id') or session_id)/'console-execution.log')
                     if not path.is_file():raise ValueError('当前没有可打开的'+answer+'文件。')
                     print(str(path));open_file(str(path))
+                    initial = current
                     continue
                 if answer=='请求列表':
                     _request_list(current)
+                    initial = current
                     continue
                 if answer.startswith('请求详情 '):
                     selected=answer.removeprefix('请求详情 ').strip()
@@ -992,6 +1091,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                               if str(r['attempt_id'])==selected),None)
                     if row is None:raise ValueError('未知待核对请求编号：'+selected)
                     _request_details(row)
+                    initial = current
                     continue
                 if answer=='请求对账' or answer.startswith('请求对账 ') and answer.removeprefix('请求对账 ').strip().isdigit():
                     _reconcile_interactive(plan,current,session_id,read,answer.removeprefix('请求对账').strip(),
@@ -1028,7 +1128,7 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     if not isinstance(payload, dict) or set(payload) - {'route_id', 'route', 'content_selection'}:
                         raise ValueError('路线文件只接受route_id、route和content_selection。')
                     controller.submit('approve', current, **payload)
-                    run_part(plan, manifest, session_id, 'run-to-review')
+                    initial = run_part(plan, manifest, session_id, 'run-to-review')
                     continue
                 if answer.lower() in CONTINUE and manuscript is not None and current.get('action') == 'script':
                     from .production_control import script_for_editing
@@ -1048,27 +1148,32 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     print('已请求编辑器打开：'+target)
                     continue
                 if answer=='导入讲稿' or answer.startswith('导入讲稿 '):
+                    if manuscript is None and 'import_script' in current.get('available_actions', []):
+                        manuscript, manuscript_base = _editable_script(plan,current)
                     if manuscript is None:
                         raise ValueError('当前尚无可编辑的完整讲稿，请等待讲稿停点。')
-                    from .production_control import command as submit
                     path=(Path(answer.removeprefix('导入讲稿 ').strip().strip(chr(34)))
                           if answer.startswith('导入讲稿 ') else manuscript)
                     controller.submit('import_script', current,
                         base_sha256=manuscript_base,text=path.read_bytes().decode('utf-8-sig'))
-                    run_part(plan,manifest,session_id,'run-to-review')
+                    initial = run_part(plan,manifest,session_id,'run-to-review')
                     continue
                 if answer=='重新对齐':
                     controller.expected_snapshot = current
-                    run_part(plan,manifest,session_id,'production-realign')
+                    initial = run_part(plan,manifest,session_id,'production-realign')
                     continue
                 if answer.startswith('更新时间 '):
-                    from .production_control import command as submit
                     path=Path(answer.removeprefix('更新时间 ').strip().strip(chr(34)))
                     controller.submit('update_timing', current, **json.loads(path.read_text(encoding='utf-8-sig')))
                     continue
                 if answer.lower() in CONTINUE:
                     if delivered:
-                        print('交付已完成；待核对的历史请求可用“请求对账 编号”处理。')
+                        print('交付已完成，可直接播放成片。')
+                        initial = current
+                        continue
+                    if request_blocked:
+                        print('请先核对上次请求的结果。')
+                        initial = current
                         continue
                     if waiting and current['checkpoint'] == 'narrative':
                         print('请明确输入“选择路线 ID”或导入修改后的路线，系统不会代选。')
@@ -1085,8 +1190,9 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                         binding = _confirm_audio(plan, binding)
                     command = controller.continue_command(current, binding=binding,
                         listening_checks={'whole_recording': True} if current.get('checkpoint') == 'audio' else None)
-                    run_part(plan, manifest, session_id, command)
-                else:
+                    initial = run_part(plan, manifest, session_id, command)
+                elif answer.startswith('修改 ') or answer == '重做整稿配音':
+                    answer = answer.removeprefix('修改 ').strip()
                     checkpoint = current.get('checkpoint') if waiting else current['action']
                     checkpoint = {'repair':'batch', 'samples':'storyboard', 'delivery':'final'}.get(checkpoint, checkpoint)
                     if answer == '重做整稿配音':
@@ -1094,23 +1200,34 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     if audio_review_error and ('时间：' in answer or '时间:' in answer):
                         raise ValueError('审核依据已失效，不能只修改时间范围来沿用旧音频；请提交配音退回意见。')
                     whole_audio = checkpoint == 'audio' and any(word in answer for word in ('全片','整稿','完整配音','整条音轨'))
-                    sid = _target(plan, current, answer, read) if checkpoint in {'audio','batch','final'} and not whole_audio else None
-                    if checkpoint in {'audio','batch','final'} and sid is None and not whole_audio:
-                        return
+                    shot = sid = None
+                    if checkpoint in {'batch','final'}:
+                        segment_ids = {row['segment_id'] for row in controller.script_blocks()}
+                        shot = controller.feedback_shot(current, answer, segment_ids=segment_ids)
+                    if checkpoint in {'audio','batch','final'} and not (whole_audio or shot):
+                        sid = _target(plan, current, answer, read)
+                        if sid is None:
+                            return
                     if checkpoint == 'audio' and sid and controller.time_feedback(sid, answer, current):
                         print('时间已保存。请复查后输入继续。')
                         continue
-                    master = _read(plan, 'storyboard.master')
-                    shots = [s['shot_id'] for s in master.get('swiss_shots', []) if s['shot_id'] in answer and s['segment_id']==sid]
-                    shot = shots[0] if len(shots)==1 else None
-                    rework_preview(plan, checkpoint, sid, shot)
+                    if not shot and sid and checkpoint in {'batch','final'}:
+                        if any(s['shot_id'] == sid for s in current.get('shots', [])):
+                            shot, sid = sid, None
+                        else:
+                            master = _read(plan, 'storyboard.master')
+                            shots = [s for s in master.get('swiss_shots', []) if s['segment_id']==sid]
+                            shot = controller.feedback_shot({'shots':shots}, answer, segment_ids=segment_ids)
+                    rework_preview(plan, checkpoint, sid, shot, include_work=False)
                     print('本轮修改：'+(shot or sid or PARTS[checkpoint])+('；保留讲稿和音轨。' if checkpoint in {'batch','final'} else '。'))
                     controller.submit('return', current, checkpoint=checkpoint, reason=answer, segment_id=sid, shot_id=shot)
-                    run_part(plan, manifest, session_id, 'run-to-review')
+                    initial = run_part(plan, manifest, session_id, 'run-to-review')
+                else:
+                    print('未识别命令。输入“帮助”查看操作，提交修改请用“修改 具体意见”。')
+                    initial = current
             except (ValueError, RuntimeError, OSError) as exc:
-                from rich.console import Console
-                from .failure import failure_summary
-                Console().print(failure_panel(failure_summary(exc),title='操作未完成'))
+                from .execution_control import redact_log
+                print('操作未完成：'+redact_log(str(exc)))
     except (EOFError, KeyboardInterrupt):
         print('\n已退出；检查点和已完成成果保留。')
 

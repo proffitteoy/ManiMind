@@ -276,7 +276,7 @@ def test_narrative_terminal_preserves_natural_language_feedback(narrative_plan, 
     manifest.write_text('{}', encoding='utf-8')
     monkeypatch.setattr(ui, 'load_project_plan', lambda path: plan)
     feedback = '改成从实验结果切入'
-    answers = iter([feedback, '退出'])
+    answers = iter(['修改 ' + feedback, '退出'])
     def run(p, manifest, session, command):
         control.advance(p, session, str(manifest))
     ui.run_console(manifest, 'offline-resume', read=lambda _: next(answers), open_file=lambda _: None, run_part=run)
