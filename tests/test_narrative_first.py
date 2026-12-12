@@ -11,6 +11,17 @@ from manimind import production_control as control
 from manimind.production_graph import database_path, snapshot, update
 
 
+@pytest.mark.parametrize('action', ['facts','narrative','script'])
+def test_humanizer_inputs_follow_runtime_and_project_evidence(plan, action):
+    from manimind import humanizer
+    evidence = Path(plan.runtime_layout.project_context_dir)/'humanizer-evidence.json'
+    evidence.write_text('{}', encoding='utf-8')
+    before = control._work_bindings(plan, action)
+    assert str(humanizer.RESOURCES/'SOURCE.json') in before
+    assert str(Path(humanizer.__file__).resolve()) in before
+    evidence.write_text('{"changed":true}', encoding='utf-8')
+    assert (before != control._work_bindings(plan, action)) == (action != 'facts')
+
 @pytest.fixture
 def narrative_plan(plan, monkeypatch):
     from manimind import role_executor as executor

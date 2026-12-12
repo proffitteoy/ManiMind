@@ -148,26 +148,26 @@ def _work_bindings(plan,action: str) -> dict:
         paths.append(root/'src/manimind/shot_queue.py')
         paths.append(root/'src/manimind/candidate_protocol.py')
     paths+=list((root/'src/manimind/contracts').glob('*.json'))
-    if action in {'facts','narrative','script'}:
-        paths.append(root/'src/manimind/ingest.py')
-        paths += [root/'src/manimind/contract_store.py',root/'src/manimind/artifact_store.py']
-    if action=='facts':
-        paths.append(root/'src/manimind/stages/summarize.py')
-    if action=='script':
-        paths+=list((root/'resources/skills/mathematician-humanizer').rglob('*.md'))
     project=Path(plan.runtime_layout.project_context_dir)
-    draft=load_control(plan).get('script_draft')
-    if draft and action in {'facts','script'}:
-        paths.append(Path(draft))
-    imported=load_control(plan).get('script_import')
-    if imported and action=='script':
-        paths.append(Path(imported['path']))
+    if action in {'facts','narrative','script'}:
+        from .humanizer import RESOURCES
+        paths += [root/'src/manimind/ingest.py', root/'src/manimind/artifact_store.py',
+                  root/'src/manimind/stages/plan.py', root/'src/manimind/humanizer.py', RESOURCES/'SOURCE.json']
+        if action == 'facts':
+            paths.append(root/'src/manimind/stages/summarize.py')
+        else:
+            paths.append(project/'humanizer-evidence.json')
+    if action in {'facts','script'}:
+        state = load_control(plan)
+        if state.get('script_draft'):
+            paths.append(Path(state['script_draft']))
+        if action == 'script' and state.get('script_import'):
+            paths.append(Path(state['script_import']['path']))
     paths.append(project/'execution-policy.json')
     if action!='facts':
         paths += [output_path_for_key(plan,'unused',f'{plan.project_id}.{key}')
                   for key in ('research.summary','formula.catalog','glossary')]
     if plan.source_bundle.creative_brief and action in {'narrative', 'script'}:
-        paths.append(Path(__file__).with_name('stages')/'plan.py')
         paths.append(output_path_for_key(plan, 'unused', f'{plan.project_id}.narrative.options'))
     if action in {'audio','batch','samples','repair','captions','final'}:
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.narration.script'))
@@ -211,15 +211,10 @@ def _work_bindings(plan,action: str) -> dict:
         paths += [root/'src/manimind/stages/review.py',root/'src/manimind/review_evidence.py']
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.review.evidence'))
     if action in {'facts','narrative','script','audio','storyboard','batch','samples','repair','final'}:
-        paths.append(root/'src/manimind/trace_store.py')
+        paths += [root/'src/manimind/trace_store.py',root/'src/manimind/role_executor.py']
     paths.append(root/'src/manimind/production_graph.py')
-    if action in {'facts','narrative','script','audio','storyboard','batch','samples','repair','final'}:
-        paths += [root/'src/manimind/role_executor.py',root/'src/manimind/contract_store.py']
-    if action in {'facts','narrative','script'}:
-        paths.append(root/'src/manimind/stages/plan.py')
     if action == 'delivery':
-        paths += [root/'src/manimind/stages/package.py',root/'src/manimind/post_produce.py',
-                  root/'src/manimind/artifact_store.py']
+        paths += [root/'src/manimind/stages/package.py',root/'src/manimind/artifact_store.py']
     bindings={**_sources(plan),**{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}}
     if action=='audio' and os.environ.get('MANIMIND_TTS_PROVIDER')=='vibevoice':
         bindings['local_speech_configuration']=work_input_sha256('local_speech_configuration')
