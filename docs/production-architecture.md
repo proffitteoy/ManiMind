@@ -42,9 +42,12 @@ HTML 合法语法可用，既有版本仍按原契约核验；高层候选评估
 制作范围由 `production_control` 冻结，`stages/dispatch` 执行镜头，
 `production_graph` 保存业务检查点，`runtime_store` 保存兼容视图。
 
-两个实现方向中，采用保留现有工作流并补齐持久事件与资源准入的方案。
-不新建第二套编排框架或把每个生产动作拆成额外模型角色。
-正式状态由协调者写入；Worker 只写隔离候选、媒体和不可变回执。
+工作台和 API 从同一次 Graph 快照取得制作状态、检查点 ID 和版本。
+提交命令时重新核对这组值。人工选择只由命令的 `action` 指定。
+资料研究、路线和讲稿阶段会冻结 Humanizer 适配器及 `SOURCE.json` 的哈希。
+后两阶段还会冻结研究阶段生成的 `humanizer-evidence.json`。
+
+协调者写入正式状态。Worker 在隔离目录中写入候选、媒体和完成回执。
 
 ## 验证记录
 
@@ -61,6 +64,9 @@ python -m manimind.main traffic-report runtime/projects/my-project --session-dir
 快照包含逻辑账本 SHA256、attempt ID 和工具事件文件哈希，供同一任务集的实验核对。
 同一响应只按账本 attempt 结算一次，不重复累加 trace 或响应复用的累计 usage。
 一次 `execute_request` 的重试共享 request_call_id，账本 attempt 仍分别计数。
+排队取消或超时后，已确认未发送的记录保留尝试 ID 和等待时间，
+不计入发送、用量和待结算次数。发送后经人工对账确认为未执行的请求仍保留原发送记录。
+语音接口按字符报告的用量单独统计。计量格式异常时保留有效响应，用量与费用记为未知。
 
 `observation_level` 区分外层 CLI `exec`、模型 `turn` 和 HTTP `transport`。
 历史没有该字段的记录标为 legacy_unlabelled，不猜测底层网络次数。
@@ -144,7 +150,7 @@ Worker 先在项目中预登记候选 lease 引用，再申请位置，正式获
 
 HTTP `Retry-After` 支持秒数和有效 HTTP 日期，在相同 scope 上统一保留退避窗口。
 临时限流和明确的模型过载只使用现有的有限重试；余额/硬额度及认证问题阻塞路线，
-协议错误不进入普通网络重试。相同 429 会根据实际错误代码区分余额与临时限流。
+协议错误不进入普通网络重试。文本和语音接口均按响应内容区分余额不足与临时限流，避免因额度耗尽重发请求。
 
 查看及明确恢复路线：
 
@@ -156,8 +162,8 @@ python -m manimind.main request-admission-reset SCOPE_ID --evidence "已核实�
 这些命令也支持 `--store PATH`。状态读取不创建数据库；重置记录依据，
 只解除路线阻塞和退避，不释放未知执行的位置，不发送请求。
 原请求的 `response_received` 或 `not_executed` 对账会释放对应位置。
-`retry_authorized` 默认保留原位置；如用户还明确接受解除保守容量，
-可在该决策加 `release_shared_capacity=true`，或以后单独提交
+`retry_authorized` 需要 `accept_duplicate_cost=true`，默认保留原位置。
+如需同时释放并发名额，可在命令或终端导入的对账文件中加入 `release_shared_capacity=true`，或以后单独提交
 `resolution=release_capacity`、`accept_duplicate_cost=true` 和依据。
 独立容量决策不把原结果认定为已知，不改写费用，也不修改已有执行对账。
 位置使用 `released_unknown` 标记，token 上界仍继续保留；解除并发保留不等于
@@ -178,6 +184,8 @@ python -m manimind.main request-admission-reset SCOPE_ID --evidence "已核实�
 WIP 同时限制正在生成、渲染或排队的镜头，避免下游无限积压。
 显式设置 `MANIMIND_BATCH_SIZE`、`MANIMIND_DISPATCH_MODE=batch` 或逐步审阅模式时，
 继续保留用户选择的批次或样片审批边界。
+对已有实测时长的锁定镜头，自动检查、人工批准和恢复补录采用相同标准。
+实测时长无效或与分镜相差超过 1 秒时，先修正镜头再继续。
 
 `shot-queue.sqlite3` 保存当前任务租约与单调提交序号。Worker 在
 `attempts/<task>/<epoch>/<generation-operation>/` 内写产物和原子 `completion.json`。
@@ -193,9 +201,12 @@ Graph 恢复时先读取检查点，再重放尚未摄取的有效 journal。
 连续多次重启也会验证原代次精确文件授权，在新代次复制已绑定文件，保留旧 QA 的原始路径和哈希。
 旧 Worker 的迟到提交被拒绝，旧目录写入不能覆盖新代次媒体。
 
+可选工具缓存需要有效的文件清单及匹配的哈希。缓存损坏时重新生成，
+诊断文件 `latest-cache-inputs.json` 不参与复用。正式完成回执和提交日志仍须核验。
 缓存复用的只读授权与返工父源分别保存。返工优先使用当前有效回执中的源码，
 不会因可选缓存清理而回退到历史候选。首次迁移的 canonical 源码由协调者冻结哈希。
-未完成且结果未知的模型或工具操作仍由各自回执阻断，换代次不会购买第二次执行。
+模型或工具操作结果未知时，仍需按回执核对。同一 HTML 子镜头即使换了依赖也不能重发，
+同一父镜头下的其他独立子镜头可以继续。
 镜头级失败持久为 blocked/cancelled，其他独立 ready 镜头继续；
 明确 continue 才消费一次重试授权，重开项目本身不重置阻塞。
 
