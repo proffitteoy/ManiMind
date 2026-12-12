@@ -66,10 +66,10 @@ source .venv/bin/activate
 ```bash
 python -m pip install -e ".[pdf,quality]"
 python -m manimind.main doctor
-python -m manimind.main work-plan configs/pipeline.example.json --all
+python -m manimind.main work-plan configs/pipeline.example.json --all --summary
 ```
 
-示例用随仓库提供的[原创教学笔记](inputs/notes/pythagoras.md)讲解勾股定理。`doctor` 显示工具可用情况，尚未配置制作环境时缺少媒体工具是正常的；`work-plan` 输出工作计划。这两个命令不调用模型、不下载声音权重、不渲染视频，也不产生制作批准；它们用于了解流程，还不会生成成片。
+示例用随仓库提供的[原创教学笔记](inputs/notes/pythagoras.md)讲解勾股定理。`doctor` 显示工具可用情况，尚未配置制作环境时缺少媒体工具是正常的。`work-plan` 列出任务，`production-status` 查看进度。两个查询命令都可加 `--summary` 看摘要，省略时输出完整 JSON。以上操作均不调用模型、不下载声音权重、不渲染视频，也不产生制作批准。
 
 ## 开始制作
 
@@ -83,7 +83,9 @@ python -m manimind.main work-plan configs/pipeline.example.json --all
 python -m manimind.main console configs/my-video.local.json --session-id my-video
 ```
 
-交互终端默认使用 Textual：选择阶段查看成果、对象详情和历史，在审阅停点确认当前版本或填写修改意见。完整听完录音后再确认试听。添加 `--plain` 使用纯文本交互；输出重定向、`NO_COLOR` 或 `TERM=dumb` 时自动使用纯文本。重新打开同一配置不会启动生产，明确继续后才续跑。Python CLI 读取环境变量，**不会自动加载 `.env`**。
+交互终端默认使用 Textual。新项目可以从资料开始，也可以点“使用已有讲稿”载入 Markdown，在讲稿页确认后才会配音。完整听完录音后再确认试听。已交付项目可直接播放归档成片。
+
+添加 `--plain` 使用纯文本交互。输入 `状态`、`阶段 讲稿` 或 `帮助` 查看信息。要返工请明确输入 `修改 s05 标签太小` 这样的指令。普通问句和未知命令不会提交修改。输出重定向、`NO_COLOR` 或 `TERM=dumb` 时自动使用纯文本。Python CLI 读取环境变量，**不会自动加载 `.env`**。
 
 Windows 本地 VibeVoice 制作也可用 `./start.ps1`，必须显式传入 `-Manifest`；该启动器会读取 `.env`，建议先按指南运行 `-CheckOnly`。
 

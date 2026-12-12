@@ -96,13 +96,14 @@ Then, from the repository root:
 ```bash
 python -m pip install -e ".[pdf,quality]"
 python -m manimind.main doctor
-python -m manimind.main work-plan configs/pipeline.example.json --all
+python -m manimind.main work-plan configs/pipeline.example.json --all --summary
 ```
 
 The bundled example explains the Pythagorean theorem using an
 [original teaching note](inputs/notes/pythagoras.md). `doctor` reports available
 tools; missing media tools are expected before production setup. `work-plan`
-prints the proposed work. These commands do not call a model, download speech
+prints the proposed work. Both `work-plan` and `production-status` accept
+`--summary` for a short report and default to JSON. These commands do not call a model, download speech
 weights, render video or create production approvals. They preview the workflow;
 they do not produce a finished video.
 
@@ -130,6 +131,11 @@ entire take. Add `--plain` for the text conversation; redirected output, `NO_COL
 and `TERM=dumb` select it automatically. Reopening observes saved state; production
 resumes only after an explicit action. The Python CLI reads environment
 variables; it **does not automatically load `.env`**.
+
+To start from your own Markdown, select `使用已有讲稿` or enter
+`使用讲稿 path/to/script.md` in plain mode. Review the script before starting audio.
+In plain mode, use `status` to check progress and `修改 s05 标签太小` to request
+a change. Unrecognized input leaves the project unchanged.
 
 For local Windows VibeVoice production, `./start.ps1` requires an explicit
 `-Manifest` and reads `.env`; run `-CheckOnly` first as described in the guide.
