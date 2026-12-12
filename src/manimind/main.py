@@ -164,9 +164,12 @@ def _configure_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("manifest", type=Path)
     for name, help_text in [('console','交互式制作终端'),('work-plan','离线工作清单'),('rework-plan','离线预览返工目标与影响'),('production-status','持久化制作状态'),('samples','生成当前分镜代表样片')]:
         control_parser = subparsers.add_parser(name,help=help_text)
-        control_parser.add_argument('manifest',type=Path)
+        control_parser.add_argument('manifest', type=Path, metavar='项目清单.json')
         control_parser.add_argument('--session-id',default=DEFAULT_SESSION_ID)
+        if name in {'work-plan', 'production-status'}:
+            control_parser.add_argument('--summary', action='store_true', help='只看摘要，默认输出完整 JSON')
         if name=='console':
+            control_parser.epilog = '示例：python -m manimind.main console configs/pipeline.example.json'
             modes = control_parser.add_mutually_exclusive_group()
             modes.add_argument('--panel', action='store_true', help='兼容参数：使用 Textual 工作台（交互终端默认）')
             modes.add_argument('--plain', action='store_true', help='纯文本交互与事件摘要，不重绘终端')
@@ -341,10 +344,8 @@ def main() -> None:
         print(json.dumps(result,ensure_ascii=False,indent=2));return
 
     if args.command in {'console','work-plan','rework-plan','production-status','samples','timeline-update'}:
-        from .production_control import status, work_list, full_work_list, samples, save_timeline, rework_preview, sync_routes
-        plan = _build_plan_model_from_manifest(args.manifest)
-        load_execution_task_snapshot(plan)
-        sync_routes(plan)
+        if not args.manifest.is_file():
+            parser.exit(2, f'找不到项目清单 {args.manifest}。请检查路径，例如 configs/pipeline.example.json。\n')
         if args.command=='console':
             if console_mode(plain=args.plain, panel=args.panel) == 'plain':
                 from .simple_console import run_console
@@ -360,6 +361,11 @@ def main() -> None:
                 from .simple_console import run_console
             run_console(args.manifest,args.session_id)
             return
+        from .production_control import status, work_list, full_work_list, samples, save_timeline, rework_preview, sync_routes
+        plan = _build_plan_model_from_manifest(args.manifest)
+        if args.command != 'production-status':
+            load_execution_task_snapshot(plan)
+            sync_routes(plan)
         if args.command=='work-plan':
             result = full_work_list(plan) if args.all else work_list(plan, read_only=True)
             if args.output:
@@ -373,7 +379,22 @@ def main() -> None:
             payload = json.loads(args.timeline_json.read_text(encoding='utf-8-sig'))
             result = save_timeline(plan,args.segment_id,payload['sentences'],payload.get('bookmarks',[]),payload.get('confirmed',False))
         else:
-            result = status(plan)
+            result = status(plan, summary=args.summary)
+        if getattr(args, 'summary', False):
+            from .progress_model import STAGES
+            print(plan.title)
+            if args.command == 'work-plan':
+                for phase in result.get('phases', [result]):
+                    print(f"{STAGES.get(phase['action'], phase['action'])} · {len(phase['allowed'])} 项任务")
+                print(f"预计发送 {result['totals']['estimated_sends']} 次请求，仅供规划。")
+            else:
+                state = {'ready':'待开始', 'running':'执行中', 'blocked':'已暂停', 'waiting_for_human':'等待审阅',
+                         'complete':'已完成', 'cancelled':'已停止'}.get(result['status'], result['status'])
+                print(f"{state} · {STAGES.get(result['action'], result['action'])}")
+                if result['blocking_requests']:
+                    print(f"需要核对请求 {result['blocking_requests'][0]['attempt_id']}，避免重复发送。")
+            print(f'打开工作台  python -m manimind.main console "{args.manifest}"')
+            return
         print(json.dumps(result,ensure_ascii=False,indent=2))
         return
 

@@ -19,6 +19,37 @@ def controller(plan, tmp_path):
     return ConsoleController(tmp_path/'manifest.json', 'workbench-test', plan=plan)
 
 
+def test_console_entry_defers_project_read_and_explains_a_missing_manifest(tmp_path, monkeypatch, capsys):
+    import manimind.main as cli
+    path = tmp_path/'项目.json'
+    calls = []
+    monkeypatch.setattr(sys, 'argv', ['manimind', 'console', str(path), '--plain'])
+    monkeypatch.setattr(cli, '_build_plan_model_from_manifest', lambda _:pytest.fail('duplicate load'))
+    monkeypatch.setattr('manimind.simple_console.run_console', lambda manifest, session:calls.append(manifest))
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code == 2 and '找不到项目清单' in capsys.readouterr().err
+    path.write_text('{}')
+    cli.main()
+    assert calls == [path]
+
+
+def test_status_uses_one_saved_checkpoint_for_tasks_and_estimates(plan, monkeypatch):
+    from copy import deepcopy
+    from manimind import production_graph as graph, production_control as control
+    from test_executor_review_flow import _install_executor_stubs
+    _install_executor_stubs(monkeypatch)
+    control.advance(plan, 'one', 'fixture')
+    original = graph.snapshot
+    calls = []
+    monkeypatch.setattr(graph, 'snapshot', lambda p:calls.append(p) or original(p))
+    view = deepcopy(plan)
+    current = control.status(plan, view=view)
+    assert current['checkpoint_id'] and current['work_list']['action'] == current['next_action']
+    assert len(calls) == 1
+    assert plan.production_context is view.production_context is None
+
+
 def test_idle_observation_reuses_validation_but_detects_changed_inputs(plan, tmp_path, monkeypatch):
     import manimind.console_controller as module
     original = module.status
@@ -82,6 +113,49 @@ def test_reopening_unchanged_project_reuses_display_cache_but_not_command_checks
     # Explicit fresh reads and production commands never consume the display cache.
     reopened.snapshot()
     assert len(calls) == 2
+
+
+def test_display_cache_survives_new_session_and_unchanged_manifest_rewrite(plan, tmp_path, monkeypatch):
+    import manimind.console_controller as module
+    manifest = tmp_path/'manifest.json'
+    manifest.write_text('{}', encoding='utf-8')
+    first = ConsoleController(manifest, 'first', plan=plan)
+    first.observe()
+    manifest.write_text('{}', encoding='utf-8')
+    original = module.status
+    with monkeypatch.context() as patch:
+        patch.setattr(module, 'status', lambda *a,**kw:pytest.fail('same project and inputs'))
+        other = ConsoleController(manifest, 'other', plan=plan)
+        other.observe()
+    manifest.write_text('{"changed":true}', encoding='utf-8')
+    calls = []
+    monkeypatch.setattr(module,'status',lambda *a,**k:calls.append(1) or original(*a,**k))
+    other.observe()
+    assert calls
+
+
+def test_reopening_preserves_request_ids_and_rechecks_review_policy(plan, tmp_path, monkeypatch):
+    owner = controller(plan, tmp_path)
+    shown = owner.observe()['current']
+    owner.save_observation({**shown, 'request_results':{16:'succeeded'}})
+    reopened = ConsoleController(owner.manifest, 'second', plan=plan)
+    assert reopened.observe()['current']['request_results'] == {16:'succeeded'}
+    monkeypatch.setenv('MANIMIND_HUMAN_REVIEW', 'essential')
+    assert reopened.observe()['current']['human_review_mode'] == 'essential'
+
+
+def test_idle_navigation_keeps_verified_text_and_heartbeat_is_not_a_change(plan, tmp_path, monkeypatch):
+    owner = controller(plan, tmp_path)
+    calls = []
+    monkeypatch.setattr(owner,'stage_text',lambda part:calls.append(part) or part)
+    owner.observe('final')
+    owner.observe('script')
+    owner.observe('final')
+    assert calls.count('final') == 1
+    (owner.root/'progress-events.jsonl').write_text(json.dumps(dict(kind='heartbeat',task='p',
+        label='观测',event_id='h',run_id='idle'))+'\n',encoding='utf-8')
+    assert owner.observe('final')['model'] is None
+    assert calls.count('final') == 1
 
 
 def test_edit_during_validation_cannot_be_saved_as_an_unchanged_observation(plan, tmp_path, monkeypatch):
@@ -239,12 +313,13 @@ def test_delivery_opening_rejects_an_archive_changed_after_commit(plan, tmp_path
     from manimind.production_assets import version
     archive = tmp_path/'archive'
     archive.mkdir()
-    movie = archive/'movie.mp4'
+    (archive/'delivery').mkdir()
+    movie = archive/'delivery/final.mp4'
     movie.write_bytes(b'current-movie')
     file_hash = hashlib.sha256(movie.read_bytes()).hexdigest()
     manifest = archive/'manifest.json'
     manifest.write_text(json.dumps({'archive_id':'archive-v1','files':[
-        {'path':'movie.mp4','sha256':file_hash,'bytes':movie.stat().st_size}]}), encoding='utf-8')
+        {'path':'delivery/final.mp4','sha256':file_hash,'bytes':movie.stat().st_size}]}), encoding='utf-8')
     reference = version(plan,'delivery',{'final_video':{'path':str(movie),'sha256':file_hash}})
     owner = controller(plan,tmp_path)
     owner.model.snapshot = {'status':'complete' if complete else 'waiting_for_human',
@@ -254,11 +329,14 @@ def test_delivery_opening_rejects_an_archive_changed_after_commit(plan, tmp_path
         'task_results':[{'id':'package.delivery','status':'completed'}]}
     monkeypatch.setattr('manimind.production_control.checkpoint_binding',lambda *a,**k:'inputs')
     assert owner.view_path('delivery') == str(archive.resolve())
+    assert owner.view_path('delivery', 'movie') == str(movie.resolve())
     assert '已交付' in owner.stage_text('delivery')
     manifest.write_text('{}',encoding='utf-8')
     assert '已交付' not in owner.stage_text('delivery')
     with pytest.raises(ValueError,match='有效文件'):
         owner.view_path('delivery')
+    with pytest.raises(ValueError,match='有效文件'):
+        owner.view_path('delivery', 'movie')
 
 
 def test_observing_another_console_uses_its_run_instead_of_the_last_local_run(plan, tmp_path, monkeypatch):

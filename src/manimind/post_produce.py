@@ -235,9 +235,6 @@ def _extract_scene_class_name(scene_file: Path) -> str | None:
     return class_defs[0]
 
 
-from .worker_adapters import _locate_rendered_video as _locate_manim_rendered_video
-
-
 def _render_manim_segment_video(
     session_id: str,
     segment_id: str,
@@ -304,7 +301,8 @@ def _render_manim_segment_video(
         )
         return None
 
-    rendered_mp4 = _locate_manim_rendered_video(media_dir, scene_class)
+    from .worker_adapters import _locate_rendered_video
+    rendered_mp4 = _locate_rendered_video(media_dir, scene_class)
     if not rendered_mp4:
         _log_finalize(session_id, "manim-render", f"segment={segment_id} no_output")
         return None

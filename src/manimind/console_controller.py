@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from copy import deepcopy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,7 @@ class ConsoleController:
         self._ready_shots = []
         self._media_issues = {}
         self._snapshot_signature = None
+        self._manifest_stamp = None
         self._watch_paths = set()
         self._cached_snapshot = None
         self._view_plan = None
@@ -50,7 +52,7 @@ class ConsoleController:
     def observation_cache_path(self):
         from .bootstrap import repo_root
         from .execution_control import digest
-        return repo_root()/'runtime/cache/console-observations'/(digest([str(self.root.resolve()), self.session_id])+'.json')
+        return repo_root()/'runtime/cache/console-observations'/(digest([str(self.root.resolve()), str(self.manifest)])+'.json')
 
     def restore_observation(self):
         """A disposable display cache; no cached state authorizes a command."""
@@ -62,7 +64,13 @@ class ConsoleController:
             signature = self.observation_signature()
             if signature[0] != tuple(tuple(row) for row in data['files']) or signature[1] or signature[3]:
                 return
-            self._cached_snapshot = {**data['current'], 'display_run_id':None, 'writer_active':False}
+            current = data['current']
+            if 'request_results' in current:
+                if not isinstance(current['request_results'], dict):
+                    return
+                # JSON object keys are strings, but progress events use numeric attempt IDs.
+                current['request_results'] = {int(key):value for key, value in current['request_results'].items()}
+            self._cached_snapshot = {**current, 'display_run_id':None, 'writer_active':False}
             self._snapshot_signature = signature
         except (OSError, ValueError, TypeError, KeyError):
             pass
@@ -83,11 +91,21 @@ class ConsoleController:
         paths = {self.manifest, *self.root.glob('*.json'),
                  *(p for p in self.root.glob('*.sqlite3*') if not p.name.endswith('-shm')),
                  self.root/'local-compute.jsonl', *self.root.glob('artifacts/*.json'), *self._watch_paths}
-        stamps = []
+        stamps = [(name, os.environ.get(name)) for name in (
+            'MANIMIND_HUMAN_REVIEW', 'MANIMIND_VISUAL_PREPARATION', 'MANIMIND_TTS_PROVIDER',
+            'MANIMIND_DISPATCH_MODE', 'MANIMIND_BATCH_SIZE')]
         for path in sorted(paths):
             try:
                 stat = path.stat()
-                stamps.append((str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+                stamp = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                if path == self.manifest:
+                    # Launchers may rewrite an identical configuration on every open.
+                    if stamp != self._manifest_stamp:
+                        self._manifest_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                        self._manifest_stamp = stamp
+                    stamps.append((str(path), self._manifest_digest))
+                else:
+                    stamps.append((str(path), *stamp))
             except OSError:
                 stamps.append((str(path), None))
         return (tuple(stamps), self.running, self.run_id, writer_active(self.plan))
@@ -155,6 +173,8 @@ class ConsoleController:
         if observed.st_size < self.event_offset or self.event_identity is not None and identity != self.event_identity:
             self.event_offset = 0
             self.model = ProgressModel()
+            self._published_signature = None
+            self._view_cache.clear()
         self.event_identity = identity
         with path.open('rb') as handle:
             handle.seek(self.event_offset)
@@ -167,13 +187,32 @@ class ConsoleController:
                 except (ValueError, UnicodeError):
                     continue
 
+    def with_stages(self, current):
+        """Derive the visible stages without loading the graph or checking media again."""
+        current = dict(current)
+        human_script = _read(self.plan, 'narration.script').get('production_quality', {}).get('human_authority')
+        current['has_narrative'] = bool(self.plan.source_bundle.creative_brief or current.get('narrative_first_required')) and not (
+            human_script and not current.get('current_versions', {}).get('narrative'))
+        human_path = bool(human_script or current.get('script_import'))
+        dependencies = {} if human_path else {'facts': []}
+        if current['has_narrative'] and not human_path:
+            dependencies['narrative'] = ['facts']
+        dependencies.update(script=[] if human_path else ['narrative' if current['has_narrative'] else 'facts'],
+                            audio=['script'], storyboard=['script', 'audio'], batch=['storyboard'],
+                            captions=['script', 'audio'], final=['batch', 'captions', 'audio'], delivery=['final'])
+        current['stage_dependencies'] = dependencies
+        current['human_script_path'] = human_path
+        return current
+
     def snapshot(self, *, cached=False):
+        last_offset = self.event_offset
         self.read_events()
         if cached and self._cached_snapshot is None:
             self.restore_observation()
         signature = self.observation_signature() if cached else None
         if cached and self._cached_snapshot is not None and signature == self._snapshot_signature:
-            self.model.reconcile(self._cached_snapshot, owner_active=self._cached_snapshot['writer_active'])
+            if self.model.snapshot is not self._cached_snapshot or self.event_offset != last_offset:
+                self.model.reconcile(self._cached_snapshot, owner_active=self._cached_snapshot['writer_active'])
             return self._cached_snapshot
         if cached:
             self._ready_signature = None
@@ -189,18 +228,8 @@ class ConsoleController:
         if ledger.is_file():
             with closing(sqlite3.connect(ledger.resolve().as_uri()+'?mode=ro', uri=True)) as db:
                 current['request_results'] = dict(db.execute('SELECT id,status FROM attempts'))
-        human_script = _read(self.plan, 'narration.script').get('production_quality', {}).get('human_authority')
-        current['has_narrative'] = bool(self.plan.source_bundle.creative_brief or current.get('narrative_first_required')) and not (
-            human_script and not current.get('current_versions', {}).get('narrative'))
-        human_path = bool(human_script or current.get('script_import'))
-        dependencies = {} if human_path else {'facts': []}
-        if current['has_narrative'] and not human_path:
-            dependencies['narrative'] = ['facts']
-        dependencies.update(script=[] if human_path else ['narrative' if current['has_narrative'] else 'facts'],
-                            audio=['script'], storyboard=['script', 'audio'], batch=['storyboard'],
-                            captions=['script', 'audio'], final=['batch', 'captions', 'audio'], delivery=['final'])
-        current['stage_dependencies'] = dependencies
-        current['human_script_path'] = human_path
+        current = self.with_stages(current)
+        current['can_use_script'] = self.can_use_script(current)
         # File stats are part of this cache key: changed media cannot remain ready.
         from .production_assets import read_version
         board_ref = current.get('current_versions', {}).get('storyboard')
@@ -274,15 +303,17 @@ class ConsoleController:
         """Background reader returns a stable model and only the requested page."""
         current = self.snapshot(cached=True)
         part = part or self.model.active_stage
-        signature = (self._snapshot_generation, self.event_identity, self.event_offset)
+        # A heartbeat updates process liveness, with no change to the displayed work.
+        signature = (self._snapshot_generation, len(self.model.events))
         changed = signature != self._published_signature
         key = (part, object_id, tab, history_all, rework)
-        cache_key = (signature, key)
-        if cache_key not in self._view_cache:
+        if changed or (len(self._view_cache) >= 24 and key not in self._view_cache):
+            self._view_cache.clear()
+        if key not in self._view_cache:
             text = {}
             if tab == 'results-tab':
                 if part == 'delivery' and 'delivery_paths' in current:
-                    text['work'] = ('已交付，归档文件已核验\n'+'\n'.join(current['delivery_paths']) if current['delivery_paths'] else
+                    text['work'] = ('归档文件已核验。\n'+'\n'.join(current['delivery_paths']) if current['delivery_paths'] else
                                     '已保存交付记录，本地复核需要处理：\n'+current['delivery_issue'])
                 else:
                     text['work'] = self.stage_text(part)
@@ -296,25 +327,33 @@ class ConsoleController:
                 from .production_control import rework_preview
                 checkpoint, segment, shot = rework
                 if checkpoint is None:
-                    text['impact'] = '字幕依赖书面稿和实测时间；请进入讲稿或配音页修改相应输入。'
-                else:
+                    text['impact'] = '如需修改字幕，请到讲稿页修改文字，或到配音页调整时间。'
+                elif checkpoint in {'batch', 'final'} and not (segment or shot):
+                    text['impact'] = '请选一个段落或镜头，也可以在意见中写镜头编号。修改画面会保留录音。'
+                elif checkpoint in {'batch', 'final'}:
                     try:
-                        preview = rework_preview(self.plan, checkpoint, segment, shot)
-                        target = preview['physical_shot'] or ', '.join(preview['segment_targets'])
-                        text['impact'] = f"返工目标：{target}；影响：{' → '.join(preview['affected'])}。"
-                    except (OSError, ValueError, KeyError) as exc:
-                        text['impact'] = '返工目标需修正：'+str(exc)
-            self._view_cache[cache_key] = text
-        text = dict(self._view_cache[cache_key])
-        if tab == 'requests-tab':
-            pending = [*current.get('pending_requests', []), *current.get('unsettled_requests', [])]
-            text['requests'] = self.plain_summary()+'\n\n'+self.model.requests_text(part)+'\n\n待核对记录：\n'+json.dumps(pending, ensure_ascii=False, indent=2)
+                        preview = rework_preview(self._view_plan or self.plan, checkpoint, segment, shot, include_work=False)
+                        target = preview['physical_shot'] or '、'.join(preview['segment_targets'])
+                        text['impact'] = f"重做 {target} 的画面，复查相邻转场和成片，保留录音。"
+                    except (OSError, ValueError, KeyError):
+                        text['impact'] = '找不到对应的镜头，请检查编号或重新选择段落。'
+                elif checkpoint == 'storyboard':
+                    text['impact'] = '重做分镜和后续画面，保留录音。'
+                elif checkpoint == 'audio':
+                    text['impact'] = '如只需校正时间，可用“保存时间标记”保留录音。'
+                else:
+                    text['impact'] = '修改'+STAGES[checkpoint]+'后，后续内容需要重新制作。'
+            if tab == 'requests-tab':
+                pending = [*current.get('pending_requests', []), *current.get('unsettled_requests', [])]
+                text['requests'] = self.plain_summary()+'\n\n'+self.model.requests_text(part)
+                if pending:
+                    text['requests'] += '\n\n待核对记录：\n'+json.dumps(pending, ensure_ascii=False, indent=2)
+            self._view_cache[key] = text
+        text = dict(self._view_cache[key])
         result = {'current':current, 'model':deepcopy(self.model) if changed else None,
                   'key':key, 'text':text, 'script':self.script_blocks() if changed else None,
                   'view_plan':self._view_plan}
         self._published_signature = signature
-        # Event history may grow indefinitely; retain only the current observation.
-        self._view_cache = {cache_key:self._view_cache[cache_key]}
         return result
 
     def submit(self, action, shown, **payload):
@@ -336,6 +375,44 @@ class ConsoleController:
                     return 'samples'
                 self.submit('approve', shown, **payload)
         return 'finalize' if load_control(self.plan)['status'] == 'complete' else 'run-to-review'
+
+    def needs_brief(self, shown):
+        if (not shown.get('narrative_first_required') or self.plan.source_bundle.creative_brief
+                or shown.get('status') == 'running' or shown.get('script_import')):
+            return False
+        if 'human_script_path' in shown:
+            return not shown['human_script_path']
+        return not _read(self.plan, 'narration.script').get('production_quality', {}).get('human_authority')
+
+    def can_use_script(self, shown):
+        return (shown.get('status') == 'ready' and shown.get('action') == 'facts'
+                and shown.get('narrative_first_required') and not shown.get('checkpoint_id')
+                and not shown.get('approvals') and not shown.get('pending_requests')
+                and not shown.get('current_versions') and not shown.get('script_import')
+                and not _read(self.plan, 'narration.script'))
+
+    def use_script(self, shown, filename):
+        if not self.can_use_script(shown):
+            raise ValueError('只有未开始的项目可以直接使用已有讲稿。已有稿件请先编辑后导入。')
+        path = Path(filename.strip().strip('"')).resolve()
+        if not path.is_file():
+            raise ValueError('请填写已有讲稿的文件路径。')
+        return self.submit('use_script', shown, path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+
+    @staticmethod
+    def feedback_shot(current, feedback, *, segment_ids=()):
+        ids = {s['shot_id'] for s in current.get('shots', [])}
+        if not ids:
+            return None
+        tokens = re.findall(r'[A-Za-z0-9_-]+', feedback)
+        for token in tokens:
+            if token not in ids and token not in segment_ids and re.fullmatch(r'(?:s|shot[-_])\d+', token, re.I):
+                raise ValueError(f'找不到镜头 {token}，请检查编号。')
+        shots = [sid for sid in ids if re.search(
+            r'(?<![A-Za-z0-9_-])'+re.escape(sid)+r'(?![A-Za-z0-9_-])', feedback)]
+        if len(shots) > 1:
+            raise ValueError('请一次修改一个镜头，分别提交意见。')
+        return shots[0] if shots else None
 
     def set_brief(self, shown, question, goal):
         if not question.strip() or not goal.strip():
@@ -431,7 +508,8 @@ class ConsoleController:
                     content += '\n现有研究结果与当前输入不匹配，已移出当前成果。'
             elif payload:
                 content += '\n候选研究结果：尚未建立当前输入的完成绑定。'
-            content += '\n\n' + str(payload.get('research_summary') or payload.get('summary') or '读取片段后继续归并、核对证据与提交研究结果。')
+            content += '\n\n' + str(payload.get('research_summary') or payload.get('summary') or
+                                    ('正在整理资料。' if snap.get('writer_active') else '尚无研究结果。'))
         elif part == 'narrative':
             payload = _read(self.plan, 'narrative.options')
             binding = snap.get('binding') if snap.get('checkpoint') == 'narrative' else next((
@@ -446,21 +524,16 @@ class ConsoleController:
             from .production_control import script_for_editing
             payload = script_for_editing(self.plan, snap)
             human = payload.get('production_quality', {}).get('human_authority') or snap.get('script_import')
-            content = ('人工讲稿：导入与本地校验\n' if human else '讲稿版本与复核、修订记录\n')
-            from .execution_control import digest
+            if not payload.get('full_narration'):
+                return '尚无完整讲稿。'
             committed = _read(self.plan, 'narration.script')
-            content += '正在生成的候选稿，尚未提交与批准\n' if payload != committed else '已提交讲稿\n'
-            content += '内容版本：'+digest(payload)[:12]+'\n'
-            manuscript = snap.get('manuscript') or {}
-            if manuscript.get('message'):
-                content += manuscript['message']+'\n'
-            content += payload.get('full_narration') or '尚无完整讲稿。'
+            content = ('用户讲稿\n' if human else '') + (
+                '候选稿，尚未提交\n' if payload != committed else '') + payload['full_narration']
         elif part == 'audio':
             content = ('文字准备：数学读法、独立复核、断句\n音频处理：整稿合成、ASR 扫描、时间映射\n'
                        '用户决定：完整试听并确认当前版本\n\n')
             audio_valid = snap.get('audio_status', {}).get('status') == 'valid'
             content += '录音：' + str(snap.get('audio_master') if audio_valid else '尚无匹配当前讲稿与读法的有效录音')
-            content += '\n版本校验：' + str(snap.get('audio_status', {}).get('status', 'missing'))
             path = self.root/'audio-timeline.json'
             if audio_valid and path.is_file():
                 timing = json.loads(path.read_text(encoding='utf-8'))
@@ -474,10 +547,17 @@ class ConsoleController:
                 content = '尚无独立镜头规划；历史段落制作任务在对象与历史中查看。\n\n'
                 if snap.get('uncommitted_shots'):
                     content += f"候选或历史镜头 {len(snap['uncommitted_shots'])} 个：尚未形成当前版本绑定，不计入就绪总量。\n"
+            if shots and snap.get('delivery_paths'):
+                content = f"已归档 {len(shots)} 镜。以下是重新制作时的复用检查，不影响归档播放。\n\n"
             ready = {row['shot_id'] for row in snap.get('ready_shots', [])}
-            content += '\n'.join(f"{r['shot_id']} · {r.get('title', '')} · {r.get('renderer', '')} · "+
-                                  ('已就绪' if r['shot_id'] in ready else snap.get('media_issues', {}).get(r['shot_id'], '待制作'))
-                                  for r in shots) or '尚无实测镜头规划。'
+            issues = snap.get('media_issues', {})
+            labels = {'layout_revalidation_required':'需要按现行规则复核布局',
+                      'layout_evidence_incomplete':'缺少完整布局记录'}
+            for row in shots:
+                sid = row['shot_id']
+                issue = issues.get(sid, '待制作')
+                label = '已就绪' if sid in ready else labels.get(issue.split(':')[0], issue)
+                content += f"{sid} · {row.get('title', '')} · {row.get('renderer', '')} · {label}\n"
         elif part == 'captions':
             path = Path(self.plan.runtime_layout.output_dir)/'subtitles/caption-track.json'
             content = '书面稿 → 实测时间绑定 → 透明字幕轨 → 成片叠加\n'
@@ -491,6 +571,8 @@ class ConsoleController:
             else:
                 content += '尚无字幕轨回执。'
         elif part == 'final':
+            if snap.get('delivery_paths'):
+                return '归档成片已核验。使用“播放成片”查看交付版本。'
             content = '规格统一 → 拼接与转场 → 音画封装 → 字幕叠加 → 输出检查 → 提交审阅\n\n'
             content += self.artifact_text(part)
         else:
@@ -501,10 +583,6 @@ class ConsoleController:
                 valid = []
             content = ('已交付，归档已通过当前校验\n' if delivered and valid else '复制 → 清单校验 → 归档提交\n')
             content += '\n'.join(valid) or '尚无通过当前输入与文件校验的正式归档。'
-        inputs = snap.get('stage_dependencies', {}).get(part)
-        if inputs is not None:
-            content = '依赖：'+(' + '.join(STAGES[key] for key in inputs) if inputs else
-                        '用户导入讲稿' if part == 'script' and snap.get('human_script_path') else '项目输入')+'\n\n'+content
         return content
 
     def flow_text(self):
@@ -629,11 +707,16 @@ class ConsoleController:
             inventory = json.loads(manifest.read_text(encoding='utf-8'))
             if inventory.get('archive_id') != archive.get('archive_id'):
                 return []
+            movie = None
             for item in inventory.get('files', []):
                 path = (root/item['path']).resolve()
                 if (not path.is_relative_to(root) or not path.is_file() or path.stat().st_size != item['bytes']
                         or hashlib.sha256(path.read_bytes()).hexdigest() != item['sha256']):
                     return []
+                if item['path'] == 'delivery/final.mp4':
+                    movie = path
+            if object_id == 'movie':
+                return [str(movie)] if movie else []
             return [str(root)]
         return result
 
@@ -658,7 +741,7 @@ class ConsoleController:
                        'cancelled':'已停止', 'complete':'已完成'}.get(snap.get('status'), snap.get('status')))
         return (f"{self.plan.title} · {state} · 当前 {STAGES.get(part, part)}\n"
                 f"活动模型请求 {sum(self.model.counts(p)['requests'] for p in STAGES)}；活动工具调用 {sum(self.model.counts(p)['tools'] for p in STAGES)}；结果待核对 {len(snap.get('pending_requests', []))}；"
-                f"费用未知 {costs.get('unknown_cost_attempts', 0)}；已知 {known}\n"
+                f"未记录金额的请求 {costs.get('unknown_cost_attempts', 0)} 条；已知 {known}\n"
                 '已知金额按账本最终依据计入；计算金额和供应商结算不重复相加。'
                 )
 
