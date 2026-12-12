@@ -253,17 +253,11 @@ def summary(root, target):
         counts = _counts(db, identity)
         attempts = db.execute('SELECT a.status,a.metadata,a.usage,a.cost,a.currency FROM attempts a JOIN shot_attempts s ON s.attempt_id=a.id WHERE s.lineage_id=?', (identity,)).fetchall()
         unobserved = db.execute("SELECT COUNT(*) FROM shot_attempts a JOIN attempts r ON r.id=a.attempt_id WHERE a.lineage_id=? AND COALESCE(json_extract(r.metadata,'$.reservation_released'),0)!=1 AND NOT EXISTS (SELECT 1 FROM shot_events e WHERE e.lineage_id=a.lineage_id AND e.event_key='attempt:'||a.attempt_id AND e.metric='transport_attempts')", (identity,)).fetchone()[0]
-    tokens, costs, unknown_usage, unknown_cost = {}, {}, 0, 0
-    for attempt in attempts:
-        if json.loads(attempt['metadata'] or '{}').get('reservation_released'):
-            continue
-        usage = json.loads(attempt['usage'] or '{}')
-        if usage.get('valid') is not False:
-            for key in ('input_tokens', 'output_tokens', 'cached_tokens', 'reasoning_tokens'):
-                if type(usage.get(key)) is int:
-                    tokens[key] = tokens.get(key, 0)+usage[key]
-        unknown_usage += not (usage.get('valid') is not False and type(usage.get('input_tokens')) is int
-                              and type(usage.get('output_tokens')) is int)
+    from .production_metrics import usage_totals
+    sends = [row for row in attempts if not json.loads(row['metadata'] or '{}').get('reservation_released')]
+    tokens, unknown_usage = usage_totals(sends, tokens_only=True)
+    costs, unknown_cost = {}, 0
+    for attempt in sends:
         if attempt['cost'] is not None and attempt['currency']:
             costs[attempt['currency']] = costs.get(attempt['currency'], 0)+attempt['cost']
         else:
