@@ -656,21 +656,20 @@ def status(plan, *, view=None) -> dict:
             except ValueError as exc:
                 storyboard_issue = str(exc)
                 next_action, targets = 'storyboard', []
-    actions = ([] if state['status'] == 'running' else
-               ['approve', 'return'] if state['status'] == 'waiting_for_human' else
-               ['continue', 'return'] if state['status'] != 'complete' else ['continue', 'return'])
-    if state.get('checkpoint')=='storyboard' and not state.get('samples_verified'):
-        actions = ['continue','return']
-    elif state['status']=='waiting_for_human' and automatic_checkpoint(state.get('checkpoint')):
-        actions = ['continue','return']
-    if state.get('audio_master'):
-        actions += ['realign', 'update_timing']
-        if _read(plan,'storyboard.master').get('shots'):
-            actions.append('update_transitions')
     busy = state['status'] == 'running' and writer_active(plan)
     if state['status'] == 'running':
         actions = ['cancel'] if busy else ['continue','cancel','return']
-    if state['status']=='complete':actions=['return']
+    elif state['status'] == 'complete':
+        actions = ['return']
+    else:
+        checkpoint = state.get('checkpoint')
+        waiting = (state['status'] == 'waiting_for_human' and not automatic_checkpoint(checkpoint)
+                   and (checkpoint != 'storyboard' or state.get('samples_verified')))
+        actions = ['approve' if waiting else 'continue', 'return']
+        if state.get('audio_master'):
+            actions += ['realign', 'update_timing']
+            if _read(plan,'storyboard.master').get('shots'):
+                actions.append('update_transitions')
     from .execution_control import pending_requests
     pending = pending_requests(plan)
     unsettled = pending_requests(plan, costs=True)
@@ -1095,7 +1094,7 @@ def rework_preview(plan, checkpoint: str, segment_id: str | None = None, shot_id
 
 
 def validate_decision(plan,state,answer):
-    """Check admission before resume and at commit. Return the selected narrative, if any."""
+    """Return the validated route or rework scope, checking again at commit."""
     checkpoint=answer.get('checkpoint') or state.get('checkpoint')
     decision=answer.get('decision')
     if answer.get('_automatic') and not automatic_checkpoint(checkpoint):
@@ -1133,7 +1132,7 @@ def validate_decision(plan,state,answer):
         if not answer.get('reason','').strip() and not (answer.get('repairs') and
                 all(isinstance(r,dict) and r.get('kind')=='title_only' for r in answer['repairs'])):
             raise ValueError('return_feedback_required')
-        rework_preview(plan,checkpoint,answer.get('segment_id'),answer.get('shot_id'),answer.get('repairs'))
+        scope = rework_preview(plan,checkpoint,answer.get('segment_id'),answer.get('shot_id'),answer.get('repairs'))
         active={'repair':'batch','samples':'storyboard','delivery':'final'}.get(state['action'],state['action'])
         available={state.get('checkpoint'),active,*(a['checkpoint'] for a in state.get('approvals',[]))}
         if state.get('facts_binding'):available.add('facts')
@@ -1145,6 +1144,7 @@ def validate_decision(plan,state,answer):
             script=script_for_editing(plan,state)
             if imported['base_sha256']!=fingerprint(script_content(script['script_outline'],script['narrative_contract'])):
                 raise ValueError('script_import_base_changed:请重新打开当前讲稿后再导入')
+        return scope
     else:raise ValueError('unsupported_checkpoint_decision')
 
 
@@ -1154,19 +1154,17 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
            script_import: dict | None = None, route_id: str | None = None,
            route: dict | None = None, content_selection: list | None = None,
            repairs: list[dict] | None = None, _automatic: bool = False) -> dict:
-    current = state.get('checkpoint')
-    checkpoint = checkpoint or current
-    if checkpoint not in CHECKPOINTS:
-        raise ValueError('checkpoint_required')
+    checkpoint = checkpoint or state.get('checkpoint')
+    validated = validate_decision(plan, state, {
+        'decision': decision, 'checkpoint': checkpoint, '_automatic': _automatic,
+        'binding': binding, 'listening_checks': listening_checks, 'route_id': route_id,
+        'route': route, 'content_selection': content_selection, 'reason': reason,
+        'segment_id': segment_id, 'shot_id': shot_id, 'repairs': repairs, 'script_import': script_import})
     if decision in {'approve','approved'}:
-        selected = validate_decision(plan, state, {
-            'decision': decision, 'checkpoint': checkpoint, '_automatic': _automatic,
-            'binding': binding, 'listening_checks': listening_checks, 'route_id': route_id,
-            'route': route, 'content_selection': content_selection})
         actual = state['binding']
         if checkpoint == 'narrative':
             from .production_assets import version
-            state.setdefault('versions', {})['narrative'] = version(plan, 'narrative', selected)
+            state.setdefault('versions', {})['narrative'] = version(plan, 'narrative', validated)
             state['rewrite_script'] = True
             state['reaudit_script'] = False
             state.pop('script_draft', None)
@@ -1218,18 +1216,13 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
             from .review_workflow import _record_final_approval
             _record_final_approval(plan,state.get('session_id',session_id),reason=reason)
             state.update(status='ready',action='delivery')
-    elif decision == 'return':
-        if not reason.strip() and repairs and all(isinstance(r,dict) and r.get('kind')=='title_only' for r in repairs):
-            reason='更新明确指定的标题'
+        from .production_assets import capture_versions
+        capture_versions(plan,state)
+    else:
+        scope = validated
+        targets = scope['segment_targets']
         if not reason.strip():
-            raise ValueError('return_feedback_required')
-        scope=rework_preview(plan,checkpoint,segment_id,shot_id,repairs)
-        targets=scope['segment_targets']
-        active = {'repair':'batch','samples':'storyboard','delivery':'final'}.get(state['action'],state['action'])
-        available = {current, active, *(a['checkpoint'] for a in state['approvals'])}
-        if state.get('facts_binding'):available.add('facts')
-        if checkpoint not in available:
-            raise ValueError('checkpoint_not_available:'+checkpoint)
+            reason = '更新明确指定的标题'
         title_edits = {r['shot_id']: r['changes']['title'] for r in repairs or [] if r.get('kind')=='title_only'}
         if title_edits:
             board = _read(plan, 'storyboard.master')
@@ -1319,10 +1312,6 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
         order = CHECKPOINTS.index('batch' if action=='repair' else checkpoint)
         state['approvals'] = [a for a in state['approvals'] if CHECKPOINTS.index(a['checkpoint']) < order
                               or (a['checkpoint']=='batch' and not set(targets).intersection(a.get('targets',[])))]
-    else:
-        raise ValueError('unsupported_checkpoint_decision')
-    from .production_assets import capture_versions
-    if decision in {'approve','approved'}:capture_versions(plan,state)
     return state
 
 
