@@ -1010,12 +1010,11 @@ def run_console(manifest: Path, session_id: str, *, read=None, open_file=None, r
                     elif answer.startswith('选择路线') or (re.fullmatch(r'[A-Za-z]\d*', answer) and answer.lower() not in CONTINUE):
                         raise ValueError('未知路线 ID：'+answer+'；可选：'+'、'.join(route_ids)+'。')
                 if answer.startswith('请求对账 '):
-                    from .production_control import command as submit
+                    from .production_control import RECONCILIATION_FIELDS
                     path = Path(answer.removeprefix('请求对账 ').strip().strip(chr(34)))
                     payload=json.loads(path.read_text(encoding='utf-8-sig'))
                     if not isinstance(payload,dict):raise ValueError('对账文件必须是 JSON 对象。')
-                    if set(payload)-{'attempt_id','operation_id','request_hash','resolution','evidence',
-                                     'response','accept_duplicate_cost','settlement'}:
+                    if payload.keys() - RECONCILIATION_FIELDS:
                         raise ValueError('对账文件含不支持的字段，请输入“请求对账 编号”交互填写。')
                     controller.submit('reconcile_request', current, **payload)
                     print('对账决定已保存；没有发送新请求或批准制作。输入继续后再恢复。')

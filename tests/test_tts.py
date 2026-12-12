@@ -48,6 +48,12 @@ def speech_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             assert self.headers.get("Authorization") == "Bearer " + token
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state["requests"].append(payload)
+            if state["mode"] == "quota":
+                self.send_response(429)
+                self.send_header("Retry-After", "0")
+                self.end_headers()
+                self.wfile.write(b'{"error":{"code":"insufficient_quota"}}')
+                return
             if state["mode"] == "redirect":
                 self.send_response(302)
                 self.send_header("Location", "/redirected")
@@ -103,6 +109,16 @@ def test_remote_speech_refuses_invalid_response(speech_endpoint, tmp_path: Path,
     with pytest.raises(RuntimeError, match=error):
         build_tts_adapter("remote_speech").synthesize(TTSJob("demo", "hello", str(tmp_path / "voice.wav")))
     assert not list(tmp_path.rglob("*.wav"))
+
+
+def test_remote_speech_does_not_retry_exhausted_quota(speech_endpoint, tmp_path):
+    speech_endpoint["mode"] = "quota"
+    with pytest.raises(urllib.error.HTTPError) as error:
+        build_tts_adapter("remote_speech").synthesize(TTSJob("demo", "hello", str(tmp_path / "voice.wav")))
+    assert len(speech_endpoint["requests"]) == 1
+    assert error.value.metadata["provider_error_kind"] == "quota"
+    assert error.value.metadata["retry_after_seconds"] == 0
+    assert error.value.rejected and not error.value.retryable
 
 
 def test_remote_speech_does_not_follow_redirects(speech_endpoint, tmp_path: Path) -> None:

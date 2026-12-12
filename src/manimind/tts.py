@@ -414,8 +414,11 @@ def _audio_request(job: TTSJob, *, endpoint: str, payload: dict, route: str, ope
                         'id': response.headers.get('X-Request-ID') or response.headers.get('request-id'),
                         'usage': {'input_characters': len(payload.get('text', payload.get('input', '')))}}
         except urllib.error.HTTPError as exc:
-            exc.rejected = exc.code in {400,401,403,404,413,422,429}
-            exc.retryable = exc.code==429
+            from .request_admission import http_failure
+            content = exc.read(65536).decode('utf-8', errors='replace')
+            exc.metadata = http_failure(exc.code, exc.headers, content)
+            exc.rejected = exc.metadata['rejected']
+            exc.retryable = exc.metadata['retryable']
             raise
     with request_task(plan, session, task_id=task_id, stage='plan', profile='tts', target=target,
                       recipe='speech', dependencies={'request': payload, 'voice': job.voice, 'endpoint': endpoint,

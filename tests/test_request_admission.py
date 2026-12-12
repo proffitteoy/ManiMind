@@ -16,7 +16,7 @@ from test_execution_control import plan, scope
 from test_request_reconciliation import decision, reconcile, unknown
 from manimind import execution_control as control
 from manimind import request_admission as admission
-from manimind.llm_client import LLMRequestError, _http_failure, _post_json
+from manimind.llm_client import LLMRequestError, _post_json
 
 
 def policy(monkeypatch, tmp_path, **values):
@@ -51,12 +51,22 @@ def test_queue_timeout_returns_send_allowance_before_the_only_real_send(plan,tmp
         'shot_budget':{'default':{'max_'+metric:1,'max_outer_calls':2}}}),encoding='utf-8')
     def invoke(send):
         with scope(plan):
+            control.current_task()['agent_work_id'] = 'queue-test'
             return control.execute_request(payload={'model':'one'},route='worker',endpoint='fixture://route',
                 observation_level=unit,send=send)
     with pytest.raises(control.RequestBlocked,match='wait_timeout'):
         invoke(lambda:pytest.fail('queued operation must not send'))
     counts = summary(root,'s1')['counts']
     assert counts[metric]==0 and counts['outer_calls']==1
+    ledger = control.ledger_summary(root)
+    work = control.work_request_summary(root, 'queue-test')
+    assert ledger['observations']['attempts'] == len(work['attempt_ids']) == 1
+    assert ledger['sends'] == work['sends'] == ledger['pending_settlement_attempts'] == 0
+    assert ledger['unknown_usage_attempts'] == work['unknown_usage_attempts'] == 0
+    assert ledger['unknown_cost_attempts'] == work['unknown_cost_attempts'] == 0
+    assert ledger['observations']['unknown_usage_attempts'] == 0
+    assert ledger['reserved_unknown'] == {}
+    assert work['missing_timing_attempts'] == 0
     with sqlite3.connect(root/'request-ledger.sqlite3') as db:
         assert db.execute('SELECT sends FROM operations').fetchone()[0]==0
     admission.finish(held,status='succeeded')
@@ -64,6 +74,35 @@ def test_queue_timeout_returns_send_allowance_before_the_only_real_send(plan,tmp
     counts = summary(root,'s1')['counts']
     assert counts[metric]==1 and counts['outer_calls']==2
 
+
+def test_character_usage_is_known_without_inventing_tokens(plan):
+    from manimind.shot_budget import summary
+    root = Path(plan.runtime_layout.project_context_dir)
+    with scope(plan):
+        control.execute_request(payload={'model':'speech'}, route='speech', endpoint='fixture://speech',
+                                send=lambda:{'usage':{'input_characters':12}})
+    ledger = control.ledger_summary(root)
+    assert ledger['token_usage']['input_characters'] == 12
+    for record in (ledger, ledger['observations'], summary(root, 's1')):
+        assert record['unknown_usage_attempts'] == 0
+        assert 'input_tokens' not in record['token_usage']
+
+
+@pytest.mark.parametrize('usage', ['bad', {'prompt_tokens':10,'completion_tokens':2,'prompt_tokens_details':'bad'}])
+def test_malformed_usage_keeps_response_and_releases_slot(plan, tmp_path, monkeypatch, usage):
+    shared = policy(monkeypatch, tmp_path, max_total_in_flight=1)
+    def invoke(send):
+        with scope(plan):
+            return control.execute_request(payload={'model':'one'}, route='worker', endpoint='fixture://route',
+                                           observation_level='transport', send=send)
+    result = invoke(lambda:{'content':'answer','usage':usage})
+    assert result['content'] == 'answer' and result['_control']['usage']['valid'] is False
+    assert not control.pending_requests(plan)
+    assert admission.status(shared)['leases'][0]['state'] == 'released'
+    assert invoke(lambda:pytest.fail('must reuse the answer'))['_control']['cache_hit']
+    report = control.ledger_summary(Path(plan.runtime_layout.project_context_dir))
+    assert report['sends'] == report['unknown_usage_attempts'] == 1
+    assert report['token_usage'] == {}
 
 def test_transport_retry_spends_two_network_attempts_but_one_outer_call(plan,tmp_path,monkeypatch):
     from manimind.shot_budget import summary
@@ -306,9 +345,9 @@ def test_hard_quota_429_blocks_route_without_retry_and_reset_is_explicit(plan,tm
 @pytest.mark.parametrize('code,kind,retryable',[(400,'protocol',False),(503,'overload',True),(401,'authentication',False)])
 def test_provider_failure_kind_distinguishes_protocol_capacity_and_auth(code,kind,retryable):
     body = {'error':{'code':'model_overloaded' if code==503 else 'invalid_request'}}
-    result = _http_failure(code,{},json.dumps(body))
+    result = admission.http_failure(code,{},json.dumps(body))
     assert result['provider_error_kind']==kind
-    assert (result['provider_error_kind'] in {'rate_limit','overload'})==retryable
+    assert result['retryable'] == retryable
 
 
 def test_request_and_token_rates_are_enforced_without_unbounded_cli_claims(plan,tmp_path,monkeypatch):

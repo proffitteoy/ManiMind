@@ -19,6 +19,9 @@ from .runtime_store import _write_json, load_execution_task_snapshot, persist_pl
 CHECKPOINTS = ('facts', 'narrative', 'script', 'audio', 'storyboard', 'batch', 'final')
 HUMAN_CHECKPOINTS = ('narrative','script','audio','final')
 LISTENING_CHECKS = ('pronunciation','sentence_flow','voice_consistency','prosody')
+RECONCILIATION_REQUIRED = {'attempt_id', 'operation_id', 'request_hash', 'resolution', 'evidence'}
+RECONCILIATION_FIELDS = RECONCILIATION_REQUIRED | {
+    'response', 'accept_duplicate_cost', 'settlement', 'release_shared_capacity'}
 
 
 def review_mode():
@@ -145,26 +148,26 @@ def _work_bindings(plan,action: str) -> dict:
         paths.append(root/'src/manimind/shot_queue.py')
         paths.append(root/'src/manimind/candidate_protocol.py')
     paths+=list((root/'src/manimind/contracts').glob('*.json'))
-    if action in {'facts','narrative','script'}:
-        paths.append(root/'src/manimind/ingest.py')
-        paths += [root/'src/manimind/contract_store.py',root/'src/manimind/artifact_store.py']
-    if action=='facts':
-        paths.append(root/'src/manimind/stages/summarize.py')
-    if action=='script':
-        paths+=list((root/'resources/skills/mathematician-humanizer').rglob('*.md'))
     project=Path(plan.runtime_layout.project_context_dir)
-    draft=load_control(plan).get('script_draft')
-    if draft and action in {'facts','script'}:
-        paths.append(Path(draft))
-    imported=load_control(plan).get('script_import')
-    if imported and action=='script':
-        paths.append(Path(imported['path']))
+    if action in {'facts','narrative','script'}:
+        from .humanizer import RESOURCES
+        paths += [root/'src/manimind/ingest.py', root/'src/manimind/artifact_store.py',
+                  root/'src/manimind/stages/plan.py', root/'src/manimind/humanizer.py', RESOURCES/'SOURCE.json']
+        if action == 'facts':
+            paths.append(root/'src/manimind/stages/summarize.py')
+        else:
+            paths.append(project/'humanizer-evidence.json')
+    if action in {'facts','script'}:
+        state = load_control(plan)
+        if state.get('script_draft'):
+            paths.append(Path(state['script_draft']))
+        if action == 'script' and state.get('script_import'):
+            paths.append(Path(state['script_import']['path']))
     paths.append(project/'execution-policy.json')
     if action!='facts':
         paths += [output_path_for_key(plan,'unused',f'{plan.project_id}.{key}')
                   for key in ('research.summary','formula.catalog','glossary')]
     if plan.source_bundle.creative_brief and action in {'narrative', 'script'}:
-        paths.append(Path(__file__).with_name('stages')/'plan.py')
         paths.append(output_path_for_key(plan, 'unused', f'{plan.project_id}.narrative.options'))
     if action in {'audio','batch','samples','repair','captions','final'}:
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.narration.script'))
@@ -208,15 +211,10 @@ def _work_bindings(plan,action: str) -> dict:
         paths += [root/'src/manimind/stages/review.py',root/'src/manimind/review_evidence.py']
         paths.append(output_path_for_key(plan,'unused',f'{plan.project_id}.review.evidence'))
     if action in {'facts','narrative','script','audio','storyboard','batch','samples','repair','final'}:
-        paths.append(root/'src/manimind/trace_store.py')
+        paths += [root/'src/manimind/trace_store.py',root/'src/manimind/role_executor.py']
     paths.append(root/'src/manimind/production_graph.py')
-    if action in {'facts','narrative','script','audio','storyboard','batch','samples','repair','final'}:
-        paths += [root/'src/manimind/role_executor.py',root/'src/manimind/contract_store.py']
-    if action in {'facts','narrative','script'}:
-        paths.append(root/'src/manimind/stages/plan.py')
     if action == 'delivery':
-        paths += [root/'src/manimind/stages/package.py',root/'src/manimind/post_produce.py',
-                  root/'src/manimind/artifact_store.py']
+        paths += [root/'src/manimind/stages/package.py',root/'src/manimind/artifact_store.py']
     bindings={**_sources(plan),**{str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}}
     if action=='audio' and os.environ.get('MANIMIND_TTS_PROVIDER')=='vibevoice':
         bindings['local_speech_configuration']=work_input_sha256('local_speech_configuration')
@@ -637,10 +635,8 @@ def manuscript_status(plan, *, require_current=False):
 
 
 def status(plan, *, view=None) -> dict:
-    from .production_graph import snapshot
-    state = load_control(plan)
-    saved = snapshot(plan)
-    checkpoint_id = saved.config['configurable']['checkpoint_id'] if saved and saved.values else None
+    from .production_graph import read_checkpoint, restore_tasks
+    state, checkpoint_id, updated_at = read_checkpoint(plan)
     next_action = state.get('action', 'facts')
     targets = state.get('targets', [])
     storyboard_issue = None
@@ -660,21 +656,20 @@ def status(plan, *, view=None) -> dict:
             except ValueError as exc:
                 storyboard_issue = str(exc)
                 next_action, targets = 'storyboard', []
-    actions = ([] if state['status'] == 'running' else
-               ['approve', 'return'] if state['status'] == 'waiting_for_human' else
-               ['continue', 'return'] if state['status'] != 'complete' else ['continue', 'return'])
-    if state.get('checkpoint')=='storyboard' and not state.get('samples_verified'):
-        actions = ['continue','return']
-    elif state['status']=='waiting_for_human' and automatic_checkpoint(state.get('checkpoint')):
-        actions = ['continue','return']
-    if state.get('audio_master'):
-        actions += ['realign', 'update_timing']
-        if _read(plan,'storyboard.master').get('shots'):
-            actions.append('update_transitions')
     busy = state['status'] == 'running' and writer_active(plan)
     if state['status'] == 'running':
         actions = ['cancel'] if busy else ['continue','cancel','return']
-    if state['status']=='complete':actions=['return']
+    elif state['status'] == 'complete':
+        actions = ['return']
+    else:
+        checkpoint = state.get('checkpoint')
+        waiting = (state['status'] == 'waiting_for_human' and not automatic_checkpoint(checkpoint)
+                   and (checkpoint != 'storyboard' or state.get('samples_verified')))
+        actions = ['approve' if waiting else 'continue', 'return']
+        if state.get('audio_master'):
+            actions += ['realign', 'update_timing']
+            if _read(plan,'storyboard.master').get('shots'):
+                actions.append('update_transitions')
     from .execution_control import pending_requests
     pending = pending_requests(plan)
     unsettled = pending_requests(plan, costs=True)
@@ -702,9 +697,9 @@ def status(plan, *, view=None) -> dict:
     # Build estimates on a detached plan: a read must not rebuild the caller's DAG.
     from copy import deepcopy
     view = deepcopy(plan) if view is None else view
+    view.production_context = state
     sync_routes(view)
-    from .production_graph import restore_tasks
-    if saved and saved.values:
+    if checkpoint_id is not None:
         restore_tasks(view,state)
     else:
         load_execution_task_snapshot(view)
@@ -728,7 +723,7 @@ def status(plan, *, view=None) -> dict:
             'phase': {'facts':'research','batch':'render','samples':'storyboard',
                              'repair':'render'}.get(state.get('action'),state.get('action')),
             'checkpoint_id':checkpoint_id, 'target_version':version_token(state), 'available_actions':actions,
-            'updated_at':saved.created_at if saved else None,
+            'updated_at':updated_at,
             'current_versions':state.get('versions',{}),
             'current_shots':state.get('media_versions',{}),
             'pending_requests':pending, 'blocking_requests':blocking_requests,
@@ -809,10 +804,32 @@ def require_prior_approvals(plan, state: dict) -> None:
                 raise RuntimeError('approved_sample_changed:'+sid)
 
 
+def _covered_shots(state):
+    return {sid for approval in state.get('approvals', [])
+            if approval['checkpoint'] in {'batch', 'storyboard'}
+            for sid in approval.get('targets', []) if sid not in approval.get('revoked_samples', [])}
+
+
+def _require_shot_durations(plan, targets):
+    if not targets:
+        return
+    board = _read(plan, 'storyboard.master')
+    if not board.get('shots'):
+        return
+    from .production_assets import shot_view
+    durations = {row['segment_id']: row['duration_seconds'] for row in shot_view(plan, board['shots'])
+                 if row['segment_id'] in targets}
+    for entry in _read(plan, 'review.evidence').get('render_evidence', []):
+        sid = entry.get('segment_id')
+        actual = entry.get('metadata', {}).get('visual_quality', {}).get('duration_seconds')
+        if sid in durations and actual is not None:
+            if type(actual) not in (int, float) or not math.isfinite(actual) or actual <= 0 or abs(actual-durations[sid]) > 1:
+                raise ValueError(f'shot_duration_mismatch:{sid}:{actual}:{durations[sid]}:请在画面阶段修正时长后继续')
+
+
 def revalidate_batch_coverage(plan, state: dict) -> None:
     """Recover missing technical checks for completed media; never grant human approval."""
-    covered = {sid for a in state['approvals'] if a['checkpoint'] in {'batch','storyboard'}
-               for sid in a.get('targets',[]) if sid not in a.get('revoked_samples',[])}
+    covered = _covered_shots(state)
     missing = [s.id for s in plan.segments if s.id not in covered]
     if not missing:
         return
@@ -830,6 +847,7 @@ def revalidate_batch_coverage(plan, state: dict) -> None:
                        'validated_at':now(),'reason':'completed_media_revalidated',
                        'version_refs':{key:ref for key,ref in state.get('versions',{}).items()
                                        if key in {'script','spoken','audio','storyboard','preview'}}})
+    _require_shot_durations(plan, set(missing))
     state['approvals'].extend(checks)
 
 
@@ -845,8 +863,7 @@ def require_delivery_approval(plan) -> None:
         required.discard('narrative')
     if state.get('action')!='delivery' or not required.issubset({a['checkpoint'] for a in state['approvals']}):
         raise RuntimeError('production_checkpoints_required')
-    covered = {sid for a in state['approvals'] if a['checkpoint'] in {'batch','storyboard'}
-               for sid in a.get('targets',[]) if sid not in a.get('revoked_samples',[])}
+    covered = _covered_shots(state)
     if covered != {s.id for s in plan.segments}:
         raise RuntimeError('batch_approval_coverage_required')
     require_prior_approvals(plan,state)
@@ -1077,7 +1094,7 @@ def rework_preview(plan, checkpoint: str, segment_id: str | None = None, shot_id
 
 
 def validate_decision(plan,state,answer):
-    """Pure admission checks happen before supplying a LangGraph resume value."""
+    """Return the validated route or rework scope, checking again at commit."""
     checkpoint=answer.get('checkpoint') or state.get('checkpoint')
     decision=answer.get('decision')
     if answer.get('_automatic') and not automatic_checkpoint(checkpoint):
@@ -1092,7 +1109,7 @@ def validate_decision(plan,state,answer):
             raise ValueError('checkpoint_artifacts_changed')
         if checkpoint == 'narrative':
             from .context_assembly import narrative_decision
-            narrative_decision(plan, _read(plan, 'narrative.options'), route_id=answer.get('route_id'),
+            return narrative_decision(plan, _read(plan, 'narrative.options'), route_id=answer.get('route_id'),
                 route=answer.get('route'), content_selection=answer.get('content_selection'))
         if checkpoint=='audio':
             from .production_quality import require_audio_timing
@@ -1106,17 +1123,8 @@ def validate_decision(plan,state,answer):
             require_preproduction(_read(plan,'narration.script'),plan)
         if checkpoint=='storyboard' and not state.get('samples_verified') and not answer.get('_automatic'):
             raise ValueError('representative_samples_required')
-        if checkpoint in {'storyboard', 'batch'} and state.get('targets'):
-            board = _read(plan, 'storyboard.master')
-            if board.get('shots'):
-                from .production_assets import shot_view
-                durations = {row['segment_id']: row['duration_seconds'] for row in shot_view(plan, board['shots'])}
-                for entry in _read(plan, 'review.evidence').get('render_evidence', []):
-                    sid = entry.get('segment_id')
-                    actual = entry.get('metadata', {}).get('visual_quality', {}).get('duration_seconds')
-                    if sid in state['targets'] and sid in durations and actual is not None:
-                        if type(actual) not in (int, float) or not math.isfinite(actual) or actual <= 0 or abs(actual-durations[sid]) > 1:
-                            raise ValueError(f'shot_duration_mismatch:{sid}:{actual}:{durations[sid]}:请在画面阶段修正时长后继续')
+        if checkpoint in {'storyboard', 'batch'}:
+            _require_shot_durations(plan, set(state.get('targets') or []))
         if checkpoint=='final':
             from .review_workflow import require_current_review_draft
             require_current_review_draft(plan,state.get('session_id','manual-session'))
@@ -1124,7 +1132,7 @@ def validate_decision(plan,state,answer):
         if not answer.get('reason','').strip() and not (answer.get('repairs') and
                 all(isinstance(r,dict) and r.get('kind')=='title_only' for r in answer['repairs'])):
             raise ValueError('return_feedback_required')
-        rework_preview(plan,checkpoint,answer.get('segment_id'),answer.get('shot_id'),answer.get('repairs'))
+        scope = rework_preview(plan,checkpoint,answer.get('segment_id'),answer.get('shot_id'),answer.get('repairs'))
         active={'repair':'batch','samples':'storyboard','delivery':'final'}.get(state['action'],state['action'])
         available={state.get('checkpoint'),active,*(a['checkpoint'] for a in state.get('approvals',[]))}
         if state.get('facts_binding'):available.add('facts')
@@ -1136,6 +1144,7 @@ def validate_decision(plan,state,answer):
             script=script_for_editing(plan,state)
             if imported['base_sha256']!=fingerprint(script_content(script['script_outline'],script['narrative_contract'])):
                 raise ValueError('script_import_base_changed:请重新打开当前讲稿后再导入')
+        return scope
     else:raise ValueError('unsupported_checkpoint_decision')
 
 
@@ -1145,44 +1154,20 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
            script_import: dict | None = None, route_id: str | None = None,
            route: dict | None = None, content_selection: list | None = None,
            repairs: list[dict] | None = None, _automatic: bool = False) -> dict:
-    current = state.get('checkpoint')
-    checkpoint = checkpoint or current
-    if checkpoint not in CHECKPOINTS:
-        raise ValueError('checkpoint_required')
-    if _automatic and decision in {'approve','approved'} and not automatic_checkpoint(checkpoint):
-        raise ValueError('automatic_checkpoint_not_allowed')
+    checkpoint = checkpoint or state.get('checkpoint')
+    validated = validate_decision(plan, state, {
+        'decision': decision, 'checkpoint': checkpoint, '_automatic': _automatic,
+        'binding': binding, 'listening_checks': listening_checks, 'route_id': route_id,
+        'route': route, 'content_selection': content_selection, 'reason': reason,
+        'segment_id': segment_id, 'shot_id': shot_id, 'repairs': repairs, 'script_import': script_import})
     if decision in {'approve','approved'}:
-        if checkpoint=='facts':
-            raise ValueError('facts_is_internal_not_human_checkpoint')
-        if state['status'] != 'waiting_for_human' or checkpoint != current:
-            raise ValueError('checkpoint_not_waiting')
-        actual = checkpoint_binding(plan,checkpoint,state.get('targets') or None)
-        if state['binding'] != actual or (binding and binding != actual):
-            raise ValueError('checkpoint_artifacts_changed')
+        actual = state['binding']
         if checkpoint == 'narrative':
-            from .context_assembly import narrative_decision
             from .production_assets import version
-            selected = narrative_decision(plan, _read(plan, 'narrative.options'), route_id=route_id,
-                route=route, content_selection=content_selection)
-            state.setdefault('versions', {})['narrative'] = version(plan, 'narrative', selected)
+            state.setdefault('versions', {})['narrative'] = version(plan, 'narrative', validated)
             state['rewrite_script'] = True
             state['reaudit_script'] = False
             state.pop('script_draft', None)
-        if checkpoint == 'audio':
-            from .production_quality import require_audio_timing
-            require_audio_timing(plan,_read(plan,'narration.script'))
-            if (listening_checks or {}).get('whole_recording') is not True and any((listening_checks or {}).get(key) is not True for key in LISTENING_CHECKS):
-                raise ValueError('audio_listening_confirmation_required:whole_recording')
-        if checkpoint=='script':
-            from .production_quality import require_preproduction
-            require_preproduction(_read(plan,'narration.script'),plan)
-        if checkpoint=='storyboard' and not state.get('samples_verified') and not _automatic:
-            raise ValueError('representative_samples_required')
-        if checkpoint == 'facts':
-            load_execution_task_snapshot(plan)
-            for task_id, owner in [('explore.references','explorer'),('summarize.research','lead')]:
-                if next(t for t in plan.execution_tasks if t.id==task_id).status!=TaskStatus.COMPLETED:
-                    complete_task(plan,session_id,task_id,owner)
         state['approvals'].append({'checkpoint':checkpoint,'binding':actual,'targets':state.get('targets',[]),
                                   'session_id':session_id,
             'authority':'automated_checks' if _automatic else 'human',
@@ -1224,7 +1209,6 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
             load_execution_task_snapshot(plan)
             sync_routes(plan)
             state['batch_size'] = worker_limit('MANIMIND_BATCH_SIZE')
-            pending = _pending_segments(plan)
             targets = next_dispatch_targets(plan,state)
             state['targets'] = targets
             state['action'] = 'batch' if targets else 'captions'
@@ -1232,18 +1216,13 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
             from .review_workflow import _record_final_approval
             _record_final_approval(plan,state.get('session_id',session_id),reason=reason)
             state.update(status='ready',action='delivery')
-    elif decision == 'return':
-        if not reason.strip() and repairs and all(isinstance(r,dict) and r.get('kind')=='title_only' for r in repairs):
-            reason='更新明确指定的标题'
+        from .production_assets import capture_versions
+        capture_versions(plan,state)
+    else:
+        scope = validated
+        targets = scope['segment_targets']
         if not reason.strip():
-            raise ValueError('return_feedback_required')
-        scope=rework_preview(plan,checkpoint,segment_id,shot_id,repairs)
-        targets=scope['segment_targets']
-        active = {'repair':'batch','samples':'storyboard','delivery':'final'}.get(state['action'],state['action'])
-        available = {current, active, *(a['checkpoint'] for a in state['approvals'])}
-        if state.get('facts_binding'):available.add('facts')
-        if checkpoint not in available:
-            raise ValueError('checkpoint_not_available:'+checkpoint)
+            reason = '更新明确指定的标题'
         title_edits = {r['shot_id']: r['changes']['title'] for r in repairs or [] if r.get('kind')=='title_only'}
         if title_edits:
             board = _read(plan, 'storyboard.master')
@@ -1333,10 +1312,6 @@ def _apply_decision(plan, state: dict, session_id: str, *, decision: str, checkp
         order = CHECKPOINTS.index('batch' if action=='repair' else checkpoint)
         state['approvals'] = [a for a in state['approvals'] if CHECKPOINTS.index(a['checkpoint']) < order
                               or (a['checkpoint']=='batch' and not set(targets).intersection(a.get('targets',[])))]
-    else:
-        raise ValueError('unsupported_checkpoint_decision')
-    from .production_assets import capture_versions
-    if decision in {'approve','approved'}:capture_versions(plan,state)
     return state
 
 
@@ -1356,10 +1331,8 @@ def version_token(state):
 
 
 def _check_command(plan, checkpoint_id, target_version):
-    from .production_graph import snapshot
-    saved=snapshot(plan)
-    actual=saved.config['configurable']['checkpoint_id'] if saved and saved.values else None
-    state=load_control(plan)
+    from .production_graph import read_checkpoint
+    state, actual, _ = read_checkpoint(plan)
     if checkpoint_id!=actual or target_version!=version_token(state):
         raise ValueError('stale_production_checkpoint_or_version')
     return state
@@ -1369,12 +1342,13 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
             source_manifest='production-command', **payload):
     """Check one command protocol; cancellation signals an active writer first."""
     from . import production_graph as graph
+    if 'decision' in payload:
+        raise ValueError('reserved_command_payload_keys:decision')
     if '_automatic' in payload:
         raise ValueError('automatic_decision_is_internal')
     if action == 'reconcile_request':
         from .execution_control import reconcile_request
-        required = {'attempt_id', 'operation_id', 'request_hash', 'resolution', 'evidence'}
-        if not required.issubset(payload) or set(payload) - required - {'response', 'accept_duplicate_cost', 'settlement'}:
+        if not RECONCILIATION_REQUIRED.issubset(payload) or payload.keys() - RECONCILIATION_FIELDS:
             raise ValueError('reconciliation_payload_invalid')
         with project_lock(plan):
             _check_command(plan, checkpoint_id, target_version)
@@ -1443,12 +1417,14 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
             return status(plan)
         if action == 'continue':
             require_creative_brief(plan, state)
+        if action in {'approve', 'return'}:
+            answer = {'session_id':session_id, 'decision':action, **payload}
         if action=='return':
             # Reject invalid rework before migration can create a checkpoint.
-            validate_decision(plan,state,{'decision':action,**payload})
+            validate_decision(plan,state,answer)
         if action not in available:
             if action=='approve':
-                validate_decision(plan,state,{'decision':action,**payload})
+                validate_decision(plan,state,answer)
             raise ValueError('production_action_not_available:'+action)
         if action=='import_script':
             from copy import deepcopy
@@ -1503,7 +1479,7 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
             (Path(plan.runtime_layout.project_context_dir)/'stop-requested').unlink(missing_ok=True)
             graph.advance(plan,session_id,source_manifest)
         elif action in {'approve','return'}:
-            graph.decide(plan,{'session_id':session_id,'decision':action,**payload})
+            graph.decide(plan,answer)
         elif action=='import_script':
             graph.decide(plan,{'session_id':session_id,**answer})
         elif action=='update_transitions':
@@ -1730,10 +1706,9 @@ def _retire_visual_review_feedback(plan, state):
     capture_versions(plan, state)
     # The removed AI return invalidated these previously finished batches.
     # Restore only a freshly checked technical scope, never a human/AI verdict.
-    covered = {sid for approval in state.get('approvals', [])
-               if approval.get('checkpoint') in {'storyboard','batch'}
-               for sid in approval.get('targets', []) if sid not in approval.get('revoked_samples', [])}
-    for sid in sorted(targets-covered):
+    missing = targets - _covered_shots(state)
+    _require_shot_durations(plan, missing)
+    for sid in sorted(missing):
         state.setdefault('approvals', []).append({
             'checkpoint':'batch', 'targets':[sid],
             'binding':checkpoint_binding(plan,'batch',[sid],state),

@@ -31,7 +31,8 @@ class ProductionCommandRequest(BaseModel):
     @field_validator('payload')
     @classmethod
     def reject_reserved_payload_keys(cls, value: dict[str, Any]) -> dict[str, Any]:
-        reserved = {'plan', 'action', 'checkpoint_id', 'target_version', 'session_id', 'source_manifest'}
+        reserved = {'plan', 'action', 'checkpoint_id', 'target_version', 'session_id', 'source_manifest',
+                    'decision', '_automatic'}
         collisions = reserved.intersection(value)
         if collisions:
             raise ValueError('reserved_command_payload_keys:' + ','.join(sorted(collisions)))

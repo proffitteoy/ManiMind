@@ -252,6 +252,13 @@ def test_html_adapter_renders_html_file(
     plan = _plan(tmp_path)
     segment = plan.segments[0]
     _install_text_stub(monkeypatch)
+    from production_fixtures import visual_report
+    def measured(video, **kwargs):
+        quality = visual_report(video, **kwargs)
+        quality['duration_seconds'] = 12.375
+        Path(quality['report_path']).write_text(json.dumps(quality), encoding='utf-8')
+        return quality
+    monkeypatch.setattr('manimind.worker_adapters.inspect_video', measured)
     result = HtmlWorkerAdapter().render(
         plan=plan,
         segment=segment,
@@ -261,6 +268,7 @@ def test_html_adapter_renders_html_file(
     )
     assert result.artifact_files
     assert Path(result.artifact_files[0]).exists()
+    assert result.metadata['visual_quality']['duration_seconds'] == 12.375
 
 
 def test_svg_adapter_renders_svg_file(

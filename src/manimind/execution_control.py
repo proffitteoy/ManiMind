@@ -832,7 +832,11 @@ def _connect(root: Path) -> sqlite3.Connection:
 
 
 def normalize_usage(raw: dict | None) -> dict:
-    raw = raw or {}
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict) or any(raw.get(key) is not None and not isinstance(raw[key], dict)
+            for key in ('input_tokens_details', 'prompt_tokens_details', 'output_tokens_details', 'completion_tokens_details')):
+        return {'valid': False, 'raw': raw}
     inputs = raw.get('input_tokens', raw.get('prompt_tokens'))
     outputs = raw.get('output_tokens', raw.get('completion_tokens'))
     in_details = raw.get('input_tokens_details') or raw.get('prompt_tokens_details') or {}
@@ -869,11 +873,6 @@ def _cost(usage: dict, price: dict | None) -> float | None:
     return ((usage['input_tokens'] - cached) * price['input_per_million']
             + cached * price.get('cached_input_per_million', price['input_per_million'])
             + usage['output_tokens'] * price['output_per_million']) / 1_000_000
-
-
-def _usage_complete(usage):
-    return usage.get('valid') is not False and (usage.get('input_characters') is not None or
-        usage.get('input_tokens') is not None and usage.get('output_tokens') is not None)
 
 
 def request_reservation(limits: dict, text_bytes: int, image_count: int, price: dict | None) -> tuple[int, float | None]:
@@ -1119,7 +1118,10 @@ def _execute_request_once(*, payload: dict, route: str, endpoint: str,
                 same = False
             if prior.get('recipe')==current.get('recipe')=='speech':
                 same=True  # Legacy paragraph sends overlap the new full take.
-            if current['stage'] == 'dispatch':
+            if current['stage'] == 'dispatch' and current['target'] and current['target'] == prior.get('target'):
+                # Physical HTML shots need not be IDs in the parent storyboard.
+                same = True
+            elif current['stage'] == 'dispatch':
                 from .production_assets import resolve_shots
                 try:
                     mapped = resolve_shots(scope['plan'],prior.get('target') or None)
@@ -1326,30 +1328,29 @@ def work_request_summary(root: Path, work_id: str, invocation_id: str | None = N
         with sqlite3.connect(f'{path.resolve().as_uri()}?mode=ro', uri=True) as db:
             db.row_factory = sqlite3.Row
             rows = [dict(row) for row in db.execute('SELECT * FROM attempts')]
-    attempts, usage, costs = [], {}, {}
-    unknown_costs, elapsed, missing_timing, unknown_usage, unresolved = 0, 0.0, 0, 0, 0
+    from .production_metrics import usage_totals
+    attempts, sends, costs = [], [], {}
+    unknown_costs, elapsed, missing_timing, unresolved = 0, 0.0, 0, 0
     for row in rows:
         meta = json.loads(row['metadata'] or '{}')
         if meta.get('agent_work_id') != work_id or (invocation_id and meta.get('invocation_id') != invocation_id):
             continue
         attempts.append(row['id'])
+        if meta.get('elapsed_seconds') is None:
+            missing_timing += 1
+        else:
+            elapsed += meta['elapsed_seconds']
+        if meta.get('reservation_released'):
+            continue
+        sends.append(row)
         unresolved += row['status'] in {'sent','unknown'}
         if row['cost'] is None:
             unknown_costs += 1
         else:
             currency = row['currency'] or 'unpriced'
             costs[currency] = costs.get(currency, 0) + row['cost']
-        counts = json.loads(row['usage'] or '{}')
-        unknown_usage += not _usage_complete(counts)
-        if counts.get('valid') is not False:
-            for key, value in counts.items():
-                if type(value) is int:
-                    usage[key] = usage.get(key, 0) + value
-        if meta.get('elapsed_seconds') is None:
-            missing_timing += 1
-        else:
-            elapsed += meta['elapsed_seconds']
-    return {'attempt_ids': attempts, 'sends': len(attempts), 'usage': usage,
+    usage, unknown_usage = usage_totals(sends)
+    return {'attempt_ids': attempts, 'sends': len(sends), 'usage': usage,
             'known_cost': costs, 'unknown_cost_attempts': unknown_costs,
             'unknown_usage_attempts': unknown_usage, 'unresolved_sends': unresolved,
             'elapsed_seconds': elapsed, 'missing_timing_attempts': missing_timing}
@@ -1390,7 +1391,7 @@ def _local_compute_summary(root: Path) -> dict:
 
 
 def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
-    from .production_metrics import request_measurements
+    from .production_metrics import request_measurements, usage_totals
     historical=legacy_trace_index(root, persist=not read_only)
     legacy={'legacy_unmetered_traces':len(historical['unmetered_traces']),
             'legacy_unattributed_traces':len(historical['unattributed_traces']),
@@ -1405,9 +1406,14 @@ def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
         rows = db.execute('SELECT * FROM attempts').fetchall()
     finally:
         db.close()
-    known, reserved, tokens, calculated, settled = {}, {}, {}, {}, {}
+    known, reserved, calculated, settled = {}, {}, {}, {}
+    sends, pending_settlement = [], 0
     for row in rows:
         meta = json.loads(row['metadata'] or '{}')
+        if meta.get('reservation_released'):
+            continue
+        sends.append(row)
+        pending_settlement += meta.get('cost_basis') != 'provider_settlement'
         currency = row['currency'] or 'unpriced'
         if meta.get('calculated_cost') is not None:
             calculated_currency = (meta.get('price') or {}).get('currency') or currency
@@ -1419,19 +1425,14 @@ def ledger_summary(root: Path, *, read_only: bool = False) -> dict:
             known[currency] = known.get(currency, 0) + row['cost']
         elif row['reservation'] is not None:
             reserved[currency] = reserved.get(currency, 0) + row['reservation']
-        usage=json.loads(row['usage'] or '{}')
-        if usage.get('valid') is False:
-            continue
-        for key, value in usage.items():
-            if key not in {'raw','valid'} and isinstance(value,int) and not isinstance(value,bool):
-                tokens[key] = tokens.get(key, 0) + value
-    return {**legacy,'sends': len(rows), 'known_cost': known, 'reserved_unknown': reserved,
-            'observations':request_measurements(rows),
+    tokens, unknown_usage = usage_totals(sends)
+    return {**legacy,'sends': len(sends), 'known_cost': known, 'reserved_unknown': reserved,
+            'observations':request_measurements(rows, usage=(tokens, unknown_usage)),
             'calculated_cost': calculated, 'provider_settled_cost': settled,
-            'pending_settlement_attempts': sum(json.loads(r['metadata'] or '{}').get('cost_basis') != 'provider_settlement' for r in rows),
-            'unknown_cost_attempts': sum(r['cost'] is None for r in rows), 'token_usage': tokens,
-            'unknown_usage_attempts':sum(not _usage_complete(json.loads(r['usage'] or '{}')) for r in rows),
-            'unresolved_sends': sum(r['status'] in {'sent', 'unknown'} for r in rows)}
+            'pending_settlement_attempts': pending_settlement,
+            'unknown_cost_attempts': sum(r['cost'] is None for r in sends), 'token_usage': tokens,
+            'unknown_usage_attempts': unknown_usage,
+            'unresolved_sends': sum(r['status'] in {'sent', 'unknown'} for r in sends)}
 
 
 def pending_requests(plan, *, costs=False) -> list[dict]:
@@ -1504,8 +1505,6 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
             json.dumps(response, allow_nan=False)
         except (TypeError, ValueError) as exc:
             raise ValueError('reconciliation_provider_response_invalid') from exc
-        if response.get('usage') is not None and not isinstance(response['usage'], dict):
-            raise ValueError('reconciliation_provider_usage_invalid')
         if isinstance(response.get('choices'), list) and response['choices']:
             wire = 'chat_completions'
             if not isinstance(response['choices'][0], dict):
@@ -1584,20 +1583,18 @@ def reconcile_request(plan, session_id, *, attempt_id, operation_id, request_has
             if meta.get('wire_api') and meta['wire_api'] != wire and not cli_envelope:
                 raise ValueError('reconciliation_wire_api_mismatch')
             if response.get('usage') is not None:
-                try:
-                    normalized = normalize_usage(response['usage'])
-                except (TypeError, AttributeError) as exc:
-                    raise ValueError('reconciliation_provider_usage_invalid') from exc
-                if normalized['valid']:
-                    usage = json.dumps(normalized)
-                    computed_cost = _cost(normalized, meta.get('price'))
-                    if computed_cost is not None:
-                        meta['calculated_cost'] = computed_cost
-                        if meta.get('cost_basis')!='provider_settlement':
-                            meta['cost_basis'] = 'usage_and_price'
-                        meta['cost_unknown_reason'] = None
-                    if computed_cost is not None and cost is None:
-                        cost = computed_cost
+                normalized = normalize_usage(response['usage'])
+                if not normalized['valid']:
+                    raise ValueError('reconciliation_provider_usage_invalid')
+                usage = json.dumps(normalized)
+                computed_cost = _cost(normalized, meta.get('price'))
+                if computed_cost is not None:
+                    meta['calculated_cost'] = computed_cost
+                    if meta.get('cost_basis')!='provider_settlement':
+                        meta['cost_basis'] = 'usage_and_price'
+                    meta['cost_unknown_reason'] = None
+                if computed_cost is not None and cost is None:
+                    cost = computed_cost
             normalized = json.loads(usage) if usage else normalize_usage(None)
             cache = root.parent.parent / 'cache/request-responses' / digest(str(root.resolve()))[:16]
             cache_path = cache / f'{attempt_id}-{digest([operation_id, request_hash])}.json'

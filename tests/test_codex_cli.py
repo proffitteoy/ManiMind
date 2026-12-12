@@ -337,7 +337,29 @@ def test_explicit_cli_capacity_rejection_is_retryable_without_unknown_results(pl
     assert len(sends)==2
     with sqlite3.connect(Path(plan.runtime_layout.project_context_dir)/'request-ledger.sqlite3') as db:
         statuses=[row[0] for row in db.execute('SELECT status FROM attempts ORDER BY id')]
+        first = db.execute('SELECT metadata FROM attempts ORDER BY id LIMIT 1').fetchone()[0]
+    assert json.loads(first)['provider_error_kind'] == 'overload'
     assert statuses==(['rejected','succeeded'] if recovers else ['rejected','rejected'])
+
+
+@pytest.mark.parametrize('malformed', ['invalid', ['invalid'], {}, {'input_tokens':4}])
+def test_cli_incomplete_turn_usage_preserves_answer_without_partial_totals(plan, cli_config, monkeypatch, malformed):
+    def completed(command, **kwargs):
+        events = [{'type':'turn.completed', 'turn_id':'first', 'usage':{'input_tokens':2, 'output_tokens':3}},
+                  {'type':'turn.completed', 'turn_id':'second', 'usage':malformed}]
+        Path(kwargs['log_path']).write_text('\n'.join(map(json.dumps, events)), encoding='utf-8')
+        Path(command[command.index('--output-last-message')+1]).write_text(
+            json.dumps({'content':'{"ok":true}', 'tool_calls':[]}), encoding='utf-8')
+        return subprocess.CompletedProcess(command, 0, '', '')
+
+    monkeypatch.setattr('manimind.execution_control.run_logged_process', completed)
+    with scope(plan):
+        result, _ = generate_json_for_role(cfg=cli_config, role_id='planner', instructions='JSON', prompt='one')
+    assert result['ok']
+    from manimind.execution_control import ledger_summary
+    summary = ledger_summary(Path(plan.runtime_layout.project_context_dir))
+    assert summary['sends'] == summary['unknown_usage_attempts'] == 1
+    assert summary['unresolved_sends'] == 0 and summary['token_usage'] == {}
 
 
 def test_completed_bad_output_keeps_actual_usage(plan, cli_config, monkeypatch):

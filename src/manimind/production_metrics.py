@@ -23,24 +23,42 @@ def distribution(values):
             'p50': quantile(.5), 'p95': quantile(.95), 'max': values[-1]}
 
 
-def request_measurements(rows):
+def usage_totals(rows):
+    """Sum valid reported units for sends, including character-priced speech."""
+    counts, unknown = Counter(), 0
+    for row in rows:
+        usage = json.loads(row['usage'] or '{}')
+        if usage.get('valid') is False:
+            unknown += 1
+            continue
+        values = {key: value for key, value in usage.items()
+                  if key != 'raw' and type(value) is int and value >= 0}
+        if 'input_characters' not in values and not {'input_tokens', 'output_tokens'} <= values.keys():
+            unknown += 1
+        counts.update(values)
+    return dict(counts), unknown
+
+
+def token_counts(counts):
+    return {key: counts[key] for key in ('input_tokens', 'output_tokens', 'cached_tokens', 'reasoning_tokens')
+            if key in counts}
+
+
+def request_measurements(rows, *, usage=None):
     """Count ledger attempts once, including failed and unresolved operations."""
-    levels, statuses, tokens, calls, components = Counter(), Counter(), Counter(), set(), Counter()
+    levels, statuses, calls, components = Counter(), Counter(), set(), Counter()
     timing = defaultdict(list)
-    native_tools, unknown_usage = 0, 0
+    native_tools, missing_calls, sends = 0, 0, []
     for row in rows:
         meta = json.loads(row['metadata'] or '{}')
-        usage = json.loads(row['usage'] or '{}')
         levels[meta.get('observation_level') or 'legacy_unlabelled'] += 1
         statuses[row['status']] += 1
         if meta.get('request_call_id'):
             calls.add(meta['request_call_id'])
-        known = usage.get('valid') is not False and type(usage.get('input_tokens')) is int and type(usage.get('output_tokens')) is int
-        unknown_usage += not known
-        if usage.get('valid') is not False:
-            for key in ('input_tokens', 'output_tokens', 'cached_tokens', 'reasoning_tokens'):
-                if type(usage.get(key)) is int:
-                    tokens[key] += usage[key]
+        else:
+            missing_calls += 1
+        if usage is None and not meta.get('reservation_released'):
+            sends.append(row)
         components.update({k:v for k,v in meta.get('context_bytes',{}).items() if type(v) is int})
         for key in ('elapsed_seconds', 'admission_wait_seconds', 'process_startup_seconds', 'process_seconds',
                     'headers_wait_seconds', 'first_byte_wait_seconds', 'first_effective_output_wait_seconds',
@@ -48,10 +66,11 @@ def request_measurements(rows):
                     'image_count', 'transport_attempt_count', 'observed_turn_count'):
             timing[key].append(meta.get(key))
         native_tools += len(meta.get('native_tool_calls') or [])
+    counts, unknown_usage = usage if usage is not None else usage_totals(sends)
     return {'attempts': len(rows), 'request_calls_observed': len(calls),
-            'attempts_without_request_call_id': sum(not json.loads(r['metadata'] or '{}').get('request_call_id') for r in rows),
+            'attempts_without_request_call_id': missing_calls,
             'observation_levels': dict(levels), 'statuses': dict(statuses),
-            'token_usage': dict(tokens), 'unknown_usage_attempts': unknown_usage,
+            'token_usage': token_counts(counts), 'unknown_usage_attempts': unknown_usage,
             'native_cli_tools_observed': native_tools,
             'context_bytes':dict(components),
             'measurements': {key: distribution(values) for key, values in timing.items()}}
@@ -71,7 +90,6 @@ def production_report(project_dir, session_dirs=()):
     snapshot = json.dumps({'attempts':attempts,'operations':identities},sort_keys=True,separators=(',',':')).encode()
     groups = defaultdict(list)
     for row in attempts:
-        meta = json.loads(row['metadata'] or '{}')
         task = identities.get(row['operation_id'],{}).get('task_id','unknown')
         groups[task].append(row)
     invocations, tools, source_hashes = {}, {}, {}

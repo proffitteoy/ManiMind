@@ -410,7 +410,9 @@ def _controlled_worker(function):
         latest_repair = latest_visual_repair(plan, target)
         title_repair = latest_repair if latest_repair and latest_repair.get('kind')=='title_only' else None
         previous_source = None
-        if load_control(plan).get('revisions',{}).get(target,0) or load_control(plan).get('revisions',{}).get(segment.id,0):
+        revisions = load_control(plan).get('revisions', {})
+        revision = [revisions.get(segment.id, 0), revisions.get(target, 0)]
+        if any(revision):
             kind=task.owner_role.removesuffix('_worker')
             folder=Path(plan.runtime_layout.output_dir)/kind/segment.id
             previous_source=folder/shot['shot_id']/'slots.json' if shot else folder/('scene.py' if kind=='manim' else 'scene.svg')
@@ -435,7 +437,7 @@ def _controlled_worker(function):
         timing_path = root / 'timing_manifest.json'
         timing = json.loads(timing_path.read_text(encoding='utf-8')) if timing_path.exists() else {}
         deps = {'entry': entry, 'shot': shot, 'facts': shared.get('research_summary'),
-                'formulas': shared.get('formula_catalog'), 'revision': [load_control(plan).get('revisions',{}).get(segment.id,0),load_control(plan).get('revisions',{}).get(target,0)],
+                'formulas': shared.get('formula_catalog'), 'revision': revision,
                 'timing': timing.get('segments', {}).get(segment.id),
                 'rules': hashlib.sha256((Path(__file__).resolve().parents[2] / 'configs/visual-style.json').read_bytes()).hexdigest()}
         if title_repair:
@@ -518,24 +520,22 @@ def _controlled_worker(function):
             dependency=digest({'inputs':deps,'rules':visual_bindings(),'renderer':renderer_key,'qa':quality_key,
                 'adapter':hashlib.sha256(Path(__file__).with_name('worker_adapters.py').read_bytes()).hexdigest()})
             cache=root/'tool-results'/task.id/(dependency+'.json')
-            if cache.is_file():
-                record=json.loads(cache.read_text(encoding='utf-8'))
-                if all(Path(p).is_file() and hashlib.sha256(Path(p).read_bytes()).hexdigest()==sha
-                       for p,sha in record['bindings'].items()):
-                    require_media_quality([{'segment_id':segment.id,'artifact_files':record['artifact_files'],
-                                            'metadata':record['metadata']}])
-                    _append_jsonl(Path(plan.runtime_layout.session_context_root)/kwargs['session_id']/'reuse-events.jsonl',
-                                  {'kind':'tool_result','task_id':task.id,'dependency':dependency,'at':now()})
-                    from .performance import cache_observation
-                    metadata = {**record['metadata'], 'tool_cache_hit': True,
-                        'tool_cache':cache_observation(cache.parent, {'inputs':dependency}, layer='tool_result', hit=True,
-                            artifact_sha256=digest(record['bindings']))}
-                    if isinstance(metadata.get('llm_generation'), dict):
-                        generation = metadata['llm_generation']
-                        metadata['llm_generation'] = {**generation, 'request': {
-                            **generation.get('request', {}), 'cache_hit': True, 'new_sends': 0}}
-                    return WorkerRunResult(task.owner_role,segment.id,record['summary'],record['artifact_files'],metadata)
+            from .shot_queue import read_tool_cache
             from .performance import cache_observation
+            record = read_tool_cache(cache)
+            if record:
+                require_media_quality([{'segment_id':segment.id,'artifact_files':record['artifact_files'],
+                                        'metadata':record['metadata']}])
+                _append_jsonl(Path(plan.runtime_layout.session_context_root)/kwargs['session_id']/'reuse-events.jsonl',
+                              {'kind':'tool_result','task_id':task.id,'dependency':dependency,'at':now()})
+                metadata = {**record['metadata'], 'tool_cache_hit': True,
+                    'tool_cache':cache_observation(cache.parent, {'inputs':dependency}, layer='tool_result', hit=True,
+                        artifact_sha256=digest(record['bindings']))}
+                if isinstance(metadata.get('llm_generation'), dict):
+                    generation = metadata['llm_generation']
+                    metadata['llm_generation'] = {**generation, 'request': {
+                        **generation.get('request', {}), 'cache_hit': True, 'new_sends': 0}}
+                return WorkerRunResult(task.owner_role,segment.id,record['summary'],record['artifact_files'],metadata)
             tool_cache = cache_observation(cache.parent, {'inputs':dependency}, layer='tool_result', hit=False)
             result=function(*args, **kwargs)
             result.metadata['tool_cache'] = tool_cache
@@ -574,6 +574,14 @@ class HtmlWorkerAdapter:
             video_path = out_dir/'scene.mp4'
             if len(results) == 1:
                 shutil.copyfile(results[0].metadata['shot_record']['video_path'], video_path)
+                measured = results[0].metadata['visual_quality']
+                samples = [{**sample, 'shot_id':shots[0]['shot_id'],
+                            'time_seconds':sample['time_seconds']+shots[0]['start_seconds']}
+                           for sample in measured['samples']]
+                quality = {'version':2, 'status':'pass', 'video_sha256':sha(video_path), 'samples':samples,
+                           'method':'each physical shot inspected in its actual MP4; segment assembled in the same order'}
+                if 'duration_seconds' in measured:
+                    quality['duration_seconds'] = measured['duration_seconds']
             else:
                 ffmpeg = _find_tool('ffmpeg', 'MANIMIND_FFMPEG_PATH')
                 if not ffmpeg:
@@ -584,11 +592,6 @@ class HtmlWorkerAdapter:
                 with scheduler.slot('ffmpeg', task.id) if scheduler else nullcontext():
                     subprocess.run([ffmpeg, '-y', '-f', 'concat', '-safe', '0', '-i', str(inputs), '-c', 'copy', str(video_path)],
                                    capture_output=True, check=True, timeout=180)
-            samples = [{**sample, 'shot_id':s['shot_id'], 'time_seconds':sample['time_seconds']+s['start_seconds']}
-                       for s, r in zip(shots, results) for sample in r.metadata['visual_quality']['samples']]
-            quality = {'version':2, 'status':'pass', 'video_sha256':sha(video_path), 'samples':samples,
-                       'method':'each physical shot inspected in its actual MP4; segment assembled in the same order'}
-            if len(results) > 1:
                 quality = _inspect_video(video_path, shared_context, key_times=[s['start_seconds']+(s['end_seconds']-s['start_seconds'])*f
                     for s in shots for f in KEY_FRACTIONS])
             quality_path = video_path.with_suffix('.visual-quality.json')
@@ -622,13 +625,6 @@ class HtmlWorkerAdapter:
                 metadata['llm_generation'] = {**generation, 'request': {
                     **generation.get('request', {}), 'cache_hit': True, 'new_sends': 0}}
                 return WorkerRunResult(task.owner_role,segment.id,cached['summary'],cached['artifact_files'],metadata)
-        if shared_context.get('_target_shot') and shared_context['_target_shot'] != shot['shot_id']:
-            record = shared_context.get('_existing_shots',{}).get(shot['shot_id'])
-            if not record or not all(Path(p).is_file() and sha(Path(p))==value for p,value in record['bindings'].items()):
-                raise WorkerExecutionError('unrelated_shot_changed_or_cache_missing:'+shot['shot_id'])
-            quality = json.loads(Path(record['visual_report']).read_text(encoding='utf-8'))
-            return WorkerRunResult(task.owner_role,segment.id,'Reused unchanged physical shot',list(record['bindings']),
-                {'attempts':0,'visual_quality':quality,'shot_record':record,'cache_hit':True})
         html_path = out_dir / "index.html"
         shutil.copytree(SKILL/'fonts', out_dir/'fonts', dirs_exist_ok=True)
         contract_path = out_dir/'compilation-contract.json'
@@ -824,28 +820,12 @@ class HtmlWorkerAdapter:
                        'browser_report':str(browser_report.resolve()), 'visual_report':visual_quality['report_path'],
                        'bindings':{str(Path(p).resolve()):sha(Path(p)) for p in artifact_files}}
 
-        _cached_metadata = {'worker':'html','segment_id':segment.id,'title':segment.title,
+        metadata = {'worker':'html','segment_id':segment.id,'title':segment.title,
             'llm_generation':meta,'has_video':True,'attempts':attempt,'visual_quality':visual_quality,'shot_record':shot_record}
-        from .runtime_store import _write_json
-        _write_json(cache_path,{'dependency':dependency,'summary':f'HTML rendered: {segment.title}',
-                               'artifact_files':artifact_files,'metadata':_cached_metadata})
-
-        return WorkerRunResult(
-            worker_role=task.owner_role,
-            segment_id=segment.id,
-            summary=f"HTML rendered: {segment.title}",
-            artifact_files=artifact_files,
-            metadata={
-                "worker": "html",
-                "segment_id": segment.id,
-                "title": segment.title,
-                "llm_generation": meta,
-                "has_video": video_path.exists(),
-                "attempts":attempt,
-                "visual_quality": visual_quality,
-                "shot_record": shot_record,
-            },
-        )
+        summary = f'HTML rendered: {segment.title}'
+        _write_json(cache_path,{'dependency':dependency,'summary':summary,
+                               'artifact_files':artifact_files,'metadata':metadata})
+        return WorkerRunResult(task.owner_role, segment.id, summary, artifact_files, metadata)
 
 
 class SvgWorkerAdapter:

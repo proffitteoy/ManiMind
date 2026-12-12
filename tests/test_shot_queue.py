@@ -25,6 +25,17 @@ def queued(plan):
     return plan,tasks,queue.freeze(plan,tasks)
 
 
+@pytest.mark.parametrize('name, data', [('latest-cache-inputs.json', '{'), ('stale.json', '[]'),
+                                       ('broken.json', '{"bindings":[1]}')])
+def test_optional_cache_cannot_block_claim_or_grant_unverified_files(queued, name, data):
+    plan, tasks, epoch = queued
+    folder = Path(plan.runtime_layout.project_context_dir)/'tool-results'/tasks[0].id
+    folder.mkdir(parents=True)
+    (folder/name).write_text(data, encoding='utf-8')
+    lease = queue.claim(plan, epoch, tasks[0].id)
+    assert not lease['read_only_artifacts']
+
+
 def result(lease,task,text='rendered'):
     path = Path(lease['output_dir'])/'media.mp4'
     path.write_text(text,encoding='utf-8')
@@ -201,7 +212,8 @@ def test_first_rolling_repair_keeps_parent_source(plan, monkeypatch):
            shared_context={'storyboard_outline':[{'segment_id':'s2'}]})
     assert seen == ['approved original source']
 
-def test_crash_after_worker_cache_before_completion_uses_cached_result(plan, monkeypatch):
+@pytest.mark.parametrize('damage', [None, 'invalid_json', 'broken_files'])
+def test_crash_after_worker_cache_before_completion_checks_result(plan, monkeypatch, damage):
     task, epoch = setup_queue(plan)
     lease = queue.claim(plan, epoch, task.id)
     monkeypatch.setattr('manimind.production_quality.require_media_quality', lambda _: None)
@@ -216,14 +228,24 @@ def test_crash_after_worker_cache_before_completion_uses_cached_result(plan, mon
     render(plan=queue.worker_plan(plan, lease), segment=plan.segments[1], task=task,
            session_id='origin', shared_context={'storyboard_outline':[{'segment_id':'s2'}]})
     assert len(effects)==1
-    # Worker result/cache is durable; coordinator dies before save_result.
+    # The project loses the coordinator before save_result.
+    if damage:
+        folder = Path(plan.runtime_layout.project_context_dir)/'tool-results'/task.id
+        cache, = [path for path in folder.glob('*.json') if path.name != 'latest-cache-inputs.json']
+        if damage == 'invalid_json':
+            cache.write_text('{', encoding='utf-8')
+        else:
+            record = json.loads(cache.read_text(encoding='utf-8'))
+            record['artifact_files'].append(None)
+            cache.write_text(json.dumps(record), encoding='utf-8')
     dead = {**lease, 'owner_pid':99999999, 'owner_started':-1}
     with sqlite3.connect(Path(plan.runtime_layout.project_context_dir)/'shot-queue.sqlite3') as db:
         db.execute('UPDATE jobs SET lease=? WHERE task_id=?', (json.dumps(dead), task.id))
     fresh = queue.claim(plan, epoch, task.id)
     recovered = render(plan=queue.worker_plan(plan, fresh), segment=plan.segments[1], task=task,
                        session_id='reopened', shared_context={'storyboard_outline':[{'segment_id':'s2'}]})
-    assert recovered.metadata['tool_cache_hit'] and len(effects)==1
+    assert bool(recovered.metadata.get('tool_cache_hit')) == (damage is None)
+    assert len(effects) == (2 if damage else 1)
     queue.save_result(fresh, recovered)
 
 def test_repair_prefers_current_project_source_without_its_optional_tool_cache(plan):
@@ -241,8 +263,10 @@ def test_repair_prefers_current_project_source_without_its_optional_tool_cache(p
         {'task_id':task.id, 'artifact_files':[str(current)], 'metadata':{}}]})
     cache = Path(plan.runtime_layout.project_context_dir)/'tool-results'/task.id/'old-valid.json'
     cache.parent.mkdir(parents=True)
-    cache.write_text(json.dumps({'bindings':{str(historical):hashlib.sha256(historical.read_bytes()).hexdigest()}}), encoding='utf-8')
+    cache.write_text(json.dumps({'summary':'old', 'metadata':{}, 'artifact_files':[str(historical)],
+        'bindings':{str(historical):hashlib.sha256(historical.read_bytes()).hexdigest()}}), encoding='utf-8')
     lease = queue.claim(plan, epoch, task.id)
+    assert str(historical) in lease['read_only_artifacts']
     worker = queue.worker_plan(plan, lease)
     selected = queue.parent_source(worker, Path(worker.runtime_layout.output_dir)/'manim/s2/scene.py')
     assert selected == current

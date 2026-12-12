@@ -70,6 +70,29 @@ def freeze(plan, tasks):
     return epoch
 
 
+def read_tool_cache(path):
+    """A missing or damaged tool cache grants no reuse. Completion receipts are checked separately."""
+    if path.name == 'latest-cache-inputs.json':
+        return None
+    try:
+        record = json.loads(path.read_text(encoding='utf-8'))
+        bindings = record.get('bindings') if isinstance(record, dict) else None
+        if not isinstance(bindings, dict) or not bindings:
+            return None
+        files = record.get('artifact_files')
+        if (not isinstance(files, list) or not all(isinstance(name, str) for name in files)
+                or set(files) != bindings.keys() or not isinstance(record.get('metadata'), dict)
+                or not isinstance(record.get('summary'), str)):
+            return None
+        for name, sha in bindings.items():
+            artifact = Path(name)
+            if not artifact.is_file() or hashlib.sha256(artifact.read_bytes()).hexdigest() != sha:
+                return None
+    except (OSError, ValueError):
+        return None
+    return record
+
+
 def claim(plan, epoch, task_id):
     """The coordinator fences old generations before starting any worker."""
     state = plan.production_context or {}
@@ -106,12 +129,11 @@ def claim(plan, epoch, task_id):
                  'revisions':deepcopy(state.get('revisions',{})), 'session_id':state.get('session_id'),
                  'retry_authorization':state.get('shot_retry_authorization')}
         from .artifact_store import read_project_output
-        lease['read_only_artifacts'] = {str(Path(name).resolve()):sha for entry in
-            read_project_output(plan,'review.evidence').get('render_evidence',[])
+        evidence = read_project_output(plan,'review.evidence').get('render_evidence',[])
+        lease['read_only_artifacts'] = {str(Path(name).resolve()):sha for entry in evidence
             for record in entry.get('metadata',{}).get('swiss_production',{}).get('shots',[])
             for name,sha in record.get('bindings',{}).items()}
-        current = [entry for entry in read_project_output(plan,'review.evidence').get('render_evidence',[])
-                   if entry.get('task_id')==task_id]
+        current = [entry for entry in evidence if entry.get('task_id')==task_id]
         preferred = []
         for entry in current:
             for name in entry.get('artifact_files',[]):
@@ -134,13 +156,11 @@ def claim(plan, epoch, task_id):
                     lease['read_only_artifacts'][name] = hashlib.sha256(path.read_bytes()).hexdigest()
                     preferred.append(name)
         caches = (Path(plan.runtime_layout.project_context_dir)/'tool-results'/task_id).glob('*.json')
-        for cache in sorted(caches,key=lambda p:p.stat().st_mtime_ns,reverse=True):
-            cached = json.loads(cache.read_text(encoding='utf-8'))
-            hashes = cached.get('bindings',{})
-            if hashes and all(Path(p).is_file() and hashlib.sha256(Path(p).read_bytes()).hexdigest()==sha for p,sha in hashes.items()):
-                for name,sha in hashes.items():
-                    name = str(Path(name).resolve())
-                    lease['read_only_artifacts'][name] = sha
+        for cache in caches:
+            cached = read_tool_cache(cache)
+            if cached:
+                lease['read_only_artifacts'].update(
+                    {str(Path(name).resolve()):sha for name, sha in cached['bindings'].items()})
         if previous.get('epoch')==epoch:
             lease['previous_output_dir'] = previous['output_dir']
             lease['previous_output_dirs'] = list(dict.fromkeys([previous['output_dir'],

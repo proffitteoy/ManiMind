@@ -1035,6 +1035,23 @@ with request_task(plan,'crashed',task_id='render.s1.html',stage='dispatch',profi
             request(lambda:pytest.fail('reservation cannot be released by process death'))
 
 
+def test_physical_shot_unknown_survives_dependency_change_but_not_across_siblings(plan):
+    from test_production_control import write
+    write(plan, 'narration.script', {'script_outline':[{'segment_id':'p','narration':'x'}]})
+    write(plan, 'storyboard.master', {
+        'shots':[{'shot_id':'s1','text_spans':[{'start_char':0,'end_char':1}]}],
+        'swiss_shots':[{'shot_id':sid, 'segment_id':'s1'} for sid in ('card1','card2')]})
+    def dispatch(target, dependency):
+        return request_task(plan, 'one', task_id='render.s1.html', stage='dispatch', profile='html',
+                            target=target, dependencies=dependency, recipe='render')
+    with dispatch('card1', 'v1'), pytest.raises(TimeoutError):
+        request(lambda:(_ for _ in ()).throw(TimeoutError('unknown')))
+    with dispatch('card2', 'v2'):
+        assert request(lambda:{'content':'sibling'})['content'] == 'sibling'
+    with dispatch('card1', 'v2'), pytest.raises(RequestBlocked, match='unknown_in_prior_scope'):
+        request(lambda:pytest.fail('the first request for this physical shot is still unresolved'))
+
+
 def test_transport_retry_does_not_exhaust_format_repair_or_future_manual_resume(plan,monkeypatch):
     import io
     from urllib.error import HTTPError
