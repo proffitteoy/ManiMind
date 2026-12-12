@@ -20,7 +20,7 @@ def test_api_cannot_finalize_or_skip_checkpoints(plan,monkeypatch):
     assert result['result']['action']=='facts'
 
 
-@pytest.mark.parametrize('reserved', ['plan', 'action', 'checkpoint_id', 'target_version', 'session_id', 'source_manifest'])
+@pytest.mark.parametrize('reserved', ['plan', 'action', 'checkpoint_id', 'target_version', 'session_id', 'source_manifest', 'decision', '_automatic'])
 def test_command_payload_rejects_reserved_keys_before_project_lookup(monkeypatch, reserved):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

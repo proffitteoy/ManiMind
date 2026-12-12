@@ -241,6 +241,34 @@ def test_queries_and_projection_tampering_do_not_write_or_advance_graph(plan,mon
     assert any(t.status.value=='pending' for t in plan.execution_tasks)
 
 
+def test_checkpoint_pair_survives_concurrent_graph_advance(plan, monkeypatch):
+    control.ensure_control(plan)
+    first = snapshot(plan)
+    newer = deepcopy(first.values['control'])
+    newer.update(status='cancelled', versions={'script':{'version':'second'}})
+    update(plan, newer)
+    second = snapshot(plan)
+    # A coordinator commits between the first read and the next read.
+    reads = iter([first])
+    monkeypatch.setattr(production_graph, 'snapshot', lambda _:next(reads, second))
+    current = control.status(plan)
+    assert current['status'] == first.values['control']['status']
+    assert current['checkpoint_id'] == first.config['configurable']['checkpoint_id']
+    assert current['target_version'] == control.version_token(first.values['control'])
+    reads = iter([first])
+    with pytest.raises(ValueError, match='stale_production'):
+        control._check_command(plan, current['checkpoint_id'], control.version_token(newer))
+
+
+def test_command_decision_has_one_source(plan, monkeypatch):
+    _install_executor_stubs(monkeypatch)
+    before = send(plan, 'continue')
+    with pytest.raises(ValueError, match='reserved_command_payload_keys:decision'):
+        send(plan, 'return', decision='approve', reason='修改讲稿')
+    after = control.status(plan)
+    assert after['approvals'] == before['approvals']
+    assert after['checkpoint_id'] == before['checkpoint_id']
+
 def test_stale_commands_reject_with_no_new_approval(plan,monkeypatch):
     _install_executor_stubs(monkeypatch)
     send(plan,'continue');old=control.status(plan)

@@ -398,6 +398,20 @@ def test_an_active_project_writer_prevents_operator_reconciliation(plan):
     assert control.pending_requests(plan) == [pending]
 
 
+def test_combined_release_only_with_explicit_confirmation(plan):
+    from manimind import request_admission
+    import os
+    shared = Path(os.environ['MANIMIND_REQUEST_ADMISSION_PATH'])
+    pending = unknown(plan)
+    data = decision(pending, 'retry_authorized', release_shared_capacity=True)
+    with pytest.raises(ValueError, match='duplicate_cost_confirmation_required'):
+        submit(plan, data)
+    assert request_admission.status(shared)['leases'][0]['state'] == 'unknown'
+    result = submit(plan, dict(data, accept_duplicate_cost=True))
+    assert request_admission.status(shared)['leases'][0]['state'] == 'released_unknown'
+    assert result['costs']['sends'] == result['costs']['unknown_cost_attempts'] == 1
+    assert result['approvals'] == []
+
 def test_actual_api_core_reconciles_without_starting_production_or_approval(plan, monkeypatch):
     pytest.importorskip('fastapi')
     from backend.api import common, execution
@@ -439,11 +453,13 @@ def test_api_rejects_malformed_operator_payload_without_a_server_error(plan, mon
     assert rows(plan) == before and control.pending_requests(plan) == [pending]
 
 
-def test_terminal_operator_reconciliation_does_not_implicitly_continue(plan, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize('options', [{}, {'resolution':'retry_authorized', 'accept_duplicate_cost':True,
+                                          'release_shared_capacity':True}])
+def test_terminal_operator_reconciliation_does_not_implicitly_continue(plan, tmp_path, monkeypatch, capsys, options):
     from manimind import simple_console as ui
     pending = unknown(plan)
     receipt = tmp_path / 'operator-receipt.json'
-    receipt.write_text(json.dumps(decision(pending)), encoding='utf-8')
+    receipt.write_text(json.dumps(decision(pending, **options)), encoding='utf-8')
     manifest = tmp_path / 'manifest.json'
     manifest.write_text('{}', encoding='utf-8')
     monkeypatch.setattr(ui, 'load_project_plan', lambda _: plan)

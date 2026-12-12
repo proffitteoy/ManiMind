@@ -259,14 +259,19 @@ def snapshot(plan):
         return graph.get_state(config)
 
 
+def read_checkpoint(plan):
+    """Read the durable control, checkpoint ID and timestamp from one graph snapshot."""
+    saved = snapshot(plan)
+    if saved and saved.values:
+        return deepcopy(saved.values['control']), saved.config['configurable']['checkpoint_id'], saved.created_at
+    from .production_control import _legacy_control
+    return _legacy_control(plan), None, None
+
+
 def read(plan) -> dict:
     if getattr(plan,'production_context',None) is not None:
         return deepcopy(plan.production_context)
-    saved = snapshot(plan)
-    if saved and saved.values:
-        return deepcopy(saved.values['control'])
-    from .production_control import _legacy_control
-    return _legacy_control(plan)
+    return read_checkpoint(plan)[0]
 
 
 def restore_tasks(plan, state, *, recover=False):

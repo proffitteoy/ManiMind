@@ -19,6 +19,9 @@ from .runtime_store import _write_json, load_execution_task_snapshot, persist_pl
 CHECKPOINTS = ('facts', 'narrative', 'script', 'audio', 'storyboard', 'batch', 'final')
 HUMAN_CHECKPOINTS = ('narrative','script','audio','final')
 LISTENING_CHECKS = ('pronunciation','sentence_flow','voice_consistency','prosody')
+RECONCILIATION_REQUIRED = {'attempt_id', 'operation_id', 'request_hash', 'resolution', 'evidence'}
+RECONCILIATION_FIELDS = RECONCILIATION_REQUIRED | {
+    'response', 'accept_duplicate_cost', 'settlement', 'release_shared_capacity'}
 
 
 def review_mode():
@@ -637,10 +640,8 @@ def manuscript_status(plan, *, require_current=False):
 
 
 def status(plan, *, view=None) -> dict:
-    from .production_graph import snapshot
-    state = load_control(plan)
-    saved = snapshot(plan)
-    checkpoint_id = saved.config['configurable']['checkpoint_id'] if saved and saved.values else None
+    from .production_graph import read_checkpoint, restore_tasks
+    state, checkpoint_id, updated_at = read_checkpoint(plan)
     next_action = state.get('action', 'facts')
     targets = state.get('targets', [])
     storyboard_issue = None
@@ -702,9 +703,9 @@ def status(plan, *, view=None) -> dict:
     # Build estimates on a detached plan: a read must not rebuild the caller's DAG.
     from copy import deepcopy
     view = deepcopy(plan) if view is None else view
+    view.production_context = state
     sync_routes(view)
-    from .production_graph import restore_tasks
-    if saved and saved.values:
+    if checkpoint_id is not None:
         restore_tasks(view,state)
     else:
         load_execution_task_snapshot(view)
@@ -728,7 +729,7 @@ def status(plan, *, view=None) -> dict:
             'phase': {'facts':'research','batch':'render','samples':'storyboard',
                              'repair':'render'}.get(state.get('action'),state.get('action')),
             'checkpoint_id':checkpoint_id, 'target_version':version_token(state), 'available_actions':actions,
-            'updated_at':saved.created_at if saved else None,
+            'updated_at':updated_at,
             'current_versions':state.get('versions',{}),
             'current_shots':state.get('media_versions',{}),
             'pending_requests':pending, 'blocking_requests':blocking_requests,
@@ -1346,10 +1347,8 @@ def version_token(state):
 
 
 def _check_command(plan, checkpoint_id, target_version):
-    from .production_graph import snapshot
-    saved=snapshot(plan)
-    actual=saved.config['configurable']['checkpoint_id'] if saved and saved.values else None
-    state=load_control(plan)
+    from .production_graph import read_checkpoint
+    state, actual, _ = read_checkpoint(plan)
     if checkpoint_id!=actual or target_version!=version_token(state):
         raise ValueError('stale_production_checkpoint_or_version')
     return state
@@ -1359,12 +1358,13 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
             source_manifest='production-command', **payload):
     """Check one command protocol; cancellation signals an active writer first."""
     from . import production_graph as graph
+    if 'decision' in payload:
+        raise ValueError('reserved_command_payload_keys:decision')
     if '_automatic' in payload:
         raise ValueError('automatic_decision_is_internal')
     if action == 'reconcile_request':
         from .execution_control import reconcile_request
-        required = {'attempt_id', 'operation_id', 'request_hash', 'resolution', 'evidence'}
-        if not required.issubset(payload) or set(payload) - required - {'response', 'accept_duplicate_cost', 'settlement'}:
+        if not RECONCILIATION_REQUIRED.issubset(payload) or payload.keys() - RECONCILIATION_FIELDS:
             raise ValueError('reconciliation_payload_invalid')
         with project_lock(plan):
             _check_command(plan, checkpoint_id, target_version)
@@ -1433,12 +1433,14 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
             return status(plan)
         if action == 'continue':
             require_creative_brief(plan, state)
+        if action in {'approve', 'return'}:
+            answer = {'session_id':session_id, 'decision':action, **payload}
         if action=='return':
             # Reject invalid rework before migration can create a checkpoint.
-            validate_decision(plan,state,{'decision':action,**payload})
+            validate_decision(plan,state,answer)
         if action not in available:
             if action=='approve':
-                validate_decision(plan,state,{'decision':action,**payload})
+                validate_decision(plan,state,answer)
             raise ValueError('production_action_not_available:'+action)
         if action=='import_script':
             from copy import deepcopy
@@ -1493,7 +1495,7 @@ def command(plan, *, action, checkpoint_id, target_version, session_id='manual-s
             (Path(plan.runtime_layout.project_context_dir)/'stop-requested').unlink(missing_ok=True)
             graph.advance(plan,session_id,source_manifest)
         elif action in {'approve','return'}:
-            graph.decide(plan,{'session_id':session_id,'decision':action,**payload})
+            graph.decide(plan,answer)
         elif action=='import_script':
             graph.decide(plan,{'session_id':session_id,**answer})
         elif action=='update_transitions':
